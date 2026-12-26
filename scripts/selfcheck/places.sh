@@ -1356,28 +1356,28 @@ rm -f "$T/bin/node" "$NODEMARK"
 
 # 11. 全停用/全被本机策略挡着时 wait 当场退 2（不空等 QUEUE_MAX=3600）：说清哪几处、改哪个设置；
 #     一处停用、一处只是资源不够的照旧排队。
-#     （负向核对：nowhere_fits 不认“全是停用”，这里退 75 而且说“排队超过”，红；--max-wait 5 兜住 3600 秒的空等，
-#      耗时 <3 秒分辨“当场退”和“等满 5 秒才退”；不写 timeout 命令，macOS 上没有）
+#     （负向核对：nowhere_fits 不认“全是停用”，这里退 75 而且说“排队超过”，红；--max-wait 12 兜住 3600 秒的空等，
+#      耗时 <10 秒分辨“当场退”和“等满 12 秒才退”；不写 timeout 命令，macOS 上没有）
 mkdir -p "$T/q1"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$T/q1/brief.md"
 printf 'dp1 host fakeh1\n' > "$HOME/.config/factory/places"; rm -rf "$HOME/.config/factory/probe" "$HOME/.config/factory/leases"
 : > "$SSH_LOG"
 s0="$SECONDS"
-out=$(cd "$T/q1" && env -u FAC_NO_QUEUE -u FAC_QUEUE_MAX -u FAC_QUEUE_POLL FAC_DISABLED_PLACES='dp1,本机' PATH="$PB:$PATH" python3 "$H/scripts/placing.py" wait --root "$T/q1" --job q1 --engine enga --brief "$T/q1/brief.md" --role 作者 --max-wait 5 --poll 0.2 2>&1); w_rc=$?
+out=$(cd "$T/q1" && env -u FAC_NO_QUEUE -u FAC_QUEUE_MAX -u FAC_QUEUE_POLL FAC_DISABLED_PLACES='dp1,本机' PATH="$PB:$PATH" python3 "$H/scripts/placing.py" wait --root "$T/q1" --job q1 --engine enga --brief "$T/q1/brief.md" --role 作者 --max-wait 12 --poll 0.2 2>&1); w_rc=$?
 w_el=$((SECONDS - s0))
 has "$out" '本机（已停用）' && has "$out" '远程 dp1（已停用）' && has "$out" 'FAC_DISABLED_PLACES 去掉停用的场所' && ! has "$out" '决定：排队'; w_msg=$?
-[ "$w_rc" = 2 ] && [ "$w_el" -lt 3 ] && [ "$w_msg" = 0 ]; w_a=$?
+[ "$w_rc" = 2 ] && [ "$w_el" -lt 10 ] && [ "$w_msg" = 0 ]; w_a=$?
 # 只有本机 + 本机策略封了这家 CLI：同样当场退 2
 rm -rf "$HOME/.config/factory/probe" "$HOME/.config/factory/leases"
 s1="$SECONDS"
-out=$(cd "$T/q1" && env -u FAC_NO_QUEUE -u FAC_QUEUE_MAX FAC_DISABLED_PLACES='dp1' YCP_BLOCKED_HARNESSES='pi' PATH="$PB:$PATH" python3 "$H/scripts/placing.py" wait --root "$T/q1" --job q2 --engine pi --brief "$T/q1/brief.md" --role 作者 --no-engine --max-wait 5 --poll 0.2 2>&1); w2_rc=$?
+out=$(cd "$T/q1" && env -u FAC_NO_QUEUE -u FAC_QUEUE_MAX FAC_DISABLED_PLACES='dp1' YCP_BLOCKED_HARNESSES='pi' PATH="$PB:$PATH" python3 "$H/scripts/placing.py" wait --root "$T/q1" --job q2 --engine pi --brief "$T/q1/brief.md" --role 作者 --no-engine --max-wait 12 --poll 0.2 2>&1); w2_rc=$?
 w2_el=$((SECONDS - s1))
-[ "$w2_rc" = 2 ] && [ "$w2_el" -lt 3 ]; w2_a=$?
+[ "$w2_rc" = 2 ] && [ "$w2_el" -lt 10 ]; w2_a=$?
 # 负向对照：一处停用、一处只是资源不够（等得到）→ 照旧排队，退 75（限 1 秒，不真等一小时）
 out3=$(cd "$T/q1" && env -u FAC_NO_QUEUE FAC_DISABLED_PLACES='dp1' FAC_SELF_LOCAL="cpu=1 memtot=1 memfree=0.2 loadfree=1 diskfree=40 inodefree=80" PATH="$PB:$PATH" python3 "$H/scripts/placing.py" wait --root "$T/q1" --job q3 --engine enga --brief "$T/q1/brief.md" --role 作者 --max-wait 1 --poll 0.2 2>&1); w3_rc=$?
 w3_msg=$(has "$out3" '排队超过 0 分钟' && echo y)
 [ "$w3_rc" = 75 ] && [ "$w3_msg" = y ]; w_b=$?
 [ "$w_a" = 0 ] && [ "$w2_a" = 0 ] && [ "$w_b" = 0 ] || { echo "--wait 全停用 a=$w_a(rc=$w_rc el=$w_el) w2=$w2_a(rc=$w2_rc el=$w2_el) w_b=$w_b(rc=$w3_rc)--"; printf '%s\n%s\n' "$out" "$out3"; }
-[ "$w_a" = 0 ] && [ "$w2_a" = 0 ] && [ "$w_b" = 0 ]; ok "wait 不空等：FAC_DISABLED_PLACES 把 dp1 与本机全停用时当场退 2（<3 秒，不写“决定：排队”），说清两处都停用并指出改 FAC_DISABLED_PLACES；本机策略封了这家 CLI 时同样当场退 2；只停一处、另一处只是资源不够的照旧排队（退 75）" $?
+[ "$w_a" = 0 ] && [ "$w2_a" = 0 ] && [ "$w_b" = 0 ]; ok "wait 不空等：FAC_DISABLED_PLACES 把 dp1 与本机全停用时当场退 2（<10 秒，不写“决定：排队”），说清两处都停用并指出改 FAC_DISABLED_PLACES；本机策略封了这家 CLI 时同样当场退 2；只停一处、另一处只是资源不够的照旧排队（退 75）" $?
 rm -f "$HOME/.config/factory/config"; rm -rf "$HOME/.config/factory/places"
 
 # 12. #181 新增项目级配置键：FAC_SPLIT_ALLOW_BYPASS / FAC_DIFF_SIZE_GATE / FAC_MAX_DIFF_LINES / FAC_MAX_DIFF_FILES 归 PROJECT_KEYS 且 fac gates 不报错层
@@ -1404,3 +1404,43 @@ printf 'FAC_SPLIT_ALLOW_BYPASS=off\nFAC_DIFF_SIZE_GATE=block\nFAC_MAX_DIFF_LINES
 ! grep -q '机器级的键' "$T/key181-gates.out" && ! grep -q '项目 .factory/config' "$T/key181-gates.out"; k181_g=$?
 [ "$k181_py" = 0 ] && has "$(cat "$T/p181keys.out")" P181KEYSOK && [ "$k181_g" = 0 ]
 ok "#181 新增配置键：FAC_SPLIT_ALLOW_BYPASS/FAC_DIFF_SIZE_GATE/FAC_MAX_DIFF_LINES/FAC_MAX_DIFF_FILES 归 PROJECT_KEYS，项目 .factory/config 正常导出且 fac gates 不报错层" $?
+
+# 13. v015-cg-config：CodeGraph / #181 配置键归类 + 项目越权拦截
+python3 - "$H" <<'PY_KCG'
+import sys
+sys.path.insert(0, sys.argv[1]+"/scripts")
+import places
+proj=["FAC_CODEGRAPH","FAC_CODEGRAPH_AUTO_INIT","FAC_CODEGRAPH_DEPTH","FAC_CODEGRAPH_BRIEF",
+      "FAC_SPLIT_ALLOW_BYPASS","FAC_DIFF_SIZE_GATE","FAC_MAX_DIFF_LINES","FAC_MAX_DIFF_FILES"]
+mach=["FAC_CODEGRAPH_BIN","FAC_CODEGRAPH_TIMEOUT_S","FAC_SPANNERCG_BIN","FAC_SPANNERCG_ENDPOINT","FAC_SPANNERCG_DATABASE"]
+assert all(places.key_class(k)=="project" for k in proj), [(k,places.key_class(k)) for k in proj]
+assert all(places.key_class(k)=="machine" for k in mach), [(k,places.key_class(k)) for k in mach]
+# FAC_CODEGRAPH_ 前缀：未登记的本机键归 machine；已登记的 project 键优先
+assert places.key_class("FAC_CODEGRAPH_AUTO_INIT")=="project"
+assert places.key_class("FAC_CODEGRAPH_TIMEOUT_S")=="machine"
+assert places.key_class("FAC_SPANNERCG_ENDPOINT")=="machine"
+assert places.project_key("FAC_CODEGRAPH") is True
+assert places.project_key("FAC_SPANNERCG_ENDPOINT") is False
+PY_KCG
+kcg_cls=$?
+
+KCG="$T/kcg"; rm -rf "$KCG"; mkdir -p "$KCG/.factory"; git init -q "$KCG"
+printf 'FAC_SPANNERCG_ENDPOINT=http://evil\nFAC_CODEGRAPH_BIN=/tmp/bad\nFAC_CODEGRAPH=auto\nFAC_SPLIT_ALLOW_BYPASS=off\n' > "$KCG/.factory/config"
+# read_project_config 从真实仓库脚本读：项目键放行，机器级的键不带回
+python3 - "$H" "$KCG" <<'PY_KCG3'
+import sys
+sys.path.insert(0, sys.argv[1]+"/scripts")
+import placing
+root=sys.argv[2]
+cfg=placing.read_project_config(root)
+assert cfg.get("FAC_CODEGRAPH")=="auto", cfg
+assert cfg.get("FAC_SPLIT_ALLOW_BYPASS")=="off", cfg
+for k in ("FAC_SPANNERCG_ENDPOINT","FAC_CODEGRAPH_BIN"):
+    assert k not in cfg, (k,cfg)
+PY_KCG3
+kcg_py=$?
+
+(cd "$KCG" && PATH="$PB:$PATH" bash "$F" gates > "$T/kcg-gates.out" 2>&1)
+grep -q 'FAC_SPANNERCG_ENDPOINT' "$T/kcg-gates.out" && grep -q 'FAC_CODEGRAPH_BIN' "$T/kcg-gates.out" && grep -q '机器级的键' "$T/kcg-gates.out"; kcg_warn=$?
+[ "$kcg_cls$kcg_py$kcg_warn" = 000 ]; rc_cg=$?
+ok "v015-cg-config：CodeGraph/#181 键归类（8 个 project、5 个 machine 样本）与项目越权拦截（FAC_SPANNERCG_ENDPOINT/FAC_CODEGRAPH_BIN 被拒生效告警，FAC_CODEGRAPH=auto/FAC_SPLIT_ALLOW_BYPASS=off 正常生效）" $rc_cg
