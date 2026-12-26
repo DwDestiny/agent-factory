@@ -9,17 +9,17 @@
   --surface-subtle: #F3F3F1;
   --ink: #161618;
   --ink-secondary: #525258;
-  --muted: #84848B;
+  --muted: #6B6B73;
   --rule: #E4E4E2;
   --rule-strong: #C8C8C4;
 
-  --accent: #D9480F;
-  --accent-soft: rgba(217, 72, 15, 0.08);
+  --accent: #BC3E0A;
+  --accent-soft: rgba(188, 62, 10, 0.08);
   --pass: #1B7F52;
   --pass-soft: rgba(27, 127, 82, 0.09);
   --info: #2558D4;
   --info-soft: rgba(37, 88, 212, 0.08);
-  --warn: #B86B00;
+  --warn: #945500;
   --warn-soft: rgba(184, 107, 0, 0.10);
 
   /* Global Transfer-Line Mechanical Tokens */
@@ -108,7 +108,7 @@
   --anatomy-card: #FFFFFF;
   --anatomy-text: #525258;
   --anatomy-strong: #161618;
-  --anatomy-muted: #84848B;
+  --anatomy-muted: #6B6B73;
   --anatomy-paper: #FFFFFF;
   --anatomy-face: #FFFFFF;
   --anatomy-top: #FFFFFF;
@@ -129,7 +129,7 @@
   --anatomy-red: #D9383A;
   --anatomy-green: #1B7F52;
   --anatomy-blue: #2558D4;
-  --anatomy-accent: #D9480F;
+  --anatomy-accent: #BC3E0A;
   --anatomy-pass: #1B7F52;
   --anatomy-weight: 0.7px;
 }
