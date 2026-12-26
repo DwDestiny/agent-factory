@@ -15,7 +15,7 @@
 | `js/motion.js` | 60fps 精密运动学引擎（可拖拽表冠、4 Hz 摆轮、`[E]` 爆炸拆解、各工位实操触发）与跨视口连续传送带/行进工件载体/交接桥/移动端微轨道联动引擎（带完整 `destroy()`） |
 | `js/i18n.js` | 100% 纯英文与纯简体中文双语文案表（EN 模式下 DOM 零 CJK 字符），覆盖工位、交接桥、行进小车与移动端状态标签 |
 | `js/app.js` | 首页主控制器：SVG 挂载、EN/ZH 切换与看板 iframe 原子切换、浅/深主题 `postMessage` 联动、键盘快捷键（`S`/`E`/`B`/`O`/`Q`/`R`/`Space`）与一键复制、命令框横向滚动提示（`syncCodeOverflow()`，`AF_app.destroy()` 清理） |
-| `js/analytics.js` | Cloudflare Web Analytics 零 Cookie 入口（经典脚本，`defer` 引入）：只有配了合法 32 位 hex token（`window.AF_ANALYTICS_CF_TOKEN` 或文件内 `CF_BEACON_TOKEN`）且在公网 http(s)、未开 DNT/GPC、不在 `data-skip-iframe="1"` 的 iframe 里时才插入 beacon；其余情况零网络请求、零控制台报错 |
+| `js/analytics.js` | Cloudflare Web Analytics 零 Cookie 入口（经典脚本，`defer` 引入）：内置公开 Cloudflare beacon（`CF_PUBLIC_BEACON`），默认仅在官方站域名 `dwdestiny.github.io` 生效；可用 `window.AF_ANALYTICS_CF_TOKEN` 覆盖为合法 32 位 hex，或设为空/关闭/非法值彻底关闭（不回落内置 beacon）；同时要求公网 http(s)、未开 DNT/GPC、不在 `data-skip-iframe="1"` 的 iframe 里，且有防重复注入；其余情况零网络请求、零控制台报错 |
 | `assets/` | `favicon.svg` 与 `social-preview.png`（1200×630、1.91:1 社媒卡，供 GitHub Pages `og:image`，与 `assets/images/social-preview.png` 是同一份；改版升 `?v=` 并用 headless Chrome 重渲染） |
 
 ## 约束
