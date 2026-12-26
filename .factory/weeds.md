@@ -152,6 +152,8 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·效率：先按每条修复立刻提交，再把 A3 整节 sched 安排在提交后只跑一遍用来收口；等待期间改做不冲突的 A1/A2/A4 短探针，别在 16 分钟处再启动 6.7 分钟的相同整节重跑（整节要求本身属新78 任务书/常设冲突，不记工人） | v015-relay-core（devin）2026-12-25：trajectory 08:11:10–08:34:29 共 23.3 分钟/30 分钟（超 70%=21分钟 2.3 分钟、预估 15 分钟）；代码未再改却跑 2 遍整节 ./fac selfcheck --only sched：首遍 08:19:33 启动到 08:26:25 仍在轮询（≥6.9分钟），终遍 08:27:11–08:33:53（6分42秒），合计 ≥13.5 分钟；--only install 也跑 2 遍（08:21:30、08:27:27）；step 98 自述临近时限纠结是否交 form | 无 | 待拔根 |
+| 过程差评·规矩：按任务书 4 条分别提交：改完 redact 过最小 A1 探针即 git commit，再改 not_found_err+A2 commit，去重后 commit，补回归+A4 commit；长整节自检放最后或留 CI，不要等全部自检完才一起提交 | v015-relay-core（devin）2026-12-25：常设规则与手艺明确“有多条要改的每做完一条提交一次、不要攒到最后一起提交”；实际 08:11:10 开工后 16 分钟无任何提交，直到 08:27:01 才一次提交 c07c75a 合并 redact/not_found_err/去重三项（问题1–3），08:27:08 才提交 61e3d57（问题4 回归）；这 16 分钟内若像上一轮 opencode 被掐断会全丢；未发现禁用命令、未 --amend、改动仅地盘内 3 文件 | 无 | 待拔根 |
 | 过程差评·要求：空交付轮次应在 70% 时限前落 result.json/verdict，并按树指纹续跑 | v015-cg-wire-split（opencode）2026-12-26：out-opencode 0B/rc=1，无 form submit | 无 | 待拔根 |
 | 过程差评·要求：验收默认 45 分钟内先写 verdict，超时前提交机器记录 | v015-cg-wire-split-验收（devin）2026-12-26：out-devin 0B/rc=75，仅 5 条 exec | 无 | 待拔根 |
 | 过程差评·要求：空交付轮次应在 70% 时限前落 result.json，并把 0B 判 BLOCKED | v015-cg-wire-sandbox（opencode）2026-12-26：out-opencode 0B/rc=75，无 form submit | 无 | 待拔根 |
@@ -742,3 +744,12 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **`新11`/`新18`/`新32`（跨分支契约与未合入依赖）**：`v015-cg-wire-sandbox` 已变基至 `1b650cef`（含真实 `flow.symbol_coupling_warnings`）、修净 `pump.py:970` 活名键字典契约与 `_report_ref` 降级报错并补实 `flow.sh` 回归，第 3 轮验收 VERIFIED 待合第 4 批；同步把「接口骨架先合、消费方后派」并入 Wave 3 拆活与地图更新。
    - **`新33`/`新54`/`新59`（同提交审查 [中] 未拦验收 PASS）**与 **`新5`/`新3`/`新39`（回归用例缺失与 `gh` 非 JSON 失败开放）**：`v015-release-gate-fixes` 同提交审查抓出 A2/A3 回归缺失、非 JSON 放行与 `SKILL.md` `---`/`+++` 行解析偏差，已全量派入第 1 轮返工；同提交审验互核硬闸与 `features/` 地图回填（`sanitize`/`codegraph`/`analytics`）并入 Wave 3 与 `0.15.0` 园丁 PR。
    - **`新13`/`新81`（CI ENV 残留 `ci/*` 远程分支）**：已手工清理 `ci/v015-cg-wire-repo-36c35a64` 并用 Batch 2 `fac stop --drop` 停掉残余 `-ci`；ENV 自动清远程分支并入既有园丁 PR 2。
+
+
+## 第三十八次巡园 2026-12-26（garden-sweep-1226-1239，opencode）
+
+窗口自 `2026-12-26 11:17:59`（含 PR `#204` Batch 4 四件合入 `beta` `a787cb70`、需求评审表补录 `#200` `b44a933f` 与 Wave 3 推进）；读完 16 份 `stdout.txt` 与 3 件 9 行过程打分（`v014-b5-fulltest-fix-验收`/`v014-b5-prune-ready-验收` 全过，`v015-relay-core` 效率/规矩不过，由 `fac swept` 入账）；`prod-evidence.txt` 第 17 次占位。
+
+1. **老类复发与当场去向**：
+   - **`新32`/`新11`/`新33`/`新54`/`新59`（跨分支依赖与同提交审验不同步）**：`v015-cg-selfcheck-docs` 第 4 条要求 `features/sanitize.md` 覆盖尚未合入 `beta` 的 `v015-sanitize-ignore-tmp`（`--all`/`.git/config`/`remote.sh --exclude .git`），审查判 NO[中]；当场先发 Batch 5 落地 `v015-sanitize-ignore-tmp` + `v015-release-gate-fixes`，合完即变基 `v015-cg-selfcheck-docs` 补实 `sanitize.md`。
+   - **`新78`/`新81`/`新85`/`新83`/`新21`（多节整跑估时、CI ENV 顶层 `ci.log` 指向偏差与 `features/` 地图同步）**：`v015-wt-audit` 已完工提交进审验；其余 `forms.py` 同提交审验互核、`pump.py` CI `old/` 回指、`.factory/brief-check.sh` 判据覆盖/时限检查与 `.factory/evidence.sh` 均沿用既有园丁三件 PR 路线。
