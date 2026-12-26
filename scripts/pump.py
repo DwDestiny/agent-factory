@@ -1042,8 +1042,30 @@ def named_tree(spec):
     return spec.get("worktree") or (spec.get("author_wt") if spec.get("role") == "审查" else "") or ""
 
 
+def _invalid_queue_row(b, error, mtime=0):
+    return {"role": "", "engine": "", "deps": [], "prio": 5, "brief": b, "text": "",
+            "type": "主活", "type_written": False, "territory": [], "territory_raw": "", "territory_written": False,
+            "estimate_minutes": None, "estimate_lines": None, "risk": "未写", "urgent": False, "urgent_reason": "", "batch": "",
+            "resource_written": False, "errors": [error], "mtime": mtime}
+
+
+def _clean_empty_queue_dir(root, name):
+    """只清 .factory/queue/<名>/ 本身真是空目录的残留：os.rmdir 不递归、不跟软链接、不碰里面的文件。"""
+    if not name or os.path.basename(name) != name:
+        return False
+    qd = queue_dir(root)
+    d = os.path.join(qd, name)
+    if os.path.islink(qd) or os.path.islink(d) or not os.path.isdir(d) or os.path.isfile(os.path.join(d, "brief.md")):
+        return False
+    try:
+        os.rmdir(d)
+        return True
+    except OSError:
+        return False
+
+
 def scan_queue(root):
-    """队列里所有活：.factory/queue/<活名>/brief.md。"""
+    """队列里所有活：.factory/queue/<活名>/brief.md。空壳目录顺手清掉；非空又没任务书的当写错挂起，不删里面的文件。"""
     qd = queue_dir(root)
     out = {}
     try:
@@ -1051,25 +1073,41 @@ def scan_queue(root):
     except OSError:
         return out
     for name in names:
-        b = os.path.join(qd, name, "brief.md")
-        if os.path.isfile(b):
-            try:
-                row = parse_brief(b)
-                row["mtime"] = os.path.getmtime(b)
-                ne = placing.need_errors(b, root)
-                if ne:
-                    row["errors"].extend(ne)   # 直接放进队列的：泵收活时拦下并叫醒主控
-                tree = named_tree(row)   # 排着的时候树被清掉了：挂起这一件说清楚，不当成“工作树建不出”拖住整个项目
-                if tree and not os.path.exists(os.path.join(root, tree, ".git")):
-                    row["errors"].append("头部点名的工作树不在（没有 .git）：{}".format(tree))
-            except Exception as e:
-                # 一件的任务书读不了不许拖垮整步：当“任务书写错”挂起那件，别的活照派
-                row = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": b, "text": "",
-                       "type": "主活", "type_written": False, "territory": [], "territory_raw": "", "territory_written": False,
-                       "estimate_minutes": None, "estimate_lines": None, "risk": "未写", "urgent": False, "urgent_reason": "", "batch": "",
-                       "resource_written": False, "errors": ["任务书读不了（{}）".format(type(e).__name__)], "mtime": 0}
-            row["name"] = name
-            out[name] = row
+        d = os.path.join(qd, name)
+        b = os.path.join(d, "brief.md")
+        if not os.path.isfile(b):
+            if os.path.isdir(d) and not os.path.islink(d):
+                try:
+                    entries = sorted(os.listdir(d))
+                except OSError:
+                    entries = []
+                if not entries:
+                    _clean_empty_queue_dir(root, name)
+                    continue
+                if all(x in PRE_WRITTEN.values() for x in entries):
+                    continue   # 作者活出队后留下的 accept.md/review.md/walk.md 附件：排审验时还要照用，不是一件缺任务书的活
+                try:
+                    mtime = os.path.getmtime(d)
+                except OSError:
+                    mtime = 0
+                row = _invalid_queue_row(b, "缺任务书 brief.md", mtime)
+                row["name"] = name
+                out[name] = row
+            continue
+        try:
+            row = parse_brief(b)
+            row["mtime"] = os.path.getmtime(b)
+            ne = placing.need_errors(b, root)
+            if ne:
+                row["errors"].extend(ne)   # 直接放进队列的：泵收活时拦下并叫醒主控
+            tree = named_tree(row)   # 排着的时候树被清掉了：挂起这一件说清楚，不当成“工作树建不出”拖住整个项目
+            if tree and not os.path.exists(os.path.join(root, tree, ".git")):
+                row["errors"].append("头部点名的工作树不在（没有 .git）：{}".format(tree))
+        except Exception as e:
+            # 一件的任务书读不了不许拖垮整步：当“任务书写错”挂起那件，别的活照派
+            row = _invalid_queue_row(b, "任务书读不了（{}）".format(type(e).__name__))
+        row["name"] = name
+        out[name] = row
     return out
 
 
@@ -4643,10 +4681,13 @@ def clear_dropped_job(root, st, job):
         # 没有可比的取消标记就不动队列：开跑时任务书已出队，队列里这份只能是之后重新入队的
         keep_queue = not markers or _markers_older_than_brief(markers, brief_ns)
     if not keep_queue:
-        try:
-            placing.guard_remove(root, qdir)
-        except Exception:
-            pass
+        if os.path.isfile(os.path.join(qdir, "brief.md")):
+            try:
+                placing.guard_remove(root, qdir)
+            except Exception:
+                pass
+        else:
+            _clean_empty_queue_dir(root, job)   # 已经没有任务书的只清真空壳；里面还有文件就留给 scan_queue 报错，不递归误删
 
 
 def _read_tail_text(path, limit=4000):
