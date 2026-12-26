@@ -3,16 +3,20 @@
 Input:  改动文件（作者工作树里 git diff --name-only <基线>...HEAD，按分叉点算；基线是 origin/FAC_BASE，缺省 origin/main）；
         项目映射 .factory/impact.json（可选：core_full_paths、cross_platform_paths、max_incremental_files、rules、incremental_cmd）；
         作者交活时顺手写的 _tmp/evidence/impact.json（在工作树里，可选，不超过 20 行；没写、写坏了都当没有）
-Output: compute_plan → {"mode": "incremental"|"full", "reason", "changed_files", "cross_platform", "tests", "features", "most_likely_to_break", "graph"}，
+Output: compute_plan → {"mode": "incremental"|"full", "reason", "changed_files", "cross_platform", "tests", "features", "most_likely_to_break", "graph", "graph_tests"}，
         泵的 CI 那道读它（scripts/pump.py 的 ci_main）；指标账 _tmp/factory/metrics-incremental.jsonl（一行一条）；
         熔断器 .factory/pump/incr-breaker.json
-Pos:    规则只有一条：最终必测集 = 确定性底线 ∪ 作者加的。底线由项目映射的规则和静态推导得出，作者只能往里加、减不掉
+Pos:    规则只有一条：最终必测集 = 确定性底线 ∪ 作者加的 ∪ 图谱扩面。底线由项目映射的规则和静态推导得出，作者和图谱都只能往里加、减不掉
         （.factory/plan/efficiency-0.12.md 第 4 节）。下列任一条成立一律全量：要求全量、FAC_INCR_CI=off、熔断器跳着、
-        改动文件数超过 max_incremental_files、碰到核心公共文件、碰到跨平台文件、推不出必测的节、git diff 跑不了、映射文件坏了。
+        改动文件数超过 max_incremental_files、碰到核心公共文件、碰到跨平台文件、推不出必测的节、git diff 跑不了、映射文件坏了、图谱报了静态规则和推导都没管到的未覆盖文件。
         合批、发版、主线推送不走这里，永远全量（.github/workflows/check.yml、scripts/ci-ok.py）。
         命令行：plan（打这一轮的清单）、emit-author（给作者写评估的骨架，改动文件由脚本填）、breaker-status（看熔断器，够条件就跳）、
         breaker-reset（人工恢复）、record-full（全量抓到失败时记漏检）；chains/emit-chains 转 scripts/impact_chains.py 的分级链路定档。自检在 scripts/selfcheck/ci.sh。
-        图谱这一侧的简报、只读参考和升档信号在 scripts/codegraph_brief.py；这里只收定档结果，本文件的行为不变。
+        图谱这一侧只做扩面：FAC_CODEGRAPH 未关闭时查 scripts/codegraph.py 的 status/ensure_worktree_index/affected，
+        只认 affected() 真信封的键（没有 affected_files）：covered_files、cross_tier_files、callers（取路径）经既有规则与 derive 推导，
+        tests() 里映射得到自检节名/测试名的直接并进 tests（严格并集，绝不缩减）；uncovered_files 里有静态规则和推导都没管到的文件就回退全量；
+        图谱异常/超时吞掉并记 degraded_reason，绝不崩 compute_plan。auto_init 缺省关，FAC_CODEGRAPH_AUTO_INIT 明写 on/1/true/yes 才允许建索引。
+        关闭（FAC_CODEGRAPH=off/0/false/no）时零子进程短路。
 """
 import argparse
 import fnmatch
@@ -328,13 +332,155 @@ def render(cmd, test):
     return cmd.replace("{tests}", q).replace("{test}", q)
 
 
+ON_LIKE = ("on", "1", "true", "yes")
+
+
+def graph_config(root):
+    """图谱配置：环境变量优先，其次 .factory/config。off 时调用方必须零子进程短路。
+    auto_init 缺省关：建索引要拷快照、写 info/exclude，只有 FAC_CODEGRAPH_AUTO_INIT 明写 on/1/true/yes 才开；已有索引照用。"""
+    auto_init = setting(root, "FAC_CODEGRAPH_AUTO_INIT", "").strip().lower() in ON_LIKE
+    raw = setting(root, "FAC_CODEGRAPH_TIMEOUT_S", "")
+    try:
+        timeout_s = float(raw) if raw.strip() else 5.0
+    except (TypeError, ValueError):
+        timeout_s = 5.0
+    if not (timeout_s > 0):
+        timeout_s = 5.0
+    raw = setting(root, "FAC_CODEGRAPH_DEPTH", "")
+    try:
+        depth = int(raw) if raw.strip() else 2
+    except (TypeError, ValueError):
+        depth = 2
+    return {"off": off_like(setting(root, "FAC_CODEGRAPH", "")), "auto_init": auto_init,
+            "timeout_s": timeout_s, "depth": max(1, min(5, depth))}
+
+
+def _graph_path(x, root=""):
+    """图谱信封里的一项取成项目内的相对路径，取不出给空串。字符串认：路径、路径::符号、路径:行、路径:行 符号名、路径:行:符号、
+    调用方 -> 被调方（取调用方）、仓名:路径；字典认 path/file/filename。不带斜杠的单个名字是符号名，原样交回，调用方自己判它是不是路径。"""
+    if isinstance(x, dict):
+        x = next((x[k] for k in ("path", "file", "filename") if isinstance(x.get(k), str)), "")
+    s = str(x or "").strip().replace("\\", "/")
+    if "->" in s:
+        s = s.split("->", 1)[0].strip()
+    tok = s.split()[0] if s.split() else s   # 路径:行 符号名 → 路径:行
+    parts = tok.split(":")
+    if len(parts) >= 2 and (not parts[1] or parts[1].isdigit()):
+        tok = parts[0]          # 路径::符号、路径:行、路径:行:符号
+    elif len(parts) >= 2 and "/" not in parts[0] and "/" in parts[1]:
+        tok = parts[1]          # 仓名:路径
+    if root and tok.startswith(root.rstrip("/\\") + "/"):
+        tok = tok[len(root.rstrip("/\\")) + 1:]
+    tok = os.path.normpath(tok).replace(os.sep, "/") if tok else ""
+    return "" if tok in (".", "..") or tok.startswith(("../", "/")) else tok
+
+
+def _graph_paths(*groups, root=""):
+    """几组图谱条目（字符串或字典的列表）各取路径，去重保序；空项不要。"""
+    out = []
+    for v in groups:
+        for x in (v if isinstance(v, list) else [v] if isinstance(v, str) else []):
+            p = _graph_path(x, root)
+            if p:
+                out.append(p)
+    return _union(out)
+
+
+def _is_path(p):
+    """像文件路径才算路径：不带斜杠也不带后缀的单个名字是符号名。"""
+    return bool(p) and ("/" in p or "." in p)
+
+
+def _graph_test_names(wt, tests):
+    """affected() 的 tests() 里直接能当测试用的：裸自检节名（得是分片表里真有的节）和测试文件路径（交 derive 认）。"""
+    secs = sections(wt)
+    names = [t.strip() for t in tests if isinstance(t, str) and "/" not in t and SECTION_RE.fullmatch(t.strip()) and t.strip() in secs]
+    try:
+        got, _why = derive(wt, [t.strip() for t in tests if isinstance(t, str) and "/" in t])
+    except Exception:
+        got = []
+    return _union(names, got)
+
+
+def _graph_exc(where, exc):
+    msg = str(exc).strip().replace("\n", " ")[:160]
+    return "{}：{}{}".format(where, type(exc).__name__, ("：" + msg) if msg else "")
+
+
+def _graph_plan_tests(root, wt, base, cfg, auto_init, timeout_s):
+    """按需查图谱并推导 graph_tests，返回 (测试, 元数据, 图谱未覆盖的文件)；异常、超时、非 dict、provider=none 都回退空表并记 degraded_reason。
+    只认 codegraph.affected() 的真键：受影响文件 = covered_files + cross_tier_files + callers（取路径），交既有 rules 和 derive 推导；
+    tests() 里映射得到自检节名/测试名的直接并入。"""
+    try:
+        import codegraph
+        import codegraph_brief
+    except Exception as e:
+        return [], {"provider": "none", "fresh": False, "degraded_reason": _graph_exc("加载图谱模块", e)}, []
+    try:
+        st = codegraph.status(root=root, wt=wt, timeout_s=timeout_s, env=None)
+    except Exception as e:
+        return [], {"provider": "none", "fresh": False, "degraded_reason": _graph_exc("codegraph.status", e)}, []
+    if not isinstance(st, dict):
+        return [], {"provider": "none", "fresh": False, "degraded_reason": "codegraph.status 返回不是对象"}, []
+    try:
+        meta = codegraph_brief.graph_meta(status_or_affected=st)
+    except Exception as e:
+        return [], {"provider": "none", "fresh": False, "degraded_reason": _graph_exc("codegraph_brief.graph_meta", e)}, []
+    if meta.get("provider") == "none":
+        return [], {"provider": "none", "fresh": False}, []
+    try:
+        codegraph.ensure_worktree_index(root=root, wt=wt, timeout_s=timeout_s, auto_init=auto_init, env=None)
+    except Exception as e:
+        return [], {"provider": "none", "fresh": False, "degraded_reason": _graph_exc("codegraph.ensure_worktree_index", e)}, []
+    try:
+        aff = codegraph.affected(root=root, wt=wt, base_ref=base or default_base(root), timeout_s=timeout_s, env=None)
+    except Exception as e:
+        return [], {"provider": "none", "fresh": False, "degraded_reason": _graph_exc("codegraph.affected", e)}, []
+    if not isinstance(aff, dict):
+        return [], {"provider": "none", "fresh": False, "degraded_reason": "codegraph.affected 返回不是对象"}, []
+    try:
+        meta = codegraph_brief.graph_meta(status_or_affected=aff)
+    except Exception as e:
+        return [], {"provider": "none", "fresh": False, "degraded_reason": _graph_exc("codegraph_brief.graph_meta", e)}, []
+    if meta.get("provider") == "none":
+        return [], {"provider": "none", "fresh": False}, []
+    files = [f for f in _graph_paths(aff.get("covered_files"), aff.get("cross_tier_files"), aff.get("callers"), root=wt) if _is_path(f)]
+    rule_tests = []
+    for r in cfg.get("rules") or []:
+        if _hit(files, r.get("paths") or []):
+            rule_tests = _union(rule_tests, r.get("tests"))
+    try:
+        got, _why = derive(wt, files)
+    except Exception:
+        got = []
+    uncovered = _graph_paths(aff.get("uncovered_files"), root=wt)
+    return _union(rule_tests, got, _graph_test_names(wt, aff.get("tests") or [])), meta, uncovered
+
+
+def _uncovered_unmanaged(wt, cfg, uncovered):
+    """图谱看不见的文件里，映射规则没管到、单文件 derive 也推不出测试的第一个；都管到了给空串（这些文件漏了没有别的兜底）。"""
+    for uf in uncovered or []:
+        if any(match(uf, p) for r in cfg.get("rules") or [] for p in r.get("paths") or []):
+            continue
+        try:
+            got, _why = derive(wt, [uf])
+        except Exception:
+            got = []
+        if not got:
+            return uf
+    return ""
+
+
 def compute_plan(root, wt, base=None, force_full=False, switch_key="FAC_INCR_CI"):
     """这一轮的清单。mode 是 incremental 才能只跑 tests；reason 写为什么全量、或者必测的节是哪来的。
     switch_key 是这次用哪个开关（CI 传 FAC_INCR_CI，单件验收传 FAC_INCR_ACCEPT），两个开关互不牵连。"""
     root = os.path.abspath(root)
     wt = os.path.abspath(wt or root)
     plan = {"mode": "full", "reason": "", "changed_files": [], "cross_platform": False, "tests": [], "features": [], "most_likely_to_break": [],
-            "graph": {"provider": "none", "fresh": False}}   # 0.15 图谱接缝：现在固定无图谱，fulltest/调用方原样透传
+            "graph": {"provider": "none", "fresh": False}, "graph_tests": []}
+    gcfg = graph_config(root)
+    if gcfg["off"]:
+        plan["graph"] = {"provider": "none", "fresh": False, "degraded_reason": "FAC_CODEGRAPH=off"}
 
     def full(reason, **kw):
         plan["reason"] = reason
@@ -383,13 +529,29 @@ def compute_plan(root, wt, base=None, force_full=False, switch_key="FAC_INCR_CI"
         bad = _bad_sections(wt, tests, incr_cmd)
         if bad:
             return full("必测清单里有不是自检节的名字（{}），全量".format("、".join(bad)))
+    graph_tests = []
+    if not gcfg["off"]:
+        graph_tests, gmeta, uncovered = _graph_plan_tests(root, wt, base, cfg, gcfg["auto_init"], gcfg["timeout_s"])
+        plan["graph"] = gmeta
+        plan["graph_tests"] = [t for t in graph_tests if t not in base_tests]
+        tests = _union(tests, graph_tests)
+        if graph_tests:
+            bad = _bad_sections(wt, graph_tests, incr_cmd)
+            if bad:
+                return full("图谱新增必测清单里有不是自检节的名字（{}），全量".format("、".join(bad)))
+        loose = _uncovered_unmanaged(wt, cfg, uncovered)
+        if loose:
+            return full("图谱未覆盖文件 {} 且静态规则/推导未覆盖，回退全量".format(loose))
     from_rules = [t for t in base_tests if t in rule_tests and t not in got]
     from_refs = [t for t in base_tests if t not in from_rules]
+    author_new = [t for t in (author.get("extra_tests") or []) if t not in base_tests]
+    graph_new = [t for t in graph_tests if t not in base_tests]
     plan.update({"mode": "incremental", "tests": tests, "features": _union(rule_features, author.get("extra_features")),
                  "most_likely_to_break": author.get("most_likely_to_break") or [], "baseline_tests": base_tests})
-    plan["reason"] = "改了 {} 个文件，没碰核心和跨平台文件；必测：{}{}{}".format(
+    plan["reason"] = "改了 {} 个文件，没碰核心和跨平台文件；必测：{}{}{}{}".format(
         len(files), "、".join(base_tests), "（映射规则：{}；同名或引用：{}）".format("、".join(from_rules) or "无", "、".join(from_refs) or "无"),
-        "；作者加 {}".format("、".join(t for t in tests if t not in base_tests)) if len(tests) > len(base_tests) else "")
+        "；作者加 {}".format("、".join(author_new)) if author_new else "",
+        "；图谱新增 {}".format("、".join(graph_new)) if graph_new else "")
     return plan
 
 
@@ -599,7 +761,7 @@ def main(argv):
         return rc or (3 if err else 0)
     if a.cmd == "chains":
         import impact_chains   # scripts/impact_chains.py：分级链路影响面引擎（这里懒导入，不影响 plan 热路径）
-        r = impact_chains.compute_chains(root, a.wt or root, base=a.base, force_tier=None if a.tier == "auto" else a.tier)
+        r = impact_chains.compute_chains(root=root, wt=a.wt or root, base=a.base, force_tier=None if a.tier == "auto" else a.tier)
         if a.json:
             print(json.dumps(r, ensure_ascii=False, indent=1))
         else:

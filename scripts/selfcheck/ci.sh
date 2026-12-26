@@ -782,8 +782,11 @@ chk(r["graph"] == g and impact.compute_plan(R, R, base="HEAD").get("graph") == g
 base_l1 = impact_chains.compute_chains(R, R, files=leaf_files)["tier"]
 chk(base_l1 == "L1", "升档用例前提应是 L1")
 chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"non_leaf_callers": ["app"]})["tier"] == "L2", "L1+non_leaf_callers 应升 L2")
-chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"uncovered_files": ["scripts/x.sh"]})["tier"] == "L2", "L1+uncovered_files 应升 L2")
-chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"cross_tier_files": ["src/other.py"]})["tier"] == "L2", "L1+cross_tier_files 应升 L2")
+chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"uncovered_files": ["src/pay/deploy.sh"]})["tier"] == "L2", "L1+链路内未覆盖文件应升 L2")
+chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"uncovered_files": ["docs/guide.md"]})["tier"] == "L1", "纯文档未覆盖文件不该升档")
+chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"uncovered_files": ["scripts/x.sh"]})["tier"] == "L3", "L1+盲区未覆盖文件应升 L3")
+chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"cross_tier_files": ["src/pay/upstream.py"]})["tier"] == "L2", "L1+链路内跨层文件应升 L2")
+chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"cross_tier_files": ["src/other.py"]})["tier"] == "L3", "盲区跨层文件应升 L3")
 chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"cross_tier_files": ["src/core.py"]})["tier"] == "L3", "cross_tier 命中核心应升 L3")
 chk(impact_chains.compute_chains(R, R, files=leaf_files, extra_signals={"cross_repo_hits": ["peer:src/pay"]})["tier"] == "L3", "L1+cross_repo_hits 应升 L3")
 for sig in ([], "bad", {"non_leaf_callers": 123}, {"non_leaf_callers": {"a": 1}}, {"non_leaf_callers": ["ok", 1]}):
@@ -816,3 +819,217 @@ chk(any(impact.match("site/top.css", x) for x in skel_leaf) and any(impact.match
 print("impact-chains ok")
 PYCHAINS
 r=$?; [ $r = 0 ] || cat "$T/chains.out"; ok "分级链路影响面：L1/L2/L3 自动定档、契约同仓/跨仓联动、盲区与坏配置 Fail-Closed、旧项目兼容、graph 双接缝、extra_signals 只升不降、CLI 出口" $r
+
+# 13. CodeGraph 接影响面与 #157 升档（scripts/impact.py、scripts/impact_chains.py；本地假 provider，不联网）：
+#     graph_tests 严格并集且不进 baseline；FAC_CODEGRAPH=off/0/false/no 零调用短路并留降级原因；
+#     图谱异常/超时吞掉回退原增量结果；compute_chains 入边反证与命中链路只升档不降档、空图谱不降档、图谱写回 out["graph"]；
+#     假 provider 严格照 scripts/codegraph.py affected()/impact() 的真信封出数（affected() 没有“受影响文件”这种键）：
+#     covered_files/cross_tier_files/callers("路径::符号"、{"file": ...}) 经规则与 derive 推导，tests() 映射成节名并入；
+#     uncovered_files 里规则/推导都不管的文件（deploy/config.yml）回退 full 并点名；FAC_CODEGRAPH_AUTO_INIT 未设时 auto_init 为 False；
+#     compute_chains 传四键 extra_signals：波及路径命中链路升 L2 并并入地图断言，命中盲区/核心/跨平台/链路超限升 L3 且写 blind_files
+#     （负向核对：撤掉真键解析或 uncovered_files 回退则新用例红；恢复后全绿）
+python3 - "$H" "$T/cgwire" > "$T/cgwire.out" 2>&1 <<'PYCGWIRE'
+import json, os, subprocess, sys, tempfile
+H, BASE = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import impact, impact_chains, codegraph
+
+def chk(cond, msg):
+    if not cond:
+        raise SystemExit("没过：" + msg)
+
+def run(*a, cwd=None):
+    p = subprocess.run(list(a), cwd=cwd, capture_output=True, text=True, timeout=20)
+    if p.returncode != 0:
+        raise SystemExit("命令没过 {}：{}".format(a, p.stderr[-400:]))
+    return p.stdout.strip()
+
+os.makedirs(BASE, exist_ok=True)
+T = tempfile.mkdtemp(prefix="cgwire-", dir=BASE)
+R = os.path.join(T, "r"); os.makedirs(R)
+def w(rel, text):
+    p = os.path.join(R, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f: f.write(text)
+CFG = {
+    "core_full_paths": ["src/core.py"],
+    "cross_platform_paths": ["src/win*"],
+    "max_incremental_files": 12,
+    "leaf_ui_paths": ["ui/*.css"],
+    "max_incremental_chains": 2,
+    "rules": [
+        {"paths": ["src/a.py"], "tests": ["sec1"], "features": ["features/a.md"]},
+        {"paths": ["src/g.py"], "tests": ["sec2"], "features": []},
+        {"paths": ["deploy/**"], "tests": ["sec3"], "features": []}
+    ],
+    "chains": [
+        {"id": "pay-ui", "paths": ["src/pay/**"], "contracts": ["contract://pay"], "maps": ["features/pay.md"],
+         "assertions": [{"cli_exec": "pay-test"}]},
+        {"id": "pay-api", "paths": ["src/api/**"], "contracts": ["contract://pay"], "maps": ["features/api.md"],
+         "assertions": ["api-check"]},
+        {"id": "search", "paths": ["src/search/**"], "contracts": [], "maps": ["features/search.md"],
+         "assertions": ["search-test"]}
+    ],
+    "incremental_cmd": "bash scripts/selfcheck.sh --only {tests}"
+}
+w(".gitignore", "_tmp/\n")
+w(".factory/config", "FAC_BASE=main\n")
+w(".factory/impact.json", json.dumps(CFG, ensure_ascii=False, sort_keys=True) + "\n")
+for rel in ("src/a.py", "src/g.py", "src/core.py", "src/pay/x.py", "src/api/x.py", "src/search/x.py", "src/win32.py", "ui/a.css", "docs/guide.md"):
+    w(rel, "x\n")
+w("scripts/selfcheck.sh", "#!/usr/bin/env bash\nexit 0\n")
+tab = chr(9)
+w("scripts/selfcheck/common.sh", "sc_shards() {" + chr(10) + '  "1' + tab + 'sec1.sh' + tab + '1"' + chr(10) + '  "2' + tab + 'sec2.sh' + tab + '1"' + chr(10) + '  "3' + tab + 'sec3.sh' + tab + '1"' + chr(10) + "}" + chr(10))
+for s in ("sec1", "sec2", "sec3"):
+    w("scripts/selfcheck/%s.sh" % s, "#!/usr/bin/env bash\nexit 0\n")
+run("git", "init", "-q", cwd=R); run("git", "config", "user.name", "t", cwd=R); run("git", "config", "user.email", "t@x", cwd=R)
+run("git", "add", "-A", cwd=R); run("git", "commit", "-qm", "init", cwd=R); run("git", "branch", "-M", "main", cwd=R)
+WT = os.path.join(T, "wt")
+run("git", "worktree", "add", "-q", "-b", "factory/cg", WT, "main", cwd=R)
+with open(os.path.join(WT, "src/a.py"), "w", encoding="utf-8") as f: f.write("a = 2\n")
+run("git", "add", "src/a.py", cwd=WT); run("git", "commit", "-qm", "chg", cwd=WT)
+
+orig = (codegraph.status, codegraph.ensure_worktree_index, codegraph.affected, codegraph.impact)
+def none(): return {"provider": "none", "fresh": False, "complete": False, "degraded_reason": "无可用后端"}
+def envelope(**kw):   # scripts/codegraph.py affected() 的真信封：只有这些键
+    return dict({"schema": 1, "provider": "codegraph", "ok": True, "fresh": True, "complete": True, "degraded_reason": "", "elapsed_ms": 1,
+                 "indexed_head": "a" * 40, "target_head": "a" * 40, "covered_files": [], "uncovered_files": [], "tests": [],
+                 "cross_tier_files": [], "callers": [], "symbols": [], "cached": False}, **kw)
+def impact_envelope(**kw):   # scripts/codegraph.py impact() 的真信封
+    return dict({"schema": 1, "provider": "codegraph", "ok": True, "fresh": True, "complete": True, "degraded_reason": "", "elapsed_ms": 1,
+                 "indexed_head": "a" * 40, "target_head": "a" * 40, "covered_files": [], "uncovered_files": [], "nodes": [],
+                 "non_leaf_callers": [], "cross_repo_hits": [], "edges": [], "cached": False}, **kw)
+state = {"provider": "codegraph", "aff": envelope(), "imp": impact_envelope(), "raise": "", "calls": []}
+def fake_status(root, wt=None, *, timeout_s=3.0, env=None):
+    state["calls"].append(("status", timeout_s, env))
+    if state["raise"] == "status": raise TimeoutError("status timed out")
+    return none() if state["provider"] == "none" else {"provider": "codegraph", "fresh": True, "complete": True, "degraded_reason": ""}
+def fake_ensure(root, wt, *, timeout_s=5.0, auto_init=False, env=None):
+    state["calls"].append(("ensure", auto_init, env))
+    if state["raise"] == "ensure": raise RuntimeError("ensure boom")
+    return {"provider": "codegraph", "fresh": True, "complete": True, "degraded_reason": ""}
+def fake_affected(root, wt, base_ref=None, *, timeout_s=5.0, env=None):
+    state["calls"].append(("affected", base_ref, env))
+    if state["raise"] == "affected": raise TimeoutError("affected timed out")
+    return none() if state["provider"] == "none" else dict(state["aff"])
+def fake_impact(root, targets, *, depth=2, repos=(), wt=None, timeout_s=5.0, env=None):
+    state["calls"].append(("impact", list(targets), depth))
+    if state["raise"] == "impact": raise TimeoutError("impact timed out")
+    return none() if state["provider"] == "none" else dict(state["imp"])
+codegraph.status, codegraph.ensure_worktree_index, codegraph.affected, codegraph.impact = fake_status, fake_ensure, fake_affected, fake_impact
+os.environ.pop("FAC_CODEGRAPH", None)
+os.environ.pop("FAC_CODEGRAPH_TIMEOUT_S", None)
+os.environ.pop("FAC_CODEGRAPH_AUTO_INIT", None)
+plan = lambda: impact.compute_plan(R, WT, base="main")
+chains = lambda sig=None, files=["ui/a.css"]: impact_chains.compute_chains(R, WT, files=files, extra_signals=sig)
+show = lambda r: json.dumps(r, ensure_ascii=False)
+
+# 1. 真信封形状：covered_files 经既有规则推导出 graph_tests，严格并集、不进 baseline；配置的 timeout 真传下去；
+#    FAC_CODEGRAPH_AUTO_INIT 未设、off、auto 时传给 ensure_worktree_index 的 auto_init 都是 False，明写 on/1/true/yes 才是 True
+state.update({"provider": "codegraph", "aff": envelope(covered_files=["src/g.py"]), "raise": ""}); state["calls"].clear()
+os.environ["FAC_CODEGRAPH_TIMEOUT_S"] = "2.5"
+p = plan()
+chk(p["mode"] == "incremental" and p["baseline_tests"] == ["sec1"] and p["tests"] == ["sec1", "sec2"] and p["graph_tests"] == ["sec2"],
+    "图谱并集不对：%s" % show(p))
+chk(p["graph"]["provider"] == "codegraph" and p["graph"]["fresh"] is True, "plan graph 元数据不对：%s" % p["graph"])
+chk(("status", 2.5, None) in state["calls"] and ("ensure", False, None) in state["calls"] and ("affected", "main", None) in state["calls"],
+    "图谱调用参数不对：%s" % state["calls"])
+os.environ.pop("FAC_CODEGRAPH_TIMEOUT_S")
+for v, exp in (("on", True), ("1", True), ("true", True), ("yes", True), ("off", False), ("auto", False)):
+    os.environ["FAC_CODEGRAPH_AUTO_INIT"] = v; state["calls"].clear(); plan()
+    chk(("ensure", exp, None) in state["calls"], "FAC_CODEGRAPH_AUTO_INIT=%s 时 auto_init 应为 %s：%s" % (v, exp, state["calls"]))
+os.environ.pop("FAC_CODEGRAPH_AUTO_INIT"); state["calls"].clear(); plan()
+chk(("ensure", False, None) in state["calls"], "FAC_CODEGRAPH_AUTO_INIT 未设时 auto_init 应为 False：%s" % state["calls"])
+state["aff"] = envelope(covered_files=["src/a.py"], cross_tier_files=["src/g.py:12 btn"],
+                        callers=["src/g.py::btn", {"file": "src/g.py", "symbol": "btn"}], tests=["scripts/selfcheck/sec2.sh", "sec3", "common", "nosuch"])
+p = plan()
+chk(p["mode"] == "incremental" and p["tests"] == ["sec1", "sec2", "sec3"] and p["baseline_tests"] == ["sec1"] and p["graph_tests"] == ["sec2", "sec3"],
+    "cross_tier_files/callers(tests) 要按真键取到并并集，辅助脚本和不存在的节不要：%s" % show(p))
+# 2. uncovered_files：规则/推导都不管的 deploy/config.yml → 回退 full 并点名，graph 元数据保留；规则管到的照旧增量
+cfg0 = open(os.path.join(R, ".factory", "impact.json"), encoding="utf-8").read()
+badcfg = json.loads(cfg0); badcfg["rules"] = [r for r in badcfg["rules"] if r["paths"] != ["deploy/**"]]
+w(".factory/impact.json", json.dumps(badcfg, ensure_ascii=False) + "\n")
+state["aff"] = envelope(covered_files=["src/a.py"], uncovered_files=["deploy/config.yml"]); p = plan()
+chk(p["mode"] == "full" and "图谱未覆盖文件 deploy/config.yml" in p["reason"] and p["graph"]["provider"] == "codegraph" and p["graph"]["fresh"] is True,
+    "没人管的未覆盖文件要回退 full 并点名、留 graph 元数据：%s" % show(p))
+w(".factory/impact.json", cfg0)
+p = plan()
+chk(p["mode"] == "incremental" and p["tests"] == ["sec1"] and "未覆盖" not in p["reason"], "规则管到的未覆盖文件不该回退：%s" % show(p))
+# 图谱新增未知自检节名：回退全量
+badcfg = json.loads(cfg0); badcfg["rules"].append({"paths": ["src/u.py"], "tests": ["nosuch"], "features": []})
+w(".factory/impact.json", json.dumps(badcfg, ensure_ascii=False) + "\n")
+state["aff"] = envelope(covered_files=["src/u.py"]); p = plan()
+chk(p["mode"] == "full" and "nosuch" in p["reason"], "未知自检节名要回退全量：%s" % show(p))
+w(".factory/impact.json", cfg0)
+# 3. FAC_CODEGRAPH=off/0/false/no 零子进程短路、降级原因准确；未覆盖文件再多也不查图谱、不回退
+for offv in ("off", "0", "false", "no"):
+    os.environ["FAC_CODEGRAPH"] = offv; state["calls"].clear()
+    state["aff"] = envelope(uncovered_files=["deploy/config.yml"]); p = plan()
+    chk(p["mode"] == "incremental" and p["tests"] == ["sec1"] and p["graph_tests"] == []
+        and p["graph"] == {"provider": "none", "fresh": False, "degraded_reason": "FAC_CODEGRAPH=off"} and not state["calls"],
+        "FAC_CODEGRAPH=%s 没短路：%s calls=%s" % (offv, p["graph"], state["calls"]))
+    r = chains()
+    chk(r["tier"] == "L1" and r["graph"] == {"provider": "none", "fresh": False, "degraded_reason": "FAC_CODEGRAPH=off"} and not state["calls"],
+        "FAC_CODEGRAPH=%s 时 chains 没短路：%s calls=%s" % (offv, r["graph"], state["calls"]))
+os.environ.pop("FAC_CODEGRAPH")
+# 4. 图谱异常/超时无损降级：回退原增量结果、记录原因、不崩
+for where in ("status", "ensure", "affected"):
+    state.update({"provider": "codegraph", "aff": envelope(covered_files=["src/g.py"]), "raise": where}); state["calls"].clear()
+    p = plan()
+    chk(p["mode"] == "incremental" and p["tests"] == ["sec1"] and p["graph_tests"] == [] and p["graph"]["degraded_reason"],
+        "%s 异常没无损降级：%s" % (where, show(p)))
+    r = chains()
+    chk(r["tier"] == "L1" and r["graph"].get("degraded_reason"), "%s 异常时 chains 没降级：%s" % (where, r))
+state["raise"] = ""
+# 5. compute_chains 吃四键 extra_signals（build_extra_signals 的形状）：命中链路并入地图断言升 L2；盲区/核心/跨平台/链路超限升 L3 并写 blind_files；
+#    非纯文档、非 leaf 的未覆盖文件不许判 L1；空图谱绝不降档
+G = {"provider": "codegraph", "fresh": True, "degraded_reason": ""}
+r = chains({"non_leaf_callers": ["src/pay/x.py:10 btn"], "graph": G})
+chk(r["tier"] == "L2" and "features/pay.md" in r["maps"] and r["graph"]["provider"] == "codegraph", "L1+链路内非叶调用者应升 L2：%s" % show(r))
+r = chains({"non_leaf_callers": ["src/pay/x.py:10 btn"]}, files=["docs/guide.md"])
+chk(r["tier"] == "L2" and r["doc_only"] is True, "doc_only L1+链路内非叶调用者应升 L2：%s" % show(r))
+r = chains({"non_leaf_callers": ["src/pay/x.py:12 f"], "callers": ["src/pay/x.py::btn"]})
+ids = [c["id"] for c in r["chains"]]
+chk(r["tier"] == "L2" and ids == ["pay-ui", "pay-api"] and "features/pay.md" in r["maps"] and "features/api.md" in r["maps"]
+    and {"cli_exec": "pay-test"} in r["assertions"] and "api-check" in r["assertions"],
+    "图谱波及命中成品链路要并入链路/地图/断言并升 L2：%s" % show(r))
+for sig, why in (({"non_leaf_callers": ["src/core.py:1 f"]}, "核心"), ({"cross_tier_files": ["src/win32.py"]}, "跨平台"),
+                 ({"callers": ["src/unknown.py:3 btn"]}, "盲区"), ({"non_leaf_callers": ["src/pay/x.py:1 f", "src/search/x.py:1 f"]}, "超链路数")):
+    r = chains(sig)
+    chk(r["tier"] == "L3", "图谱波及%s 应升 L3：%s" % (why, show(r)))
+r = chains({"callers": ["src/unknown.py:3 btn"]})
+chk(r["tier"] == "L3" and "src/unknown.py" in r["blind_files"] and "盲区" in r["reason"], "入边命中盲区文件要升 L3 并写进 blind_files：%s" % show(r))
+r = chains({"non_leaf_callers": ["src/core.py:1 f"]})
+chk(r["tier"] == "L3" and "src/core.py" in r["blind_files"] and "核心" in r["reason"], "波及命中核心文件要升 L3 并写进 blind_files：%s" % show(r))
+r = chains({"uncovered_files": ["deploy/config.yml"]})
+chk(r["tier"] == "L3" and "deploy/config.yml" in r["blind_files"], "盲区未覆盖文件应升 L3 并写进 blind_files：%s" % show(r))
+r = chains({"uncovered_files": ["src/pay/deploy.sh"]})
+chk(r["tier"] == "L2" and "pay-ui" in [c["id"] for c in r["chains"]], "链路内未覆盖文件至少升 L2 并并入链路：%s" % show(r))
+r = chains({"uncovered_files": ["docs/guide.md"]})
+chk(r["tier"] == "L1", "纯文档未覆盖文件不该升档：%s" % show(r))
+r = chains({"non_leaf_callers": ["app"]})
+chk(r["tier"] == "L2", "单个符号名的非叶调用者至少升 L2：%s" % show(r))
+r = chains(files=["src/pay/x.py"], sig={"callers": ["src/core.py:1 f"]})
+chk(r["tier"] == "L3", "L2+图谱核心文件应升 L3：%s" % show(r))
+E = {"non_leaf_callers": [], "cross_tier_files": [], "cross_repo_hits": [], "uncovered_files": [], "callers": [], "graph": {"provider": "none", "fresh": False}}
+for files_, exp, why in ((["src/core.py"], "L3", "空图谱不降 L3"), (["src/pay/x.py"], "L2", "空图谱不降 L2"), (["ui/a.css"], "L1", "空图谱保持 L1")):
+    r = chains(E, files=files_)
+    chk(r["tier"] == exp, "%s：%s" % (why, show(r)))
+r = chains({"non_leaf_callers": ["ok", 1]})
+chk(r["tier"] == "L3" and "extra_signals 形状不对" in r["reason"], "非法 extra_signals 应 fail-closed L3：%s" % show(r))
+# 6. extra_signals 为 None 时按需查图谱（status→ensure→affected→impact），真信封经 build_extra_signals 取四键，callers 兼容 "路径::符号" 与 {"file": ...}；
+#    auto_init 未设为 False
+state.update({"provider": "codegraph", "aff": envelope(covered_files=["ui/a.css"], callers=["src/pay/x.py::btn", {"file": "src/api/x.py", "symbol": "b"}]),
+              "imp": impact_envelope(non_leaf_callers=[{"path": "src/api/x.py", "line": 4, "symbol": "btn"}]), "raise": ""}); state["calls"].clear()
+r = chains()
+chk(r["tier"] == "L2" and "features/pay.md" in r["maps"] and "features/api.md" in r["maps"] and r["graph"]["provider"] == "codegraph",
+    "自动查图谱没并入信号：%s" % show(r))
+chk(all(any(c[0] == k for c in state["calls"]) for k in ("status", "ensure", "affected", "impact")) and ("ensure", False, None) in state["calls"],
+    "自动查图谱调用不全或 auto_init 不为 False：%s" % state["calls"])
+state["aff"] = envelope(covered_files=["ui/a.css"], callers=["src/nowhere.py::btn"]); state["imp"] = impact_envelope()
+r = chains()
+chk(r["tier"] == "L3" and "src/nowhere.py" in r["blind_files"], "自动查图谱：入边命中盲区文件要升 L3 并写进 blind_files：%s" % show(r))
+codegraph.status, codegraph.ensure_worktree_index, codegraph.affected, codegraph.impact = orig
+print("codegraph impact ok")
+print("codegraph impact ok")
+PYCGWIRE
+r=$?; [ $r = 0 ] || cat "$T/cgwire.out"; ok "CodeGraph 接影响面与 #157 升档：真信封键名出 graph_tests 单调并集、未覆盖文件回退全量、auto_init 缺省关、关闭零调用短路、异常超时无损降级、波及路径命中链路/盲区只升不降、自动查图谱（print 见上）" $r
