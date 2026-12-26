@@ -420,18 +420,38 @@ def locate_must_walk(must_walk_path, root=""):
     if not must_walk_path:
         return must_walk_path, ""
     path = os.path.abspath(must_walk_path)
+    if not root:
+        # 没传项目根时只从主路径本身推根，不替任意 --must-walk 路径找兜底
+        marker = os.sep + MUST_WALK_REL
+        if path.endswith(marker) and len(path) > len(marker):
+            root = path[:-len(marker)]
+    rootreal = os.path.realpath(root) if root else ""
+    main = os.path.join(os.path.abspath(root), MUST_WALK_REL) if root else ""
+    ref, ref_risk = _ref_must_walk_candidate(root, create=False) if root else ("", "")
     if os.path.islink(path):
         return path, "must-walk.json 是软链接"
-    if os.path.exists(path):
-        if root and _same_path(path, os.path.join(os.path.abspath(root), MUST_WALK_REL)) and not _strictly_inside(path, os.path.realpath(root)):
-            return path, "must-walk.json 真路径越出项目根"
+    if root and _same_path(path, main):
+        if os.path.exists(path):
+            if not _strictly_inside(path, rootreal):
+                return path, "must-walk.json 真路径越出项目根"
+            return path, ""
+        if ref_risk:
+            return ref or path, ref_risk
+        if ref and os.path.isfile(ref):
+            if os.path.islink(ref):
+                return ref, "must-walk.json 参考副本是软链接"
+            if not _strictly_inside(ref, rootreal):
+                return ref, "must-walk.json 参考副本真路径越出项目根"
+            return ref, ""
         return path, ""
-    if root and _same_path(path, os.path.join(os.path.abspath(root), MUST_WALK_REL)):
-        cand, risk = _ref_must_walk_candidate(root, create=False)
-        if risk:
-            return cand or path, risk
-        if cand and os.path.isfile(cand):
-            return cand, ""
+    if root and ref and _same_path(path, ref):
+        if ref_risk:
+            return path, ref_risk
+        if not os.path.exists(path):
+            return path, ""
+        if not _strictly_inside(path, rootreal):
+            return path, "must-walk.json 参考副本真路径越出项目根"
+        return path, ""
     return path, ""
 
 
@@ -1339,11 +1359,11 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
     ver = (ver or "").strip() or current_version(root)
     account = res.get("account", "")
     engine = (engine or "").strip()
-    mw_path = os.path.abspath(must_walk) if must_walk else os.path.join(root, MUST_WALK_REL)
-    mw_path = resolve_must_walk_path(mw_path, root=root)
+    mw_arg = os.path.abspath(must_walk) if must_walk else os.path.join(root, MUST_WALK_REL)
+    mw_path, mw_risk = locate_must_walk(mw_arg, root=root)
     verdict_text = read_text(res.get("vf", ""))
     # 显式点了 --must-walk，或任务书正文提到了 must-walk.json：这一活要求必走清单，清单被删不能当旧活放行
-    mw = verify_must_walk(ev, mw_path, verdict_text=verdict_text, root=root,
+    mw = verify_must_walk(ev, mw_arg, verdict_text=verdict_text, root=root,
                           require_exists=bool(must_walk) or "must-walk.json" in read_text(os.path.join(root, BRIEF_REL)))
     if not mw["ok"]:
         res["why"] = (res["why"] + "；" if res["why"] else "") + "；".join(mw["reasons"])
@@ -1351,7 +1371,7 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
             res["verdict"] = "INCONCLUSIVE"
             if res.get("raw") == "VERIFIED":
                 res["raw"] = "VERIFIED"
-    mw_data = read_must_walk(mw_path) if os.path.isfile(mw_path) and not os.path.islink(mw_path) else {}
+    mw_data = read_must_walk(mw_path) if not mw_risk and os.path.isfile(mw_path) and not os.path.islink(mw_path) else {}
     mw_tier = mw_data.get("tier")   # 清单是别人交上来的：档位可能不是字符串（数组进不了 in TIER_ORDER），只认字符串
     tier_rec = (tier or "").strip() or (mw_tier if isinstance(mw_tier, str) and mw_tier in TIER_ORDER else "") or "L3"
     if chains is not None and chains.strip():

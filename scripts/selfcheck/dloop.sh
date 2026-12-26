@@ -284,6 +284,14 @@ def held_positive():
     audit = audit_text()
     chk("rofail" in audit and "审查" in audit and "只读角色连续不可恢复" in audit, "只读角色结案审计缺字段：" + audit[-500:])
 
+    lf3, _row3 = lease("deadreclog", "作者", 0)
+    write(os.path.join(os.environ["FAC_HOME"], "dispatch", "recover.log"),
+          "这件保留的占用：deadreclog（enga）在 远端甲，自动再收一次\n"
+          "拉回失败：远程工作目录不在（fake:~/fac/work/deadreclog），没有头可取\n")
+    sweep()
+    chk(not os.path.exists(lf3), "dispatch/recover.log 段落命中的无头死租约没释放")
+    chk("deadreclog" in audit_text() and "自动结案死租约" in audit_text(), "recover.log 结案审计缺活名或结论")
+
 
 def held_negative():
     lf1, _r1 = lease("keepwt", "作者", 9, wt_exists=True)
@@ -314,6 +322,8 @@ def fulltest_fallback():
     chk(not os.path.exists(primary), "夹具主路径不该存在")
     res = fulltest.verify_must_walk(ev, primary, root=ft, require_exists=True)
     chk(res["ok"], "主路径缺失时安全 _ref 副本没接住：" + repr(res))
+    res = fulltest.verify_must_walk(ev, primary, require_exists=True)
+    chk(res["ok"], "没传 root 时没从主路径推出项目根回退：" + repr(res))
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         rc = fulltest.cmd_check(ft, ev, "rtok", "sha1", "v1", "夹具", "enga", False)
@@ -331,6 +341,21 @@ def fulltest_fallback():
     with contextlib.redirect_stdout(buf):
         rc = fulltest.cmd_check(ft, ev, "rtok", "sha1", "v1", "夹具", "enga", False)
     chk(rc != 0 and "软链接" in buf.getvalue(), "cmd_check 对参考副本软链接没拦截：rc=%s out=%s" % (rc, buf.getvalue()[-500:]))
+
+    os.unlink(refp)
+    os.rmdir(os.path.dirname(refp))
+    os.rmdir(os.path.join(ft, "_ref"))
+    outside_ref = os.path.join(base, "outside-ref")
+    write(os.path.join(outside_ref, "fulltest", "must-walk.json"), json.dumps(payload, ensure_ascii=False) + "\n")
+    os.symlink(outside_ref, os.path.join(ft, "_ref"))
+    refp2, why2 = fulltest.write_must_walk_reference(ft, payload)
+    chk(not refp2 and "软链接" in why2, "参考目录是软链接时还写或没报原因：" + repr((refp2, why2)))
+    res = fulltest.verify_must_walk(ev, primary, root=ft, require_exists=True)
+    chk(not res["ok"] and "软链接" in res["reasons"][0], "参考目录软链接没 fail-closed：" + repr(res))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = fulltest.cmd_check(ft, ev, "rtok", "sha1", "v1", "夹具", "enga", False)
+    chk(rc != 0 and "软链接" in buf.getvalue(), "cmd_check 对参考目录软链接没拦截：rc=%s out=%s" % (rc, buf.getvalue()[-500:]))
 
 
 results = []

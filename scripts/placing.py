@@ -390,9 +390,11 @@ def held_log_has_remote_missing(text):
 
 
 def held_log_has_rsync23(text):
-    """拉回日志里的 rsync 23（写法有“退出 23”“code 23”“rsync 23”几种）。只按明确命中判，连接超时不算。"""
+    """拉回日志里的 rsync 23（写法有“退出 23”“退出码 23”“code 23”“rsync 23”几种）。只按明确命中判，连接超时不算。"""
     compact = re.sub(r"\s+", " ", (text or "").lower())
-    return any(mark in compact for mark in ("退出 23", "code 23", "exit 23", "rsync 23"))
+    if re.search(r"rsync\s*[:：]?\s*23(?![0-9])", compact):
+        return True
+    return bool(re.search(r"(?:退出码?|exit(?:ed)?(?:\s+with)?(?:\s+code)?|code|rc|status)\s*[:=：]?\s*23(?![0-9])", compact))
 
 
 def held_unrecoverable(row, root="", recover_log=""):
