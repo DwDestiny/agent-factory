@@ -963,6 +963,35 @@ def queue_add(root, job, src, sets=()):
             paths.append(x if x == y else "{} ↔ {}".format(x, y))
         print("【并行冲突预警】{} 与 {} 地盘重叠：{}".format(job, c["job"], "；".join(dict.fromkeys(paths))))
         print("  假冲突请抽末端薄接线或拆文件解耦，真依赖请补 依赖：{} 并用 fac split --graph 校验".format(c["job"]))
+    # W2-D：符号耦合提醒（纯提醒，不改返回码）
+    try:
+        _cg_off = str(os.environ.get("FAC_CODEGRAPH", "") or "").strip().lower()
+        if _cg_off not in ("off", "0", "false", "no") and callable(getattr(flow, "symbol_coupling_warnings", None)):
+            specs = {job: dict(spec)}
+            try:
+                for _nm, other in flow.active_author_jobs(root, job):
+                    if isinstance(other, dict) and _nm and _nm != job:
+                        specs[_nm] = dict(other)
+            except Exception:
+                pass
+            try:
+                _res = flow.symbol_coupling_warnings(root, specs, env=os.environ)
+            except TypeError:
+                _res = flow.symbol_coupling_warnings(root, specs)
+            for _w in (_res or []):
+                if not isinstance(_w, dict):
+                    continue
+                _a, _b = _w.get("a"), _w.get("b")
+                if str(_a) == str(job):
+                    _peer = _b
+                elif str(_b) == str(job):
+                    _peer = _a
+                else:
+                    continue
+                print("【符号耦合提醒】{} 与 {} 存在跨地盘调用：{} -> {}（{}）；如存在真依赖请补 依赖：{} 并跑 fac split --graph".format(
+                    job, _peer, _w.get("from_file", ""), _w.get("to_file", ""), _w.get("symbol", ""), _peer))
+    except Exception:
+        pass
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     os.replace(tmp, dst)
     try:
@@ -4965,7 +4994,9 @@ def ci_main(root, thing):
         try:
             record_incr_metric(root, {"job": job, "sha": sha, "mode": "incremental", "tests": [str(t) for t in tests], "ran_tests": ran + bad, "wall_s": secs,
                                       "result": "ENV" if timed_out else ("PASS" if rc == 0 else "FAIL"),
-                                      "escaped_at_full": False, "reason": iplan.get("reason") or ""})
+                                      "escaped_at_full": False, "reason": iplan.get("reason") or "",
+                                      "graph_tests": [str(t) for t in (iplan.get("graph_tests") or [])],
+                                      "graph": iplan.get("graph") if isinstance(iplan.get("graph"), dict) else {"provider": "none", "fresh": False}})
         except OSError as e:
             note += "；指标账没记上：{}".format(compact(str(e), 160))
         if timed_out:

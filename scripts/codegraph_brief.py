@@ -236,6 +236,27 @@ def _write_ro(path, text):
     return ""
 
 
+def _remove_ref_file(wt, path):
+    """安全删掉旧的只读参考文件：只认工作树 _ref 目录下的 codegraph-context.md，不跟软链接。返回 (删没删成, 说明)。"""
+    if not wt:
+        return False, "工作树不存在"
+    if os.path.basename(path) != REF_NAME:
+        return False, "文件名不是 " + REF_NAME
+    base = os.path.join(os.path.realpath(wt), REF_DIR)
+    if os.path.realpath(os.path.dirname(path)) != base:
+        return False, "不在工作树 _ref 目录里"
+    if os.path.islink(path):
+        return False, "参考文件是软链接，不删"
+    if not os.path.lexists(path):
+        return True, ""
+    try:
+        os.chmod(path, 0o644)
+        os.unlink(path)
+    except OSError as exc:
+        return False, "删旧只读参考失败：" + type(exc).__name__
+    return True, ""
+
+
 def write_ref_context(root, wt, graph_data, *, max_lines=200, max_bytes=16384):
     """辅通道：写 wt/_ref/codegraph-context.md，返回 {"path", "written", "dropped", "reason"}；命中敏感项或没有可写的内容时不落盘，并删掉旧文件。"""
     path, why = _ref_path(wt)
@@ -244,8 +265,11 @@ def write_ref_context(root, wt, graph_data, *, max_lines=200, max_bytes=16384):
         return out
     checked = render_brief_checked(graph_data, root=root, max_lines=max_lines, max_bytes=max_bytes)
     if checked["dropped"] or not checked["text"]:
-        gone, why = placing.guard_remove(root, path)
-        return dict(out, dropped=checked["dropped"], reason=(checked["reason"] or "no_data") + ("" if gone else "；旧文件没删掉：" + why))
+        gone, why = _remove_ref_file(wt, path)
+        reason = checked["reason"] or "no_data"
+        if not gone:
+            reason += "；旧文件没删掉：" + why
+        return dict(out, dropped=checked["dropped"], reason=reason)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     why = _exclude(wt) or _write_ro(path, checked["text"])
     return dict(out, written=not why, reason=why)

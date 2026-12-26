@@ -1053,3 +1053,151 @@ echo "$fCGout" | tail -9
 has "$fCGout" "ALL_OK" && fCGok=0 || fCGok=1
 [ "$fCGok" = 0 ]; ok "fCG2 隐性符号耦合（命令）：不带 --graph 零多余行；带 --graph 探完才印「无」，off/没装 CLI/impact 失败印「未探测（…）」且 JSON 留真实原因；空串 FAC_CODEGRAPH_AUTO_INIT 不建索引；每次调用单独核退出码" $fCGok
 rm -rf "$fCGdir"
+
+# fCG3. 回归 1：write_ref_context 第二轮删旧只读参考（空内容/命中敏感词），父目录不可写返回非空 reason（chmod 555，验证完立刻恢复 755）；
+#        scripts/fac 在 provider == "none" 与 ensure_worktree_index 返回 ok=False 两条降级路径均向 stderr 打出【代码图谱】只读参考文件未写入
+# （负向核对：不删旧文件、删不掉 reason 为空、ensure ok=False 分支不走 _report_ref，红）
+fCR="$T/cg3"; rm -rf "$fCR"; mkdir -p "$fCR/wt"
+git -C "$fCR/wt" init -q
+fCRout="$(python3 - "$H" "$fCR" <<'PY' 2>&1
+import os, stat, subprocess, sys
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, H + "/scripts")
+import codegraph_brief as cb
+def need(name, cond, detail=""):
+    if not cond: raise AssertionError(name + "：" + str(detail)[:600])
+    print("过 " + name)
+root = wt = base + "/wt"
+data = {"status_res": {"provider": "codegraph", "fresh": True, "complete": True, "covered_files": ["scripts/a.py"]}}
+r = cb.write_ref_context(root, wt, data, max_lines=200, max_bytes=16384)
+path = os.path.join(wt, "_ref", "codegraph-context.md")
+need("第一轮落盘只读参考", r.get("written") is True and os.path.isfile(path) and not os.path.islink(path), r)
+need("落盘文件是只读 0444", stat.S_IMODE(os.stat(path).st_mode) == 0o444, oct(stat.S_IMODE(os.stat(path).st_mode)))
+r2 = cb.write_ref_context(root, wt, {}, max_lines=200, max_bytes=16384)
+need("第二轮空内容删掉旧文件", r2.get("written") is False and not os.path.lexists(path), (r2, os.path.lexists(path)))
+r = cb.write_ref_context(root, wt, data, max_lines=200, max_bytes=16384)
+need("再落盘对照组", r.get("written") is True and os.path.lexists(path), r)
+bad = {"status_res": {"provider": "codegraph", "fresh": True, "complete": True, "note": "API_KEY=secret123"}}
+r3 = cb.write_ref_context(root, wt, bad, max_lines=200, max_bytes=16384)
+need("第二轮命中敏感词整份丢弃并删旧文件", r3.get("dropped") is True and not os.path.lexists(path) and "旧文件没删掉" not in str(r3.get("reason")), (r3, os.path.lexists(path)))
+r = cb.write_ref_context(root, wt, data, max_lines=200, max_bytes=16384)
+refdir = os.path.join(wt, "_ref")
+need("不可写用例前旧文件就位", r.get("written") is True and os.path.lexists(path), r)
+try:
+    os.chmod(refdir, 0o555)
+    r4 = cb.write_ref_context(root, wt, {}, max_lines=200, max_bytes=16384)
+finally:
+    os.chmod(refdir, 0o755)
+why = str(r4.get("reason") or "")
+need("父目录不可写时删不掉旧文件且返回非空 reason", r4.get("written") is False and os.path.lexists(path) and why and "旧文件没删掉" in why, (r4, why))
+fac_src = open(H + "/scripts/fac", encoding="utf-8").read().splitlines()
+mark = "python3 - \"$HERE\" \"$ROOT\" \"$wt\" \"$role\" \"$BASE\" <<'PY' || true"
+si = next((i for i, l in enumerate(fac_src) if l.strip() == mark), -1)
+need("找得到 scripts/fac 里的代码图谱注入段", si >= 0, mark)
+ei = next((j for j in range(si + 1, len(fac_src)) if fac_src[j].strip() == "PY"), -1)
+need("找得到注入段结尾", ei > si, ei)
+snippet = base + "/fac-cg.py"
+with open(snippet, "w", encoding="utf-8") as f: f.write("\n".join(fac_src[si + 1:ei]) + "\n")
+mod_none = base + "/modnone"; mod_ens = base + "/modens"; os.makedirs(mod_none); os.makedirs(mod_ens)
+with open(mod_none + "/codegraph.py", "w", encoding="utf-8") as f:
+    f.write("def status(root, wt=None, **kw): return {'ok': True, 'provider': 'none', 'fresh': False, 'complete': False, 'degraded_reason': '没有可用后端'}\n")
+with open(mod_ens + "/codegraph.py", "w", encoding="utf-8") as f:
+    f.write("def status(root, wt=None, **kw): return {'ok': True, 'provider': 'codegraph', 'fresh': True, 'complete': True, 'degraded_reason': ''}\ndef ensure_worktree_index(root, wt=None, **kw): return {'ok': False, 'provider': 'codegraph', 'degraded_reason': '索引还没建好'}\n")
+for md in (mod_none, mod_ens):   # 注入段开头会 sys.path.insert(0, here)，假 codegraph 放进给的 here 目录，其余模块软链真的
+    for nm in ("codegraph_brief.py", "placing.py", "sanitize.py"):
+        os.symlink(os.path.join(H, "scripts", nm), os.path.join(md, nm))
+def run_fac_snippet(moddir):
+    if os.path.isdir(refdir): os.chmod(refdir, 0o755)
+    rw = cb.write_ref_context(root, wt, data, max_lines=200, max_bytes=16384)
+    assert rw.get("written") is True, rw
+    os.chmod(refdir, 0o555)
+    env = dict(os.environ)
+    env["FAC_CODEGRAPH"] = "codegraph"
+    env.pop("FAC_CODEGRAPH_BRIEF", None)
+    env["PYTHONPATH"] = moddir + os.pathsep + H + "/scripts"
+    try:
+        p = subprocess.run([sys.executable, snippet, moddir, root, wt, "作者", "main"],
+                           cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    finally:
+        os.chmod(refdir, 0o755)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+rc, out, err = run_fac_snippet(mod_none)
+need("fac provider==none 分支 stderr 报未写入原因", rc == 0 and "【代码图谱】只读参考文件未写入：no_data；旧文件没删掉" in err, (rc, out[-300:], err[-500:]))
+rc, out, err = run_fac_snippet(mod_ens)
+need("fac ensure ok=False 分支 stderr 报未写入原因", rc == 0 and "【代码图谱】只读参考文件未写入：no_data；旧文件没删掉" in err and "【代码图谱降级】" in err, (rc, out[-300:], err[-500:]))
+print("ALL_OK")
+PY
+)"
+echo "$fCRout" | tail -12
+has "$fCRout" "ALL_OK" && fCRok=0 || fCRok=1
+[ "$fCRok" = 0 ]; ok "fCG3 回归·write_ref_context 首轮落只读参考，空内容/敏感词第二轮删旧文件（not lexists），父目录不可写返回非空 reason（chmod 555 后已恢复 755）；scripts/fac provider=none 与 ensure ok=False 两条降级路径 stderr 均打印【代码图谱】只读参考文件未写入" $fCRok
+chmod 755 "$fCR/wt/_ref" 2>/dev/null || true
+rm -rf "$fCR"
+
+# fCG4. 回归 2：不打桩 flow.symbol_coupling_warnings，假 codegraph CLI 给 status 与跨地盘调用边，实跑真实 pump.queue_add；
+#        job -> peer 与 peer -> job 两个方向都打印【符号耦合提醒】且退 0；FAC_CODEGRAPH=off 时零提醒
+# （负向核对：pump 传 list 形态 specs 时取不到活名，两个方向都不打印，红）
+fCR2="$T/cg4"; rm -rf "$fCR2"; mkdir -p "$fCR2/bin" "$fCR2/edges"
+cat > "$fCR2/bin/codegraph" <<'PY'
+#!/usr/bin/env python3
+import json, os, subprocess, sys
+a = sys.argv[1:]
+head = subprocess.run(["git", "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL).stdout.decode("utf-8", "replace").strip()
+if a[:1] == ["status"]:
+    print(json.dumps({"ok": True, "indexedCommit": head, "complete": True})); sys.exit(0)
+if a[:1] == ["impact"]:
+    with open(os.environ["FCG_EDGES"]) as f: edges = json.load(f)
+    print(json.dumps({"ok": True, "indexedCommit": head, "complete": True, "edges": edges})); sys.exit(0)
+sys.exit(2)
+PY
+chmod +x "$fCR2/bin/codegraph"
+rm -rf .factory/queue .factory/pump/state.json _tmp/factory/job _tmp/factory/peer _tmp/factory/cg-cache
+fCG4out="$(PATH="$fCR2/bin:$PATH" FCG_EDGES="$fCR2/edges/now.json" python3 - "$H" "$fCR2" <<'PY' 2>&1
+import contextlib, io, json, os, shutil, sys
+H, base = sys.argv[1], sys.argv[2]
+root = os.getcwd()
+sys.path.insert(0, H + "/scripts")
+import flow, pump
+EDGES = os.environ["FCG_EDGES"]
+def need(name, cond, detail=""):
+    if not cond: raise AssertionError(name + "：" + str(detail)[:600])
+    print("过 " + name)
+def mkbrief(name, terr):
+    d = os.path.join(root, "_tmp", "factory", name); os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "brief.md")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("角色：作者\n类型：主活\n资源：cpu=0.5 mem=1\n地盘：%s\n预估：20 分 100 行\n\n# %s\n" % (terr, name))
+    return p
+def add_job(job, edges, **extra_env):
+    shutil.rmtree(os.path.join(root, ".factory", "queue", job), ignore_errors=True)
+    src = mkbrief(job, "scripts/%s.py" % job)
+    shutil.rmtree(os.path.join(root, "_tmp", "factory", "cg-cache"), ignore_errors=True)
+    with open(EDGES, "w", encoding="utf-8") as f: json.dump(list(edges), f)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FAC_CODEGRAPH")}
+    env.update({"FAC_CODEGRAPH": "codegraph", "FAC_CODEGRAPH_BIN": base + "/bin/codegraph"})
+    env.update(extra_env)
+    saved = dict(os.environ)
+    os.environ.clear(); os.environ.update(env)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = pump.queue_add(root, job, src)
+    finally:
+        os.environ.clear(); os.environ.update(saved)
+    return rc, buf.getvalue()
+os.makedirs(os.path.join(root, ".factory", "queue", "peer"), exist_ok=True)
+with open(os.path.join(root, ".factory", "queue", "peer", "brief.md"), "w", encoding="utf-8") as f:
+    f.write("角色：作者\n类型：主活\n地盘：scripts/peer.py\n预估：20 分 100 行\n\n# peer\n")
+rc, out = add_job("job", ["scripts/job.py:12 run -> scripts/peer.py:7 bar"])
+need("job -> peer 实跑 queue_add 退 0 并打印提醒", rc == 0 and "【符号耦合提醒】job 与 peer 存在跨地盘调用：scripts/job.py -> scripts/peer.py（bar）" in out, (rc, out[-800:]))
+rc, out = add_job("job", ["scripts/peer.py:9 calc -> scripts/job.py:3 run"])
+need("peer -> job 实跑 queue_add 退 0 并打印提醒", rc == 0 and "【符号耦合提醒】job 与 peer 存在跨地盘调用：scripts/peer.py -> scripts/job.py（run）" in out, (rc, out[-800:]))
+rc, out = add_job("job", ["scripts/job.py:12 run -> scripts/peer.py:7 bar"], FAC_CODEGRAPH="off")
+need("FAC_CODEGRAPH=off 零提醒且退 0", rc == 0 and "【符号耦合提醒】" not in out, (rc, out[-800:]))
+print("ALL_OK")
+PY
+)"
+echo "$fCG4out" | tail -8
+has "$fCG4out" "ALL_OK" && fCG4ok=0 || fCG4ok=1
+[ "$fCG4ok" = 0 ]; ok "fCG4 回归·真实 pump.queue_add × 真实 flow.symbol_coupling_warnings：假 codegraph CLI 给跨地盘边，job->peer 与 peer->job 双向均打印【符号耦合提醒】且退 0，FAC_CODEGRAPH=off 零提醒" $fCG4ok
+rm -rf "$fCR2" .factory/queue/job .factory/queue/peer _tmp/factory/job _tmp/factory/peer _tmp/factory/cg-cache
