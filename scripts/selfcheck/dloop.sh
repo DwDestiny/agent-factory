@@ -264,7 +264,7 @@ def outlog(job, text, name="driver-pull.log"):
     return p
 
 
-def lease(job, role, recov_tries, wt_exists=False, recov_next=None):
+def lease(job, role, recov_tries, wt_exists=False, recov_next=None, extra=None):
     wt = os.path.join(root, "_tmp", "wt-" + job)
     if wt_exists:
         os.makedirs(wt, exist_ok=True)
@@ -272,6 +272,7 @@ def lease(job, role, recov_tries, wt_exists=False, recov_next=None):
            "job": job, "engine": "enga", "role": role, "project": "heldroot", "root": root, "place": "远端甲",
            "place_type": "host", "conn": "fake", "group": "", "wt": wt, "held": "拉回失败", "held_ts": now - 1000,
            "recov_tries": recov_tries, "recov_next": now - 1 if recov_next is None else recov_next}
+    row.update(extra or {})
     lf = placing.write_lease(dict(row))
     row["file"] = lf
     return lf, row
@@ -382,6 +383,7 @@ def fulltest_fallback():
     chk(git("-C", ft, "status", "--porcelain")[1] == "", "夹具起步就不干净")
     ev = os.path.join(base, "ftev")
     verdict = "VERIFIED\n轮次：rtok\n体检：0\n测试账户：夹具\n能通：过 证据\n能用：过 证据\n好用：过 证据\n好看：过 证据\n跳过的地图行：无\n"
+    skipped = verdict.replace("跳过的地图行：无", "跳过的地图行：" + feat)   # 写了跳过必走地图行：清单真的拿去核就必降级
     write(os.path.join(ev, "e.txt"), "实跑输出：过\n")
     write(os.path.join(ev, "verdict"), verdict)
     payload = {"schema": 1, "tier": "L3", "sha": head, "maps": [feat], "assertions": []}
@@ -428,7 +430,24 @@ def fulltest_fallback():
     chk(not res["ok"] and res["missing_maps"] == [feat], "回退到副本后地图行没照常机核：" + repr(res))
     write(os.path.join(ev, "verdict"), verdict)
 
-    # ① 旧活不要求清单：参考目录留着别的提交、别的档位的旧副本，照旧放行 rc=0，也不拿副本来核
+    # 远端沙箱照模板原命令自检（不带 --must-walk，根下也没有任务书）：主清单不在、没有 _tmp/factory，参考副本记的提交号对得上就自动按它核
+    chk(not os.path.lexists(os.path.join(ft, fulltest.BRIEF_REL)), "夹具根下不该有任务书")
+    rc, out = run_check(head)
+    chk(rc == 0 and os.path.join(ft, "_ref") in out and "档位：L3" in out, "远端原命令没自动核对同提交参考副本：rc=%s out=%s" % (rc, out[-500:]))
+    write(os.path.join(ev, "verdict"), skipped)
+    rc, out = run_check(head)
+    chk(rc != 0 and "完整测试核验：INCONCLUSIVE" in out and "必走地图被标为跳过" in out,
+        "远端原命令写了跳过必走地图行没降级：rc=%s out=%s" % (rc, out[-500:]))
+    write(os.path.join(ev, "verdict"), verdict)
+    # 副本没记提交号、不是合法 JSON：不知道它是不是这个提交的，不自动要求清单，旧活照旧 rc=0、也不拿它来核
+    for bad in (json.dumps(dict(payload, sha="")), "{bad\n"):
+        write(refp, bad + "\n")
+        rc, out = run_check(head)
+        chk(rc == 0 and os.path.join(ft, "_ref") not in out, "副本没记提交号或坏了却自动要求清单：rc=%s out=%s" % (rc, out[-500:]))
+    write(refp, json.dumps(payload, ensure_ascii=False) + "\n")
+    chk(git("-C", ft, "status", "--porcelain")[1] == "", "参考副本改写后 git status 不干净")
+
+    # ① 旧活不要求清单：参考目录留着别的提交、别的档位的旧副本，照旧放行 rc=0，也不拿副本来核（不带 --must-walk 也不自动要求清单）
     write(refp, json.dumps({"schema": 1, "tier": "L1", "doc_only": True, "sha": "1" * 40, "maps": [], "assertions": []}) + "\n")
     chk(fulltest.verify_must_walk(ev, primary, root=ft, require_exists=False)["ok"], "不要求清单的旧活被旧参考副本拦了")
     rc, out = run_check(head)
@@ -451,8 +470,11 @@ def fulltest_fallback():
     os.unlink(refp)
     os.symlink(outside, refp)
     chk(fulltest.verify_must_walk(ev, primary, root=ft, require_exists=False)["ok"], "不要求清单的旧活被参考副本软链接拦了")
+    # 软链接指着的那份提交号是对的、verdict 还写着跳过必走地图：不带 --must-walk 也不自动要求清单，旧活照旧 rc=0（自动激活了就会降级）
+    write(os.path.join(ev, "verdict"), skipped)
     rc, out = run_check(head)
-    chk(rc == 0, "不要求清单的旧活被参考副本软链接拦了：rc=%s out=%s" % (rc, out[-500:]))
+    chk(rc == 0 and os.path.join(ft, "_ref") not in out, "不要求清单的旧活被参考副本软链接拦了：rc=%s out=%s" % (rc, out[-500:]))
+    write(os.path.join(ev, "verdict"), verdict)
     res = fulltest.verify_must_walk(ev, primary, root=ft, require_exists=True)
     chk(not res["ok"] and "软链接" in res["reasons"][0], "参考副本软链接没 fail-closed：" + repr(res))
     rc, out = run_check(head, primary)
@@ -470,6 +492,10 @@ def fulltest_fallback():
     chk(not res["ok"] and "软链接" in res["reasons"][0], "参考目录软链接没 fail-closed：" + repr(res))
     rc, out = run_check(head, primary)
     chk(rc != 0 and "软链接" in out, "cmd_check 对参考目录软链接没拦截：rc=%s out=%s" % (rc, out[-500:]))
+    write(os.path.join(ev, "verdict"), skipped)
+    rc, out = run_check(head)
+    chk(rc == 0 and os.path.join(ft, "_ref") not in out, "参考目录是软链接时不带 --must-walk 的旧活被拦了：rc=%s out=%s" % (rc, out[-500:]))
+    write(os.path.join(ev, "verdict"), verdict)
     os.unlink(os.path.join(ft, "_ref"))
 
     # ② 主检出（有 _tmp/factory 目录）：副本是对的也不回退，主清单不在照缺失 fail-closed；主清单在就用主清单
@@ -479,8 +505,11 @@ def fulltest_fallback():
     chk(not res["ok"] and "已缺失" in res["reasons"][0], "主检出删了主清单却回退到副本：" + repr(res))
     rc, out = run_check(head, primary)
     chk(rc != 0 and "已缺失" in out and os.path.join(ft, "_ref") not in out, "cmd_check 在主检出回退到副本：rc=%s out=%s" % (rc, out[-500:]))
+    # 副本的提交号对得上、verdict 写着跳过必走地图：主检出里有 _tmp/factory，绝不自动要求清单，也不回退
+    write(os.path.join(ev, "verdict"), skipped)
     rc, out = run_check(head)
-    chk(rc == 0, "主检出里不要求清单的旧活被拦了：rc=%s out=%s" % (rc, out[-500:]))
+    chk(rc == 0 and os.path.join(ft, "_ref") not in out, "主检出里不要求清单的旧活被拦了：rc=%s out=%s" % (rc, out[-500:]))
+    write(os.path.join(ev, "verdict"), verdict)
     write(primary, json.dumps(payload, ensure_ascii=False) + "\n")
     rc, out = run_check(head, primary)
     chk(rc == 0 and primary in out, "主清单在却没用主清单：rc=%s out=%s" % (rc, out[-500:]))
@@ -494,8 +523,106 @@ def fulltest_fallback():
     chk(git("-C", ft, "status", "--porcelain")[1] == "", "收尾后 git status 不干净")
 
 
+def held_attempt_mark():
+    """F2：driver-recover.log 是追加写的，fac held-recover 只把它的 tail -n 20 缩进两格抄进 recover.log、后面跟结果行；
+    当次输出不足 20 行时那 20 行里还留着上一轮。替身子进程照 scripts/fac held-recover 分支那几行的写法落日志。"""
+    steps, seen = [], []
+    MARK1 = "--- held-recover attempt 1 2026-12-26T00:00:00Z ---\n"
+    MARK2 = "--- held-recover attempt 2 2026-12-26T00:01:00Z ---\n"
+    SSH255 = "ssh: connect to host fake port 22: Connection refused\r\nssh exited with code 255\n"
+    SSH_TMO = "ssh: connect to host fake port 22: Connection timed out\n"
+
+    def fake_popen(argv, **kw):
+        row = placing.read_json_line(argv[-1]) or {}
+        hlog = os.path.join(root, "_tmp", "factory", str(row.get("job")), "out-" + str(row.get("engine")), "driver-recover.log")
+        text, rc = steps.pop(0)
+        lines = placing._read_tail_text(hlog).splitlines() if os.path.isfile(hlog) else []
+        seen.append(lines[-1] if lines else "")   # 起子进程这一刻 driver-recover.log 的最后一行：该是这次尝试的标记
+        out = kw["stdout"]
+        print("这件保留的占用：{}（{}）在 {}，自动再收一次（600 秒内）".format(row.get("job"), row.get("engine"), row.get("place")), file=out)
+        out.flush()
+        with open(hlog, "a", encoding="utf-8") as f:
+            f.write(text)
+        subprocess.run(["bash", "-c", 'tail -n 20 "$1" 2>/dev/null | sed \'s/^/  /\'', "_", hlog],
+                       stdin=subprocess.DEVNULL, stdout=out)
+        last = (placing._read_tail_text(hlog).splitlines() or [""])[-1]
+        print("自动再收 600 秒内没返回" if rc == 124 else "自动再收没成（驱动退出 {}）：{}".format(rc, last), file=out)
+        out.flush()
+        return DoneProc(rc)
+
+    def first_round(job, text, rc):   # 上一轮（第 1 次）留下的现场：标记、驱动输出、recover.log 里那一段
+        outlog(job, MARK1 + text, "driver-recover.log")
+        append(RECOVER_LOG,
+               "这件保留的占用：{}（enga）在 远端甲，自动再收一次（600 秒内）\n".format(job)
+               + "".join("  " + x + "\n" for x in (MARK1 + text).splitlines())
+               + ("自动再收 600 秒内没返回\n" if rc == 124 else "自动再收没成（驱动退出 {}）：{}\n".format(rc, text.splitlines()[-1])))
+
+    def audit_lines(job):
+        return [x for x in placing._read_tail_text(RECOVER_LOG).splitlines() if "自动结案死租约" in x and ("活 " + job + "，") in x]
+
+    class OnlyPopen:
+        """只让 dispatch 看到替身 Popen；placing.lease_lock 里跑的 flock、替身自己跑的 tail 还用真的 subprocess。"""
+        Popen = staticmethod(fake_popen)
+
+        def __getattr__(self, k):
+            return getattr(subprocess, k)
+
+    real_sub = dispatch.subprocess
+    dispatch.subprocess = OnlyPopen()
+    try:
+        # ① 第 1 次 rsync 23 → 第 2 次 ssh 退出 255（两次都不足 20 行，tail -n 20 同时带两轮）：最近一次不是 rsync 23，tries=2 也不结案
+        first_round("mark23to255", RSYNC23, 23)
+        lf, _row = lease("mark23to255", "审查", 1, extra={"tmo": 600})
+        steps.append((SSH255, 255))
+        sweep()
+        chk(dispatch._RECOVER.get("lease") == lf, "到点的保留占用没起再收")
+        sweep()
+        chk(os.path.exists(lf), "第 2 次是 ssh 255，却拿第 1 次的 rsync 23 结了案")
+        chk(not audit_lines("mark23to255"), "第 2 次是 ssh 255，结案审计却写了：" + " ".join(audit_lines("mark23to255")))
+        # ② 第 1 次连接超时（124）→ 第 2 次 rsync 23（两次都不足 20 行）：最近一次命中 rsync 23，tries=2 结案并写审计
+        first_round("mark124to23", SSH_TMO, 124)
+        lf2, _row2 = lease("mark124to23", "审查", 1, extra={"tmo": 600})
+        steps.append((RSYNC23, 23))
+        sweep()
+        sweep()
+        chk(not os.path.exists(lf2), "第 2 次是 rsync 23，却被第 1 次的超时拖住没结案")
+        al = audit_lines("mark124to23")
+        chk(al and "rsync 退出 23" in al[-1] and "第 2 次" in al[-1], "结案审计缺活名或原因：" + " ".join(al))
+        # ③ 当次输出够 20 行：tail -n 20 里本来就一行上一轮的都没有，只按当次判（不是 rsync 23，不结案）
+        first_round("marklong", RSYNC23, 23)
+        lf3, _row3 = lease("marklong", "审查", 1, extra={"tmo": 600})
+        steps.append(("".join("第 %d 行：拉回中\n" % i for i in range(25)) + SSH255, 255))
+        sweep()
+        sweep()
+        chk(os.path.exists(lf3), "当次输出够 20 行、不是 rsync 23，却结了案")
+        chk(len(seen) == 3 and all(x.startswith("--- held-recover attempt 2 ") and x.endswith(" ---") for x in seen),
+            "起再收子进程以前 driver-recover.log 末尾不是这次尝试的标记：" + repr(seen))
+        # ④ recover.log 里没有这件的段（轮转、清过）：直接读 driver-recover.log 的末尾 20 行，也只认最后一道标记以后的
+        for job, first, second in (("own23to255", RSYNC23, SSH255), ("own124to23", SSH_TMO, RSYNC23)):
+            lfx, _r = lease(job, "审查", 2)
+            outlog(job, MARK1 + first + MARK2 + second, "driver-recover.log")
+            sweep()
+            chk(os.path.exists(lfx) == (job == "own23to255"), "直读 driver-recover.log 没只认最近一次尝试：" + job)
+        # 写标记：上一行没以换行结尾先补一个换行，标记自己占一行；活名带路径不写
+        p = os.path.join(root, "_tmp", "factory", "marknl", "out-enga", "driver-recover.log")
+        write(p, "上一轮最后一行没换行")
+        line = placing.mark_held_attempt(root, "marknl", "enga", 2, now)
+        chk(line == "--- held-recover attempt 2 " + time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)) + " ---", "标记写法变了：" + repr(line))
+        chk(open(p, encoding="utf-8").read() == "上一轮最后一行没换行\n" + line + "\n", "标记跟上一轮最后一行粘在一起了")
+        chk(placing.mark_held_attempt(root, "../" + "x", "enga", 3, now) == "" and placing.mark_held_attempt("", "j", "e", 3, now) == "", "活名不安全或没有项目根也写了标记")
+        chk(placing._latest_attempt_segment("a\n" + line + "\nb\n  " + line + "\nc\n") == "  " + line + "\nc\n", "切片没取最后一条标记")
+        chk(placing._latest_attempt_segment("a\n b\n") == "a\n b\n" and placing._latest_attempt_segment("") == "", "没有标记的文本没原样返回")
+    finally:
+        dispatch.subprocess = real_sub
+
+
 results = []
-for name, fn in (("held-positive", held_positive), ("recover-inline", recover_inline), ("held-negative", held_negative), ("fulltest-fallback", fulltest_fallback)):
+only = [x for x in os.environ.get("FAC_SELFCHECK_HELD_ONLY", "").split(",") if x]   # 只为单跑点名用；不设就全跑
+for name, fn in (("held-positive", held_positive), ("recover-inline", recover_inline), ("held-negative", held_negative),
+                 ("fulltest-fallback", fulltest_fallback), ("held-attempt-mark", held_attempt_mark)):
+    if only and name not in only:
+        print(name + ":SKIP（FAC_SELFCHECK_HELD_ONLY 没点名）")
+        continue
     try:
         fn()
     except Exception as e:
@@ -513,10 +640,13 @@ has "$o" held-positive:OK; r1=$?
 has "$o" recover-inline:OK; r4=$?
 has "$o" held-negative:OK; r2=$?
 has "$o" fulltest-fallback:OK; r3=$?
+has "$o" held-attempt-mark:OK; r5=$?
 ok "held 死租约：无头且远端也不在自动结案（释放保留登记）；只读审查连续 rsync 23 自动结案（没标 idle 的连核数、内存一起放），只看最近一次拉回日志" "$r1"; [ "$r1" = 0 ] || { echo "$o"; echo "python rc=$rall"; }
 ok "held 当轮结案：_RECOVER 的再收子进程刚以失败退出，当轮就结案死租约并写审计、清空 _RECOVER；本机工作树还在的不动" "$r4"; [ "$r4" = 0 ] || echo "$o"
 ok "held 死租约安全线：本机工作树还在、作者仍可恢复、只读角色最近一次只是连接超时（哪怕更早那次错过 rsync 23）都绝不自动释放" "$r2"; [ "$r2" = 0 ] || echo "$o"
 ok "fulltest must-walk：生成参考副本先写 info/exclude（普通仓、linked worktree 生成后 git status 干净）；只有要求了清单、主路径不在、又没有 _tmp/factory 的远端沙箱才回退 _ref 副本且 sha 要对得上，地图照常机核；旧活不受旧副本/软链接影响照旧 rc=0，主检出删主清单仍按缺失 fail-closed，副本是别的提交、两处全删或副本软链接严格 fail-closed" "$r3"; [ "$r3" = 0 ] || echo "$o"
+ok "fulltest 远端原命令自检：远端沙箱没有 _tmp/factory、没带 --must-walk，工作树参考副本安全且提交号对得上就自动按它机核（写跳过必走地图行降 INCONCLUSIVE）；副本是别的提交、没记提交号、坏了、是软链接或参考目录是软链接都不自动要求清单，旧活照旧 rc=0；主检出里有 _tmp/factory 绝不自动要求" "$r3"; [ "$r3" = 0 ] || echo "$o"
+ok "held 尝试标记：调度室起 fac held-recover 以前先往 driver-recover.log 追加一行尝试标记；生产日志格式（tail -n 20 缩进抄进 recover.log + 结果行）下只读角色只认最近一次拉回——rsync 23 → ssh 255 不结案也不写审计，超时 → rsync 23 结案并写审计，当次输出够 20 行只按当次判，直读 driver-recover.log 同样只认最后一道标记" "$r5"; [ "$r5" = 0 ] || echo "$o"
 
 # --- 闲项目不起子进程
 # 负向：project_busy 的跳过删掉（谁都叫一步）→ steplog 里出现闲项目，红
