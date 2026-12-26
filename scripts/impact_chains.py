@@ -3,9 +3,13 @@
 Input:  改动文件（git diff 或调用方给的 files）、.factory/impact.json 里的 chains/leaf_ui_paths/max_incremental_chains、
         可选 .factory/topology.json 跨仓契约；Output: compute_chains 的定档字典。
 Pos:    纯确定性、只升不降。 impact.py 管“最少跑哪些测试节”，这里管“交付验收走到哪一级”；
-        配置坏了、取不到改动、核心/跨平台/盲区、链路太多、熔断跳着一律 L3。0.15 图谱只经 extra_signals 升档，
-        graph 槽位先固定 {"provider": "none", "fresh": False}（.factory/plan/codegraph-0.15.md）。
-        图谱 Provider 核心在 scripts/codegraph.py；本文件只消费 extra_signals，不直接调 CLI。
+        配置坏了、取不到改动、核心/跨平台/盲区、链路太多、熔断跳着一律 L3。
+        0.15 图谱只能升档：消费调用方传入的 extra_signals（codegraph_brief.build_extra_signals 的四键
+        non_leaf_callers/cross_tier_files/cross_repo_hits/uncovered_files，加 affected() 的 callers；另认 graph/reason）；
+        extra_signals 为 None、FAC_CODEGRAPH 未关闭且当前不是 L3 时，按需查 codegraph.status/ensure_worktree_index/affected/impact，
+        统一经 build_extra_signals 构造信号。条目是字符串（路径、路径::符号、路径:行 符号名、仓名:路径）或含 path/file 的字典，只认这些真信封的键。
+        波及路径命中盲区、核心/跨平台或链路超 max_incremental_chains 升 L3，命中成品链路或存在非叶调用者 L1→L2 并并入链路/地图/断言；
+        非纯文档、非 leaf 的未覆盖文件不许判 L1；图谱返回空绝不降档。关闭时零子进程短路并留降级原因。
         兄弟仓目录本机不存在只记 missing_peers，不直接升档；波次 2/调用方要按它挂 must-real.txt 或安排真机复验。
 """
 import json
@@ -174,15 +178,83 @@ def _doc_flags(root, wt, base, files):
     return out
 
 
-def _sig_value_ok(v):
-    """extra_signals 前向接缝只允许 JSON 里简单的 null/字符串/纯字符串列表；别的形状不猜、不放水。"""
+def _sig_value_ok(key, v):
+    """extra_signals 只允许简单形状：graph 是扁平元数据字典，其余是 null/字符串/纯字符串列表；别的形状不猜、不放水。"""
+    if key == "graph":
+        return v is None or (isinstance(v, dict) and all(isinstance(k, str) and (x is None or isinstance(x, (str, bool, int, float))) for k, x in v.items()))
+    if key == "reason":
+        return v is None or isinstance(v, str)
     return v is None or isinstance(v, str) or (isinstance(v, list) and all(isinstance(x, str) for x in v))
 
 
 def _siglist(v):
     if isinstance(v, list):
-        return [x for x in v if x.strip()]
+        return [x for x in v if isinstance(x, str) and x.strip()]
     return [v] if isinstance(v, str) and v.strip() else []
+
+
+def _plain_doc(path):
+    return bool(path) and receiptid.is_doc(path) and not receiptid.behavior_doc(path)
+
+
+def _graph_meta(d):
+    if not isinstance(d, dict) or not d:
+        return None
+    try:
+        import codegraph_brief
+        return codegraph_brief.graph_meta(status_or_affected=d)
+    except Exception:
+        return {"provider": d.get("provider") if isinstance(d.get("provider"), str) and d.get("provider") else "none",
+                "fresh": d.get("fresh") is True}
+
+
+def _query_graph_signals(root, wt, base, files, gcfg):
+    """extra_signals 为 None 时按需查图谱构造信号。返回 (signals, graph_meta_or_None)；
+    任何异常/超时都吞掉，只留 degraded_reason，不崩、不降档。"""
+    try:
+        import codegraph
+        import codegraph_brief
+    except Exception as e:
+        return {}, {"provider": "none", "fresh": False, "degraded_reason": "加载图谱模块：{}".format(type(e).__name__)}
+    t = gcfg["timeout_s"]
+    try:
+        st = codegraph.status(root=root, wt=wt, timeout_s=t, env=None)
+    except Exception as e:
+        return {}, {"provider": "none", "fresh": False, "degraded_reason": "codegraph.status：{}".format(type(e).__name__)}
+    if not isinstance(st, dict):
+        return {}, {"provider": "none", "fresh": False, "degraded_reason": "codegraph.status 返回不是对象"}
+    if st.get("provider") in (None, "", "none"):
+        return {}, None
+    try:
+        codegraph.ensure_worktree_index(root=root, wt=wt, timeout_s=t, auto_init=gcfg["auto_init"], env=None)
+        aff = codegraph.affected(root=root, wt=wt, base_ref=base, timeout_s=t, env=None)
+    except Exception as e:
+        return {}, {"provider": "none", "fresh": False, "degraded_reason": "codegraph 调用失败：{}".format(type(e).__name__)}
+    if not isinstance(aff, dict):
+        return {}, {"provider": "none", "fresh": False, "degraded_reason": "codegraph.affected 返回不是对象"}
+    imp = {}
+    targets = [f for f in files if isinstance(f, str) and f.strip()]
+    if targets:
+        try:
+            got = codegraph.impact(root=root, targets=targets, depth=gcfg["depth"], repos=(), wt=wt, timeout_s=t, env=None)
+        except Exception as e:
+            return {}, {"provider": "none", "fresh": False, "degraded_reason": "codegraph.impact：{}".format(type(e).__name__)}
+        if not isinstance(got, dict):
+            return {}, {"provider": "none", "fresh": False, "degraded_reason": "codegraph.impact 返回不是对象"}
+        imp = got
+    try:
+        sig = codegraph_brief.build_extra_signals(affected_res=aff, impact_res=imp)
+    except Exception as e:
+        return {}, {"provider": "none", "fresh": False, "degraded_reason": "codegraph_brief.build_extra_signals：{}".format(type(e).__name__)}
+    sig = dict(sig) if isinstance(sig, dict) else {}
+    sig["callers"] = impact._graph_paths(aff.get("callers"), root=wt)   # 真信封的 callers：兼容 "a/b.py::fn" 与 {"file": "a/b.py"}
+    try:
+        meta = codegraph_brief.graph_meta(status_or_affected=aff)
+    except Exception as e:
+        meta = {"provider": "none", "fresh": False, "degraded_reason": "codegraph_brief.graph_meta：{}".format(type(e).__name__)}
+        return {}, meta
+    sig["graph"] = meta
+    return sig, meta
 
 
 def compute_chains(root, wt=None, *, base=None, extra_signals=None, force_tier=None, files=None):
@@ -190,6 +262,8 @@ def compute_chains(root, wt=None, *, base=None, extra_signals=None, force_tier=N
     root = os.path.abspath(root)
     wt = os.path.abspath(wt or root)
     base = base or impact.default_base(root)
+    gcfg = impact.graph_config(root)
+    off = gcfg["off"]
     cfg, cfg_err = impact.load_config(root)
     chains, leaf, maxc, parse_err, legacy = parse_chains_config(cfg)
     git_err = ""
@@ -224,7 +298,8 @@ def compute_chains(root, wt=None, *, base=None, extra_signals=None, force_tier=N
            "maps": _dedupe([x for c in all_chains for x in c.get("maps") or []]),
            "assertions": _dedupe([x for c in all_chains for x in c.get("assertions") or []]),
            "peer_shas": peer_shas, "missing_peers": missing_peers, "blind_files": blind,
-           "doc_only": doc_only, "legacy_no_chains": legacy, "graph": dict(DEFAULT_GRAPH)}
+           "doc_only": doc_only, "legacy_no_chains": legacy,
+           "graph": dict(DEFAULT_GRAPH, degraded_reason="FAC_CODEGRAPH=off") if off else dict(DEFAULT_GRAPH)}
     l3 = []
     br = impact.breaker_status(root)
     if git_err:
@@ -267,11 +342,17 @@ def compute_chains(root, wt=None, *, base=None, extra_signals=None, force_tier=N
     if force_tier in TIER_ORDER and TIER_ORDER[force_tier] > TIER_ORDER[tier]:
         tier = force_tier
         reason += "；强制升到 {}".format(force_tier)
+    if extra_signals is None and not off and TIER_ORDER[tier] < 3:
+        auto_sig, auto_meta = _query_graph_signals(root, wt, base, files, gcfg)
+        if auto_meta is not None:
+            out["graph"] = auto_meta
+        if auto_sig:
+            extra_signals = auto_sig
     sig_err = ""
     if extra_signals is not None:
         if not isinstance(extra_signals, dict):
             sig_err = "顶层要是字典"
-        elif any(not _sig_value_ok(v) for v in extra_signals.values()):
+        elif any(not _sig_value_ok(k, v) for k, v in extra_signals.items()):
             sig_err = "值只能是 null、字符串或纯字符串列表"
     if sig_err:
         if TIER_ORDER[tier] < 3:
@@ -280,20 +361,77 @@ def compute_chains(root, wt=None, *, base=None, extra_signals=None, force_tier=N
         sig = {}
     else:
         sig = extra_signals or {}
+    if not off:
+        gmeta = _graph_meta(sig.get("graph"))
+        if gmeta is not None:
+            out["graph"] = gmeta
+    sig_reason = sig.get("reason")
+    if isinstance(sig_reason, str) and sig_reason.strip():
+        reason += "；图谱：{}".format(sig_reason.strip())
     non_leaf = _siglist(sig.get("non_leaf_callers"))
     cross_tier = _siglist(sig.get("cross_tier_files"))
     cross_repo = _siglist(sig.get("cross_repo_hits"))
     uncovered = _siglist(sig.get("uncovered_files"))
+    callers = [p for p in impact._graph_paths(_siglist(sig.get("callers")), root=wt) if impact._is_path(p) and not _plain_doc(p)]
+    # 波及路径：四键信号加 affected() 的 callers 都算（路径、路径::符号、路径:行 符号名、仓名:路径）；单个符号名不是路径
+    wave = [p for p in impact._graph_paths(non_leaf, cross_tier, cross_repo, uncovered, callers, root=wt) if impact._is_path(p)]
+    in_leaf = lambda f: any(impact.match(f, p) for p in leaf) or (legacy and os.path.splitext(f)[1].lower() in DISPLAY_EXT)
+    in_chain = lambda f: any(impact.match(f, p) for c in chains for p in c.get("paths") or [])
     if cross_repo and TIER_ORDER[tier] < 3:
         tier = "L3"
         reason += "；图谱发现跨仓引用，升 L3"
-    ct_core = next((f for f in cross_tier for p in (cfg.get("core_full_paths") or []) + (cfg.get("cross_platform_paths") or []) if impact.match(f, p)), "")
-    if ct_core and TIER_ORDER[tier] < 3:
-        tier = "L3"
-        reason += "；图谱跨层文件 {} 命中核心/跨平台路径，升 L3".format(ct_core)
-    if tier == "L1" and (non_leaf or cross_tier or uncovered):
+    g_hard = next((f for f in wave for p in (cfg.get("core_full_paths") or []) + (cfg.get("cross_platform_paths") or []) if impact.match(f, p)), "")
+    g_blind = [f for f in wave if not _plain_doc(f) and not in_leaf(f) and not in_chain(f)]
+    if g_hard:
+        g_blind.insert(0, g_hard)
+    # 未覆盖文件里不是纯文档、也不是 leaf/纯样式的，不许判 L1
+    loose = [u for u in uncovered if not _plain_doc(impact._graph_path(u, wt)) and not in_leaf(impact._graph_path(u, wt))]
+    if tier == "L1" and (non_leaf or cross_tier or loose):
         tier = "L2"
         reason += "；图谱发现非叶调用者、跨层或未覆盖文件，至少升 L2"
+    if g_hard and TIER_ORDER[tier] < 3:
+        tier = "L3"
+        reason += "；图谱波及命中核心/跨平台文件 {}，升 L3".format(g_hard)
+    g_direct = {i for i, c in enumerate(chains) if any(impact.match(f, p) for f in wave for p in c.get("paths") or [])}
+    new_idx = []
+    if g_direct:
+        gp = set(g_direct)
+        while True:
+            have = {x for i in gp for x in contract_ids(chains[i])}
+            add = {i for i, c in enumerate(chains) if i not in gp and have and set(contract_ids(c)) & have}
+            if not add:
+                break
+            gp |= add
+        new_idx = sorted(gp - picked)
+        if new_idx:
+            picked |= gp
+            local = [dict(chains[i]) for i in sorted(picked)]
+            ids2 = sorted({x for c in local for x in contract_ids(c)})
+            peers2, shas2, missing2, peer_err2 = peer_chains(root, ids2)
+            all_chains = local + peers2
+            out["chains"] = all_chains
+            out["maps"] = _dedupe([x for c in all_chains for x in c.get("maps") or []])
+            out["assertions"] = _dedupe([x for c in all_chains for x in c.get("assertions") or []])
+            out["peer_shas"] = shas2
+            out["missing_peers"] = missing2
+            if peer_err2 and peer_err2 not in reason and TIER_ORDER[tier] < 3:
+                tier = "L3"
+                reason += "；{}".format(peer_err2)
+    if len(local) > maxc and TIER_ORDER[tier] < 3:
+        tier = "L3"
+        reason += "；图谱命中 {} 条链路，超过 max_incremental_chains（{}）".format(len(local), maxc)
+    if new_idx and TIER_ORDER[tier] < 2:
+        tier = "L2"
+        reason += "；图谱命中 {} 条成品链路：{}，升 L2".format(len(new_idx), "、".join(chains[i]["id"] for i in new_idx))
+    if g_blind:
+        blind = _dedupe(blind + g_blind)
+        out["blind_files"] = blind
+        if TIER_ORDER[tier] < 3:
+            tier = "L3"
+            reason += "；图谱波及命中盲区文件：{}，升 L3".format("、".join(g_blind[:8]))
+    if callers and TIER_ORDER[tier] < 2:
+        tier = "L2"
+        reason += "；图谱发现非文档入边调用，升 L2"
     out["tier"] = tier
     out["reason"] = reason
     return out
