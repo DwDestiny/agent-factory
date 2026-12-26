@@ -1325,7 +1325,7 @@ FAC_SWEPT_STRICT=1 FAKE_MAIN=success TMPDIR="$T" bash "$F" swept > "$T/swstrict.
 cmp -s _tmp/factory/last-sweep "$T/sw.before"; a2=$?
 echo 1 > _tmp/factory/last-sweep   # 上一轮没记上（拨回很久以前）：默认只提醒，这一轮要照记巡园时间
 FAKE_MAIN=success TMPDIR="$T" bash "$F" swept > "$T/swnorm.out" 2>&1; b=$?
-so="$(cat "$T/swnorm.out")"; [ "$(cat _tmp/factory/last-sweep)" != "$(cat "$T/sw.before")" ]; b2=$?
+so="$(cat "$T/swnorm.out")"; [ "$(cat _tmp/factory/last-sweep)" -gt 1 ]; b2=$?   # 这一轮真记上了新的巡园时间
 [ "$a" = 1 ] && has "$(cat "$T/swstrict.out")" '【挂账提醒】' && has "$(cat "$T/swstrict.out")" '新77' && ! has "$(cat "$T/swstrict.out")" '新88' && [ "$a2" = 0 ] \
   && [ "$b" = 0 ] && has "$so" '【挂账提醒】台账里 1 类' && has "$so" '新77（点名 4 次）' && ! has "$so" '新88' && has "$so" '已记巡园时间' && [ "$b2" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--swept a=$a a2=$a2 b=$b b2=$b2--"; cat "$T/swstrict.out" "$T/swnorm.out" | cut -c1-200; }
