@@ -114,7 +114,7 @@ ref_ok() {
     [ "$real" = "$rootreal/_ref" ] || { REF_WHY="不在 Guard 允许的范围（${real}）"; return 1; }
   fi
   if [ -n "$(find "$d" -type l -print 2>/dev/null | head -1)" ]; then REF_WHY="里面有软链接"; return 1; fi
-  if ! err="$(python3 "$HERE/../sanitize.py" scan --root "$d" 2>&1 >/dev/null)"; then
+  if ! err="$(python3 "$HERE/../sanitize.py" scan --all --root "$d" 2>&1 >/dev/null)"; then
     REF_WHY="含密钥或敏感内容（$(printf '%s\n' "$err" | head -1)）"; return 1
   fi
   REF_SRC="$d"; return 0
@@ -152,10 +152,10 @@ exit 0" 2>&1)"; rc=$?
   [ -n "$REF_WHY" ] || REF_WHY="校验没通过（$(twhy "$rc" "$T_SSH")）"
   return 1
 }
-ref_stage() {   # ref_stage <远程相对 HOME 的目录>：先核目标/父路径不是软链接且真路径在预期目录内，再 rsync 把本机 _ref 同步到远程这个目录
+ref_stage() {   # ref_stage <远程相对 HOME 的目录>：先核目标/父路径不是软链接且真路径在预期目录内，再 rsync 把本机 _ref 同步到远程这个目录（绝不带任何 .git 过去）
   local rel="$1" rc
   ref_check "$rel" || { echo "拒绝同步参考目录 _ref 到远程 ${rel}：${REF_WHY}" >&2; return 1; }
-  xfer rsync -a --delete "$REF_SRC/" "$H:$rel/" || { rc=$?; echo "同步参考目录 _ref 到远程失败（$(twhy "$rc" "$T_XFER")）：$H:~/${rel}" >&2; return 1; }
+  xfer rsync -a --delete --exclude '.git' --delete-excluded "$REF_SRC/" "$H:$rel/" || { rc=$?; echo "同步参考目录 _ref 到远程失败（$(twhy "$rc" "$T_XFER")）：$H:~/${rel}" >&2; return 1; }
 }
 ref_wire() {   # 在远程工作树写 .git/info/exclude 排除 _ref/，文件设只读
   rsh "d=\"\$HOME/$(q "$RW")\"

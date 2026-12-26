@@ -186,8 +186,23 @@ sys.exit(r.returncode)
 PYSSH
 cat > "$RR/bin/rsync" <<'PYRS'
 #!/usr/bin/env python3
-import os, sys, shutil
-args = [x for x in sys.argv[1:] if not x.startswith('-')]
+import fnmatch, os, sys, shutil
+raw = sys.argv[1:]
+args = []; excludes = []; delete = False; delete_excluded = False
+i = 0
+while i < len(raw):
+    a = raw[i]
+    if a == '--exclude' and i + 1 < len(raw):
+        excludes.append(raw[i + 1]); i += 2; continue
+    if a.startswith('--exclude='):
+        excludes.append(a.split('=', 1)[1]); i += 1; continue
+    if a == '--delete':
+        delete = True; i += 1; continue
+    if a == '--delete-excluded':
+        delete = True; delete_excluded = True; i += 1; continue
+    if a.startswith('-'):
+        i += 1; continue
+    args.append(a); i += 1
 if len(args) < 2:
     sys.exit(1)
 srcs, dest = args[:-1], args[-1]
@@ -197,24 +212,54 @@ def mp(p):
         h, r = p.split(':', 1)
         return os.path.join(root, h, r)
     return p
+def xm(rel):
+    for pat in excludes:
+        p = pat.rstrip('/')
+        if fnmatch.fnmatchcase(rel, p) or any(fnmatch.fnmatchcase(part, p) for part in rel.split('/')):
+            return True
+    return False
+def cp_tree(src, dst, rel=''):
+    os.makedirs(dst, exist_ok=True)
+    for x in sorted(os.listdir(src)):
+        r = x if not rel else rel + '/' + x
+        if xm(r):
+            continue
+        a = os.path.join(src, x); b = os.path.join(dst, x)
+        if os.path.islink(a):
+            try: os.unlink(b)
+            except OSError: pass
+            os.symlink(os.readlink(a), b)
+        elif os.path.isdir(a):
+            cp_tree(a, b, r)
+        else:
+            shutil.copy2(a, b)
+def rm_excluded(dst, rel=''):
+    if not os.path.isdir(dst) or os.path.islink(dst):
+        return
+    for x in sorted(os.listdir(dst)):
+        r = x if not rel else rel + '/' + x
+        a = os.path.join(dst, x)
+        if xm(r):
+            if os.path.islink(a) or not os.path.isdir(a):
+                os.unlink(a)
+            else:
+                shutil.rmtree(a)
+        elif os.path.isdir(a) and not os.path.islink(a):
+            rm_excluded(a, r)
 dest = mp(dest)
 for s in srcs:
     s = mp(s)
     if s.endswith('/'):
         os.makedirs(dest, exist_ok=True)
-        for x in os.listdir(s):
-            a = os.path.join(s, x); b = os.path.join(dest, x)
-            if os.path.isdir(a):
-                shutil.copytree(a, b, dirs_exist_ok=True, symlinks=True)
-            elif os.path.islink(a):
-                try: os.unlink(b)
-                except OSError: pass
-                os.symlink(os.readlink(a), b)
-            else:
-                shutil.copy2(a, b)
+        cp_tree(s, dest)
+        if delete_excluded:
+            rm_excluded(dest)
     elif os.path.isdir(s):
         os.makedirs(dest, exist_ok=True)
-        shutil.copytree(s, os.path.join(dest, os.path.basename(s.rstrip('/'))), dirs_exist_ok=True, symlinks=True)
+        tgt = os.path.join(dest, os.path.basename(s.rstrip('/')))
+        cp_tree(s, tgt, os.path.basename(s.rstrip('/')))
+        if delete_excluded:
+            rm_excluded(tgt, os.path.basename(s.rstrip('/')))
     else:
         if os.path.isdir(dest):
             dest = os.path.join(dest, os.path.basename(s))
@@ -860,6 +905,41 @@ has "$(cat "$T/prec6e")" 'tests/test_sec.py:1' || a=1
 [ "$p4" = 2 ] && [ "$p5" = 2 ] && [ "$p6" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--san-prec-neg p4=$p4 p5=$p5 p6=$p6 a=$a b=$b--"; head -30 "$T/prec4e" "$T/prec5e" "$T/prec6e"; }
 ok "sanitize 精准度：业务源码/配置/根目录/非 git 临时目录（含 tests/）里的真硬编码密钥与私钥头全部退 2，报准确 文件:行号 且不回显原文" $r
+
+# 18b) sanitize.py git-ignore 根扫描：.gitignore（含 _tmp/ 与普通忽略目录）未跟踪含密文件跳过；显式传参/未忽略未跟踪/强制跟踪 _tmp/ 与非 git 目录仍拦
+GITIGN="$T/gitignr"; rm -rf "$GITIGN"; mkdir -p "$GITIGN/_tmp/wt-demo" "$GITIGN/ignored_dir"
+printf 'API_KEY=sk-live-RealSecretKey9988776655\n' > "$GITIGN/_tmp/wt-demo/leak.py"
+printf 'API_KEY=sk-live-IgnoredDirSecret9988776655\n' > "$GITIGN/ignored_dir/secret.env"
+printf '_tmp/\nignored_dir/\n' > "$GITIGN/.gitignore"
+git init -q "$GITIGN"; git -C "$GITIGN" config user.name t; git -C "$GITIGN" config user.email t@e
+git -C "$GITIGN" add .gitignore; git -C "$GITIGN" commit -qm init
+python3 "$H/scripts/sanitize.py" scan --root "$GITIGN" > "$T/gi0o" 2> "$T/gi0e"; gi0=$?
+[ "$gi0" = 0 ]; r0=$?
+python3 "$H/scripts/sanitize.py" scan --root "$GITIGN" _tmp/wt-demo/leak.py > "$T/gi1o" 2> "$T/gi1e"; gi1=$?
+has "$(cat "$T/gi1e")" "_tmp/wt-demo/leak.py:1" && [ "$gi1" = 2 ]; r1=$?
+printf 'token = "ghp_RealTokenAbCdEfGhIjKlMnOpQrStUv"\n' > "$GITIGN/untracked_secret.py"
+python3 "$H/scripts/sanitize.py" scan --root "$GITIGN" > "$T/gi2o" 2> "$T/gi2e"; gi2=$?
+has "$(cat "$T/gi2e")" "untracked_secret.py:1" && [ "$gi2" = 2 ]; r2=$?
+printf 'API_KEY="sk-live-TrackedTmpSecret9988776655"\n' > "$GITIGN/_tmp/tracked_secret.py"
+git -C "$GITIGN" add -f _tmp/tracked_secret.py
+python3 "$H/scripts/sanitize.py" scan --root "$GITIGN" > "$T/gi3o" 2> "$T/gi3e"; gi3=$?
+has "$(cat "$T/gi3e")" "_tmp/tracked_secret.py:1" && [ "$gi3" = 2 ]; r3=$?
+GITNO="$T/gitnoig"; rm -rf "$GITNO"; mkdir -p "$GITNO/_tmp"
+printf 'API_KEY=sk-live-NoIgnoreTmpSecret9988776655\n' > "$GITNO/_tmp/scratch.env"
+git init -q "$GITNO"; git -C "$GITNO" config user.name t; git -C "$GITNO" config user.email t@e
+python3 "$H/scripts/sanitize.py" scan --root "$GITNO" > "$T/gn0o" 2> "$T/gn0e"; gn0=$?
+[ "$gn0" = 0 ]; r4=$?
+git -C "$GITNO" add -f _tmp/scratch.env
+python3 "$H/scripts/sanitize.py" scan --root "$GITNO" > "$T/gn1o" 2> "$T/gn1e"; gn1=$?
+has "$(cat "$T/gn1e")" "_tmp/scratch.env:1" && [ "$gn1" = 2 ]; r5=$?
+NONG2="$T/nong2ig"; rm -rf "$NONG2"; mkdir -p "$NONG2/_tmp"
+printf 'API_KEY=sk-live-NonGitTmpSecret9988776655\n' > "$NONG2/_tmp/leak.env"
+python3 "$H/scripts/sanitize.py" scan --root "$NONG2" > "$T/ng0o" 2> "$T/ng0e"; ng0=$?
+has "$(cat "$T/ng0e")" "_tmp/leak.env:1" && [ "$ng0" = 2 ]; r6=$?
+! grep -qE 'RealSecretKey9988776655|IgnoredDirSecret9988776655|RealTokenAbCdEfGhIjKlMnOpQrStUv|TrackedTmpSecret9988776655|NoIgnoreTmpSecret9988776655|NonGitTmpSecret9988776655' "$T/gi0e" "$T/gi1e" "$T/gi2e" "$T/gi3e" "$T/gn0e" "$T/gn1e" "$T/ng0e"; r7=$?
+[ "$r0" = 0 ] && [ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ] && [ "$r5" = 0 ] && [ "$r6" = 0 ] && [ "$r7" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--gitign gi0=$gi0 gi1=$gi1 gi2=$gi2 gi3=$gi3 gn0=$gn0 gn1=$gn1 ng0=$ng0--"; for f in gi0e gi1e gi2e gi3e gn0e gn1e ng0e; do echo "[$f]"; cat "$T/$f"; done; }
+ok "sanitize git-ignore：git 仓根扫描跳过 .gitignore 与未写 ignore 的顶层 _tmp 未跟踪含密文件（退出 0），显式传参/未忽略未跟踪/强制跟踪的 _tmp 与非 git 目录仍退 2 报 路径:行号 且不回显原文" $r
 
 # 19) sanitize.py 返工安全回归（F1/F2）：shell 无引号真口令、8～15 位非前缀真口令、注释行私钥头、
 #     docs/CHANGELOG/scripts/ci 里的真密钥全部退 2 拦住且不回显原文；shell 表达式与正则模式定义行仍放行
@@ -1798,6 +1878,151 @@ rf_c=0; { [ "$rfrcm" = 0 ] && [ "$(git --git-dir="$RFMBARE" rev-parse refs/heads
 [ "$rf_a$rf_b$rf_c" = 000 ]; rf_r=$?
 [ "$rf_r" = 0 ] || { echo "--v014 remote refs rfrc=$rfrc rf_a=$rf_a rf_b=$rf_b rfrcm=$rfrcm rf_c=$rf_c MAIN=$RFMAIN BETA=$RFBETA HOT=$RFHOT--"; for f in refpush refmpush; do echo "[$f]"; tail -8 "$T/$f" 2>/dev/null; done; echo '[refs]'; git --git-dir="$RFBARE" for-each-ref 2>/dev/null; git --git-dir="$RFMBARE" for-each-ref 2>/dev/null; }
 ok "v014 远程基线 ref 区分：BASE=beta 时远程 origin/main 是真实主线（hotfix 祖先）、origin/beta 是真实 beta（不是 hotfix 祖先），不再把 beta 冒充 origin/main；BASE=main 默认仓库行为与既有完全一致" $rf_r
+
+# 28) v015 sanitize 安全漏口回归：--all 全量扫描与 ref_ok、非法 UTF-8 文件名、未跟踪嵌套 git 仓、损坏 .git 退回全目录、半跟踪 _tmp/
+#     HELP/标签口径：无显式路径的 git 仓根扫描按 git ls-files --cached --others --exclude-standard 遵循 git 标准忽略规则
+#     （.gitignore、.git/info/exclude、全局 core.excludesFile），仅当 --cached 无顶层 _tmp/ 文件时跳过未跟踪顶层 _tmp/；
+#     --all 或显式路径强制全量（只跳过 .git）；git 枚举失败或 toplevel 不一致退回全目录扫描并提示、照常扫 _tmp/
+V15ROOT="$T/v15san"; rm -rf "$V15ROOT"; mkdir -p "$V15ROOT"
+V15REF="$V15ROOT/refgit"; mkdir -p "$V15REF"; git init -q "$V15REF"; git -C "$V15REF" config user.name t; git -C "$V15REF" config user.email t@e
+printf '.env\n' > "$V15REF/.gitignore"; echo ref > "$V15REF/readme.txt"; git -C "$V15REF" add -A; git -C "$V15REF" commit -qm init
+printf 'API_KEY=sk-live-RefGitIgnoreSecret99887766\n' > "$V15REF/.env"
+python3 "$H/scripts/sanitize.py" scan --all --root "$V15REF" > "$T/v15allo" 2> "$T/v15alle"; v15a=$?
+python3 "$H/scripts/sanitize.py" scan --root "$V15REF" > "$T/v15plo" 2> "$T/v15ple"; v15ap=$?
+has "$(cat "$T/v15alle")" '.env:1:' && ! grep -q 'RefGitIgnoreSecret99887766' "$T/v15allo" "$T/v15alle"; v15a1=$?
+[ "$v15a" = 2 ] && [ "$v15a1" = 0 ] && [ "$v15ap" = 0 ] && [ ! -s "$T/v15ple" ]; v15aok=$?
+V15IGN="$V15ROOT/ign"; mkdir -p "$V15IGN/_tmp/wt-demo"; git init -q "$V15IGN"; git -C "$V15IGN" config user.name t; git -C "$V15IGN" config user.email t@e
+printf '_tmp/\n' > "$V15IGN/.gitignore"; git -C "$V15IGN" add .gitignore; git -C "$V15IGN" commit -qm init
+printf 'API_KEY=sk-live-IgnoredTmpLeak99887766\n' > "$V15IGN/_tmp/wt-demo/leak.py"
+python3 "$H/scripts/sanitize.py" scan --root "$V15IGN" > "$T/v15ign0o" 2> "$T/v15ign0e"; v15i0=$?
+python3 "$H/scripts/sanitize.py" scan --all --root "$V15IGN" > "$T/v15ign1o" 2> "$T/v15ign1e"; v15i1=$?
+has "$(cat "$T/v15ign1e")" '_tmp/wt-demo/leak.py:1:' && ! grep -q 'IgnoredTmpLeak99887766' "$T/v15ign0o" "$T/v15ign0e" "$T/v15ign1o" "$T/v15ign1e"; v15i2=$?
+[ "$v15i0" = 0 ] && [ "$v15i1" = 2 ] && [ "$v15i2" = 0 ]; v15iok=$?
+# ref_ok 必须用 --all：只读参考目录本身是忽略 .env 的 git 仓时拒推（退非 0，远程收不到 .env）
+V15RP="$RR/v15proj"; rm -rf "$V15RP"; mkdir -p "$V15RP"; git init -q -b main "$V15RP"; git -C "$V15RP" config user.name t; git -C "$V15RP" config user.email t@e
+echo base > "$V15RP/base.txt"; git -C "$V15RP" add base.txt; git -C "$V15RP" commit -qm base
+V15WT="$V15RP/_tmp/wt-v15"; git -C "$V15RP" worktree add -q -b v15w "$V15WT"
+mkdir -p "$V15RP/_tmp/factory/v15j/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$V15RP/_tmp/factory/v15j/brief.md"
+mkdir -p "$V15WT/_ref"; git init -q "$V15WT/_ref"; git -C "$V15WT/_ref" config user.name t; git -C "$V15WT/_ref" config user.email t@e
+printf '.env\n' > "$V15WT/_ref/.gitignore"; echo ref > "$V15WT/_ref/note.txt"; git -C "$V15WT/_ref" add -A; git -C "$V15WT/_ref" commit -qm init
+printf 'API_KEY=sk-live-RefGitIgnoreSecret99887766\n' > "$V15WT/_ref/.env"
+env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=v15j FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$V15WT" FAC_BRIEF="$V15RP/_tmp/factory/v15j/brief.md" FAC_OUT="$V15RP/_tmp/factory/v15j/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$V15RP" FAC_PROJECT=v15proj FAC_ENGINE_SCRIPT="$RR/eng" bash "$H/scripts/drivers/remote.sh" push > "$T/v15push" 2>&1; v15prc=$?
+has "$(cat "$T/v15push")" '_ref' && has "$(cat "$T/v15push")" '密钥' && [ ! -e "$RRH/rh/fac/out/v15j/ref/.env" ] && [ ! -e "$RRH/rh/fac/work/v15j/_ref/.env" ]; v15p1=$?
+[ "$v15prc" != 0 ] && [ "$v15p1" = 0 ]; v15pok=$?
+# 非法 UTF-8 字节文件名（已跟踪含密文件）根扫描必退 2、报路径行号且不回显原文；macOS APFS 拒创建时跳过该子断言
+V15NU="$V15ROOT/nu"; mkdir -p "$V15NU"; git init -q "$V15NU"; git -C "$V15NU" config user.name t; git -C "$V15NU" config user.email t@e
+v15nu_skip=0; v15nuok=1
+if python3 - "$V15NU" <<'EOV15NU'
+import os, sys
+try:
+    p = os.path.join(sys.argv[1], os.fsdecode(b"bad\xff.py"))
+    with open(p, "w") as f:
+        f.write('token = "ghp_RealTokenAbCdEfGhIjKlMnOpQrStUv"\n')
+except OSError:
+    sys.exit(3)
+EOV15NU
+then
+  git -C "$V15NU" add -A; git -C "$V15NU" commit -qm init
+  python3 "$H/scripts/sanitize.py" scan --root "$V15NU" > "$T/v15nuo" 2> "$T/v15nue"; v15nrc=$?
+  has "$(cat "$T/v15nue" | cat -v)" 'bad' && has "$(cat "$T/v15nue" | cat -v)" '.py:1:' && ! grep -q 'RealTokenAbCdEfGhIjKlMnOpQrStUv' "$T/v15nuo" "$T/v15nue"; v15nu2=$?
+  [ "$v15nrc" = 2 ] && [ "$v15nu2" = 0 ]; v15nuok=$?
+else
+  v15nu_skip=1
+fi
+# 仓内嵌未跟踪子 git 仓：目录条目必须递归扫描（跳 .git），含真密钥必退 2
+V15NEST="$V15ROOT/nest"; mkdir -p "$V15NEST"; git init -q "$V15NEST"; git -C "$V15NEST" config user.name t; git -C "$V15NEST" config user.email t@e
+echo base > "$V15NEST/base.txt"; git -C "$V15NEST" add base.txt; git -C "$V15NEST" commit -qm init
+mkdir -p "$V15NEST/inner"; git init -q "$V15NEST/inner"; printf 'API_KEY=sk-live-NestedRepoSecret99887766\n' > "$V15NEST/inner/leak.txt"
+python3 "$H/scripts/sanitize.py" scan --root "$V15NEST" > "$T/v15no" 2> "$T/v15ne"; v15nrc=$?
+has "$(cat "$T/v15ne")" 'inner/leak.txt:1:' && ! grep -q 'NestedRepoSecret99887766' "$T/v15no" "$T/v15ne"; v15n1=$?
+[ "$v15nrc" = 2 ] && [ "$v15n1" = 0 ]; v15nestok=$?
+# 损坏/空 .git 目录（外层仓忽略目录内 + 仓外）：toplevel 不一致或 git 枚举失败都退回全目录扫描并打提示，_tmp/x.env 必扫必拦
+V15BO="$V15ROOT/brokenouter"; mkdir -p "$V15BO"; git init -q "$V15BO"; git -C "$V15BO" config user.name t; git -C "$V15BO" config user.email t@e
+printf 'ignored/\n' > "$V15BO/.gitignore"; git -C "$V15BO" add .gitignore; git -C "$V15BO" commit -qm init
+mkdir -p "$V15BO/ignored/badrepo/.git" "$V15BO/ignored/badrepo/_tmp"; printf 'API_KEY=sk-live-BrokenGitSecret99887766\n' > "$V15BO/ignored/badrepo/_tmp/x.env"
+python3 "$H/scripts/sanitize.py" scan --root "$V15BO/ignored/badrepo" > "$T/v15b1o" 2> "$T/v15b1e"; v15b1=$?
+V15BA="$V15ROOT/brokenalone"; mkdir -p "$V15BA/.git" "$V15BA/_tmp"; printf 'API_KEY=sk-live-AloneBrokenSecret99887766\n' > "$V15BA/_tmp/x.env"
+python3 "$H/scripts/sanitize.py" scan --root "$V15BA" > "$T/v15b2o" 2> "$T/v15b2e"; v15b2=$?
+has "$(cat "$T/v15b1e")" '提示：git 枚举失败，已退回全目录扫描' && has "$(cat "$T/v15b1e")" '_tmp/x.env:1:' && has "$(cat "$T/v15b2e")" '提示：git 枚举失败，已退回全目录扫描' && has "$(cat "$T/v15b2e")" '_tmp/x.env:1:' && ! grep -qE 'BrokenGitSecret99887766|AloneBrokenSecret99887766' "$T/v15b1o" "$T/v15b1e" "$T/v15b2o" "$T/v15b2e"; v15b3=$?
+[ "$v15b1" = 2 ] && [ "$v15b2" = 2 ] && [ "$v15b3" = 0 ]; v15brok=$?
+# 半跟踪 _tmp/（无 .gitignore、先 git add _tmp/keep.txt 再新增未跟踪含密 _tmp/new_leak.py）根扫描必退 2
+V15HALF="$V15ROOT/half"; mkdir -p "$V15HALF/_tmp"; git init -q "$V15HALF"; git -C "$V15HALF" config user.name t; git -C "$V15HALF" config user.email t@e
+echo keep > "$V15HALF/_tmp/keep.txt"; git -C "$V15HALF" add _tmp/keep.txt
+printf 'API_KEY=sk-live-HalfTrackedSecret99887766\n' > "$V15HALF/_tmp/new_leak.py"
+python3 "$H/scripts/sanitize.py" scan --root "$V15HALF" > "$T/v15ho" 2> "$T/v15he"; v15h=$?
+has "$(cat "$T/v15he")" '_tmp/new_leak.py:1:' && ! grep -q 'HalfTrackedSecret99887766' "$T/v15ho" "$T/v15he"; v15h1=$?
+[ "$v15h" = 2 ] && [ "$v15h1" = 0 ]; v15halfok=$?
+python3 "$H/scripts/sanitize.py" --help > "$T/v15help" 2>&1; v15hrc=$?
+has "$(cat "$T/v15help")" '--all' && has "$(cat "$T/v15help")" 'core.excludesFile' && has "$(cat "$T/v15help")" '--show-toplevel' && has "$(cat "$T/v15help")" '退回全目录扫描'; v15h2=$?
+[ "$v15hrc" = 0 ] && [ "$v15h2" = 0 ]; v15helpok=$?
+[ "$v15aok" = 0 ] && [ "$v15iok" = 0 ] && [ "$v15pok" = 0 ] && { [ "$v15nu_skip" = 1 ] || [ "$v15nuok" = 0 ]; } && [ "$v15nestok" = 0 ] && [ "$v15brok" = 0 ] && [ "$v15halfok" = 0 ] && [ "$v15helpok" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--v15 a=$v15a/$v15aok($v15ap) i=$v15i0/$v15i1/$v15iok p=$v15prc/$v15pok nu=${v15nu_skip}/$v15nuok nest=$v15nrc/$v15nestok brok=$v15b1/$v15b2/$v15brok half=$v15h/$v15halfok help=$v15hrc/$v15helpok--"; for f in v15alle v15ign1e v15push v15nue v15ne v15b1e v15b2e v15he v15help; do echo "[$f]"; cat "$T/$f" 2>/dev/null | cat -v; done; }
+ok "v015 sanitize 安全回归：无显式路径的 git 仓根扫描按 git ls-files --cached --others --exclude-standard 遵循 git 标准忽略规则（.gitignore/.git/info/exclude/core.excludesFile，全未跟踪顶层 _tmp/ 跳过），--all/显式路径强制全量（--all 扫忽略的 .env/_tmp 洩漏与 ref_ok 拒推）；非法 UTF-8 文件名已跟踪含密退 2 报路径行号；未跟踪嵌套 git 仓递归扫描必拦；空/损坏 .git（仓内外）提示并退回全目录扫描照扫 _tmp/；半跟踪 _tmp/new_leak.py 必拦；均不回显原文；HELP 写明 git 标准忽略规则、--all/显式路径全量、toplevel 核对与退回行为" $r
+
+# 29) v015 返工收口：F1 参考目录 .git/config 带口令 URL 双防线（sanitize --all 扫 .git/config + remote ref_ok 拒推 + ref_stage rsync exclude .git）
+#     F2 scan 显式不存在的路径退 2 报中文错；F3 --rev 非 UTF-8 路径与工作区报错文件名完全一致（无 U+FFFD）
+V16ROOT="$T/v015r2"; rm -rf "$V16ROOT"; mkdir -p "$V16ROOT"
+V16CFG="$V16ROOT/refcfg"; mkdir -p "$V16CFG"; git init -q "$V16CFG"; git -C "$V16CFG" config user.name t; git -C "$V16CFG" config user.email t@e
+echo ref > "$V16CFG/readme.txt"; git -C "$V16CFG" add -A; git -C "$V16CFG" commit -qm init
+git -C "$V16CFG" remote add origin 'https://user:Secr3tPass99!@git.example.com/org/repo.git'
+python3 "$H/scripts/sanitize.py" scan --all --root "$V16CFG" > "$T/v16cfgo" 2> "$T/v16cfge"; v16cfgr=$?
+has "$(cat "$T/v16cfge")" '.git/config:' && has "$(cat "$T/v16cfge")" 'URL 里的口令' && ! grep -q 'Secr3tPass99' "$T/v16cfgo" "$T/v16cfge"; v16cfg1=$?
+V16NEST="$V16ROOT/nested"; mkdir -p "$V16NEST/sub"; echo ok > "$V16NEST/a.txt"; git init -q "$V16NEST/sub"; git -C "$V16NEST/sub" config user.name t; git -C "$V16NEST/sub" config user.email t@e
+git -C "$V16NEST/sub" remote add origin 'https://user:NestedSecr3t88!@git.example.com/x.git'
+python3 "$H/scripts/sanitize.py" scan --all --root "$V16NEST" > "$T/v16nesto" 2> "$T/v16neste"; v16nestr=$?
+has "$(cat "$T/v16neste")" 'sub/.git/config:' && ! grep -q 'NestedSecr3t88' "$T/v16nesto" "$T/v16neste"; v16nest1=$?
+V16P="$RR/v15r2proj"; rm -rf "$V16P"; mkdir -p "$V16P"; git init -q -b main "$V16P"; git -C "$V16P" config user.name t; git -C "$V16P" config user.email t@e
+echo base > "$V16P/base.txt"; git -C "$V16P" add base.txt; git -C "$V16P" commit -qm base
+V16WT="$V16P/_tmp/wt-v15r2"; git -C "$V16P" worktree add -q -b v15r2w "$V16WT"
+for j in v15r2j v15r2k; do mkdir -p "$V16P/_tmp/factory/$j/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$V16P/_tmp/factory/$j/brief.md"; done
+mkdir -p "$V16WT/_ref"; git init -q "$V16WT/_ref"; git -C "$V16WT/_ref" config user.name t; git -C "$V16WT/_ref" config user.email t@e
+echo ref > "$V16WT/_ref/note.txt"; git -C "$V16WT/_ref" add -A; git -C "$V16WT/_ref" commit -qm init
+git -C "$V16WT/_ref" remote add origin 'https://user:Secr3tPass99!@git.example.com/org/repo.git'
+env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=v15r2j FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$V16WT" FAC_BRIEF="$V16P/_tmp/factory/v15r2j/brief.md" FAC_OUT="$V16P/_tmp/factory/v15r2j/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$V16P" FAC_PROJECT=v15r2proj FAC_ENGINE_SCRIPT="$RR/eng" bash "$H/scripts/drivers/remote.sh" push > "$T/v16refrej" 2>&1; v16rej=$?
+has "$(cat "$T/v16refrej")" '_ref' && has "$(cat "$T/v16refrej")" '密钥' && ! grep -q 'Secr3tPass99' "$T/v16refrej" && [ ! -e "$RRH/rh/fac/out/v15r2j/ref/note.txt" ] && [ ! -e "$RRH/rh/fac/out/v15r2j/ref/.git/config" ]; v16rej1=$?
+rm -rf "$V16WT/_ref"; mkdir -p "$V16WT/_ref"; git init -q "$V16WT/_ref"; git -C "$V16WT/_ref" config user.name t; git -C "$V16WT/_ref" config user.email t@e
+echo cleanref > "$V16WT/_ref/note.txt"; git -C "$V16WT/_ref" add -A; git -C "$V16WT/_ref" commit -qm init
+mkdir -p "$RRH/rh/fac/out/v15r2k/ref/.git"; echo stale > "$RRH/rh/fac/out/v15r2k/ref/.git/config"
+env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=v15r2k FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$V16WT" FAC_BRIEF="$V16P/_tmp/factory/v15r2k/brief.md" FAC_OUT="$V16P/_tmp/factory/v15r2k/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$V16P" FAC_PROJECT=v15r2proj FAC_ENGINE_SCRIPT="$RR/eng" bash "$H/scripts/drivers/remote.sh" push > "$T/v16refok" 2>&1; v16okr=$?
+[ "$v16okr" = 0 ] && [ "$(cat "$RRH/rh/fac/out/v15r2k/ref/note.txt" 2>/dev/null)" = cleanref ] && [ ! -e "$RRH/rh/fac/out/v15r2k/ref/.git" ]; v16ok1=$?
+{ [ "$v16cfgr" = 2 ] && [ "$v16cfg1" = 0 ] && [ "$v16nestr" = 2 ] && [ "$v16nest1" = 0 ] && [ "$v16rej" != 0 ] && [ "$v16rej1" = 0 ] && [ "$v16ok1" = 0 ]; }; v16f1ok=$?
+# F2：显式不存在的路径不得静默退 0；存在的显式路径照常扫描
+V16F2="$V16ROOT/pathexist"; mkdir -p "$V16F2"; echo ok > "$V16F2/a.txt"
+python3 "$H/scripts/sanitize.py" scan --root "$V16F2" no_such_file.py > "$T/v16f2o" 2> "$T/v16f2e"; v16f2r=$?
+python3 "$H/scripts/sanitize.py" scan --root "$V16F2" a.txt > "$T/v16f2po" 2> "$T/v16f2pe"; v16f2pr=$?
+has "$(cat "$T/v16f2e")" '扫描路径不存在' && has "$(cat "$T/v16f2e")" 'no_such_file.py' && [ ! -s "$T/v16f2o" ] && [ ! -s "$T/v16f2pe" ]; v16f2a=$?
+[ "$v16f2r" = 2 ] && [ "$v16f2pr" = 0 ] && [ "$v16f2a" = 0 ]; v16f2ok=$?
+# F3：非 UTF-8 文件名含密文件，工作区根扫描与 --rev HEAD 都退 2，报错路径显示完全一致且无 U+FFFD（macOS APFS 不支持时跳过）
+V16NU="$V16ROOT/nu2"; mkdir -p "$V16NU"; git init -q "$V16NU"; git -C "$V16NU" config user.name t; git -C "$V16NU" config user.email t@e
+v16nu_skip=0; v16nuok=1
+if python3 - "$V16NU" <<'EOV16NU2'
+import os, sys
+try:
+    p = os.path.join(sys.argv[1], os.fsdecode(b"bad\xff.py"))
+    with open(p, "w") as f:
+        f.write('token = "ghp_RealTokenAbCdEfGhIjKlMnOpQrStUv"\n')
+except OSError:
+    sys.exit(3)
+EOV16NU2
+then
+  git -C "$V16NU" add -A; git -C "$V16NU" commit -qm init
+  python3 "$H/scripts/sanitize.py" scan --root "$V16NU" > "$T/v16nuwso" 2> "$T/v16nuse"; v16nuws=$?
+  python3 "$H/scripts/sanitize.py" scan --root "$V16NU" --rev HEAD > "$T/v16nurevo" 2> "$T/v16nureve"; v16nurev=$?
+  v16nuwsl="$(grep '^敏感内容：' "$T/v16nuse" | head -1)"
+  v16nurevl="$(grep '^敏感内容：' "$T/v16nureve" | head -1)"
+  python3 - "$T/v16nuse" "$T/v16nureve" <<'EOV16NU3'
+import sys
+bad = b"\xef\xbf\xbd"
+sys.exit(1 if any(bad in open(p, "rb").read() for p in sys.argv[1:]) else 0)
+EOV16NU3
+  v16nofd=$?
+  [ "$v16nuws" = 2 ] && [ "$v16nurev" = 2 ] && [ -n "$v16nuwsl" ] && [ "$v16nuwsl" = "$v16nurevl" ] && has "$v16nuwsl" 'bad\xff.py:1:' && [ "$v16nofd" = 0 ] && ! grep -q 'RealTokenAbCdEfGhIjKlMnOpQrStUv' "$T/v16nuwso" "$T/v16nuse" "$T/v16nurevo" "$T/v16nureve"; v16nuok=$?
+else
+  v16nu_skip=1
+fi
+[ "$v16f1ok" = 0 ] && [ "$v16f2ok" = 0 ] && { [ "$v16nu_skip" = 1 ] || [ "$v16nuok" = 0 ]; }; r=$?
+[ "$r" = 0 ] || { echo "--v16 f1=$v16f1ok(cfg=$v16cfgr/$v16cfg1 nest=$v16nestr/$v16nest1 rej=$v16rej/$v16rej1 ok=$v16okr/$v16ok1) f2=$v16f2ok($v16f2r/$v16f2pr/$v16f2a) nu=${v16nu_skip}/$v16nuok(ws=$v16nuws rev=$v16nurev wsline=[$v16nuwsl] revline=[$v16nurevl])--"; for f in v16cfge v16neste v16refrej v16refok v16f2e v16nuse v16nureve; do echo "[$f]"; cat "$T/$f" 2>/dev/null | cat -v; done; }
+ok "v015 返工收口：参考目录 git 仓 .git/config 带口令 URL 时 sanitize --all 退 2（顶层/嵌套仓都扫且不回显口令）、remote.sh ref_ok 拒推且 ref_stage rsync --exclude .git --delete-excluded 后远程无 .git；scan 显式不存在路径退 2 报“扫描路径不存在”且存在路径照常扫；非 UTF-8 文件名工作区与 --rev HEAD 报错路径一致为 bad\xff.py 无 U+FFFD" $r
 
 # 自检临时目录里有只读缓存目录：收尾前补回写权限，方便自检自己的临时目录清理（生产共享缓存仍是只读）
 if [ -d "$DEFAULT_TOOLS" ]; then chmod -R u+w "$DEFAULT_TOOLS" 2>/dev/null || :; fi
