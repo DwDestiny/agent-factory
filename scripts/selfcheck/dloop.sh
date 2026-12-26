@@ -210,8 +210,9 @@ rm -rf "$pa/_tmp"
 
 # --- v015b2：无头死 held 租约自动结案释放；fulltest 主清单不在时只有“要求了清单 + 远端没有 _tmp/factory”才回退 _ref 副本，副本不脏树
 # 负向核对（拷一份 scripts/ 到 _tmp 逐条实测过）：recover-inline 红于只撤 _RECOVER 刚结束那一处的 close_unrecoverable_held 调用；
-# held-positive 红于只读分支改回看全部日志（latest 改回 False）；fulltest-fallback 红于撤掉 exclude_ref_dir 的调用（info/exclude），
-# 或撤掉 locate_must_walk 的 _ref 回退；held-negative 没有单独对应的撤修，未实测
+# held-positive 红于只读分支改回看全部日志（latest 改回 False），两处调用都撤则 held-positive、recover-inline 一起红；
+# held-negative 红于撤掉“最近一次只是超时就不结案”的判断（held_log_is_timeout）；
+# fulltest-fallback 红于撤掉 exclude_ref_dir 的调用（info/exclude），或撤掉 locate_must_walk 的 _ref 回退
 o="$(python3 - "$H/scripts" "$T/heldfull-fixture" 2>&1 <<'PYHELDFULL'
 import contextlib, io, json, os, subprocess, sys, time
 
