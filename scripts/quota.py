@@ -13,7 +13,9 @@
       FAC_PICK_MODE=efficiency（缺省）按分角色有效率与体量/返工把作者活优先升给健康订阅，cost 是纯成本排序。
 作者：写过同一条分支的工人记成一组；“改动作者：”可以写空格隔开的几家，没写的从 tally 记录和 out-* 找全。
 """
+import contextlib
 import datetime
+import fcntl
 import json
 import math
 import os
@@ -575,11 +577,12 @@ def cooldown_path(engine):
 
 
 def is_cooldown_file(name):
-    """cooldown/ 里哪些条目是某家的冷却文件：跳过 recovered.log、隐藏文件、*.tmp/含 .tmp 的临时文件。
-    quota.py、dispatch.py、report.py、board.py 扫这个目录时统一用它，别把日志当工人列出来。"""
+    """cooldown/ 里哪些条目是某家的冷却文件：跳过 recovered.log、隐藏文件、*.tmp/含 .tmp 的临时文件、
+    免费单飞占位 *.solo-trial。quota.py、dispatch.py、report.py、board.py 扫这个目录时统一用它，别把日志/占位当工人列出来。"""
     if not isinstance(name, str) or not name:
         return False
-    return not (name == RECOVERED_LOG or name.startswith(".") or ".tmp" in name or name.endswith(".log"))
+    return not (name == RECOVERED_LOG or name.startswith(".") or ".tmp" in name or name.endswith(".log")
+                or name.endswith(".solo-trial"))
 
 
 def cooldown_engines():
@@ -643,6 +646,7 @@ def parse_cooldown_until(spec, now=None):
 
 def write_cooldown(engine, until, reason=""):
     _atomic_write(cooldown_path(engine), "%d %s\n" % (int(until), _cool_reason(reason)))
+    _drop_solo_trial(engine)
 
 
 def _read_recovered_lines():
@@ -685,6 +689,125 @@ def _free_solo_ttl():
     except (TypeError, ValueError):
         return float(FREE_SOLO_TTL_S)
     return x if math.isfinite(x) and x > 0 else float(FREE_SOLO_TTL_S)
+
+
+def _solo_trial_path(engine):
+    return os.path.join(fac_home(), "cooldown", str(engine) + ".solo-trial")
+
+
+@contextlib.contextmanager
+def _solo_trial_lock():
+    """单飞占位的读写锁：多进程同时选人/探测时，检查与写入在同一把锁里做完。"""
+    lf = None
+    try:
+        d = os.path.join(fac_home(), "cooldown")
+        os.makedirs(d, exist_ok=True)
+        lf = open(os.path.join(d, ".solo-trial.lock"), "a+", encoding="utf-8")
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+    except OSError:
+        if lf is not None:
+            try:
+                lf.close()
+            except OSError:
+                pass
+        lf = None
+    try:
+        yield
+    finally:
+        if lf is not None:
+            try:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                lf.close()
+            except OSError:
+                pass
+
+
+def _read_solo_trial_unlocked(engine):
+    try:
+        with open(_solo_trial_path(engine), encoding="utf-8", errors="replace") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        thawed = float(data.get("thawed"))
+        claimed_at = float(data.get("claimed_at"))
+        ttl = float(data.get("ttl"))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(thawed) and math.isfinite(claimed_at) and math.isfinite(ttl)):
+        return None
+    return {"thawed": thawed, "claimed_at": claimed_at, "ttl": ttl, "job": str(data.get("job") or "")}
+
+
+def _drop_solo_trial_unlocked(engine):
+    try:
+        os.unlink(_solo_trial_path(engine))
+    except OSError:
+        pass
+
+
+def _drop_solo_trial(engine):
+    if not engine:
+        return
+    if not os.path.exists(_solo_trial_path(engine)):
+        return
+    with _solo_trial_lock():
+        _drop_solo_trial_unlocked(engine)
+
+
+def _solo_trial_active_unlocked(engine, thawed, now, ttl, succeeded):
+    """返回仍有效的同步占位 (claimed_at, 到期时刻)；成功、换了新解冻点、超 TTL 或文件坏了都当场清掉。"""
+    p = _solo_trial_path(engine)
+    data = _read_solo_trial_unlocked(engine)
+    if data is None:
+        if os.path.exists(p):
+            _drop_solo_trial_unlocked(engine)
+        return 0.0, 0.0
+    stored_ttl = data["ttl"] if data["ttl"] > 0 else ttl
+    end = data["claimed_at"] + stored_ttl
+    if succeeded or abs(data["thawed"] - float(thawed)) > 2.0 or end <= now:
+        _drop_solo_trial_unlocked(engine)
+        return 0.0, 0.0
+    return data["claimed_at"], end
+
+
+def claim_free_solo(root, engine, now=None, job=""):
+    """选人返回引擎前同步原子占位（返回 True 放行，False 表示已有一件在解冻首试，改派别家）。
+    只在免费、无实时 --quota 窗口、解冻后首试窗口内占位；首件成功或超 TTL 或新冷却会清掉旧占位。"""
+    now = time.time() if now is None else float(now)
+    if not engine:
+        return True
+    if not _free_without_quota_window(engine, now):
+        return True
+    ttl = _free_solo_ttl()
+    with _solo_trial_lock():
+        thawed = _thawed_at(engine, now)
+        if not thawed:
+            _drop_solo_trial_unlocked(engine)
+            return True
+        succeeded = _free_trial_succeeded_since(root, engine, thawed)
+        active_at, active_end = _solo_trial_active_unlocked(engine, thawed, now, ttl, succeeded)
+        if succeeded:
+            return True
+        if active_at > 0 and active_end > now:
+            return False
+        for x in _free_trial_active_starts(root, engine, thawed):
+            if x <= thawed + ttl and x + ttl > now:
+                return False
+        if now > thawed + ttl:
+            return True
+        data = {"thawed": thawed, "claimed_at": now, "ttl": ttl, "job": str(job or "")}
+        try:
+            _atomic_write(_solo_trial_path(engine),
+                          json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
+        except OSError:
+            return True
+        return True
 
 
 def _free_without_quota_window(engine, now=None):
@@ -811,27 +934,34 @@ def _free_trial_succeeded_since(root, engine, thawed):
 
 def _free_solo_block(root, engine, now=None):
     """免费引擎解冻后的首件单飞试跑：首件还在跑、又没跑通也没过 TTL 时，第二件先不选这家。
-    用泵 inflight + 租约看那件还在不在，所以首件一成功（out-<eng>/rc=0）或一过 TTL 就立刻恢复并发；
-    首件撞 75 写了新冷却时，engine_block_line 早一步按冷却拦下，不会再把旧试跑算进来。"""
+    同时认选人时同步写的 .solo-trial 占位与泵 inflight + 租约，忙机还没落盘也不放第二件进来；
+    首件一成功（out-<eng>/rc=0）、过 TTL 或写了新冷却就清掉旧占位，立刻恢复并发。"""
     now = time.time() if now is None else float(now)
     if not _free_without_quota_window(engine, now):
         return "", 0
     thawed = _thawed_at(engine, now)
     if not thawed:
+        _drop_solo_trial(engine)
         return "", 0
     ttl = _free_solo_ttl()
+    succeeded = _free_trial_succeeded_since(root, engine, thawed)
+    with _solo_trial_lock():
+        active_at, active_end = _solo_trial_active_unlocked(engine, thawed, now, ttl, succeeded)
+    if succeeded:
+        return "", 0
+    windows = []
+    if active_at > 0 and active_end > now:
+        windows.append((active_at, active_end))
     starts = _free_trial_active_starts(root, engine, thawed)
     # 只认解冻后 TTL 内起来的那件首试，别把很久以后恢复平时的并发件当成首试
-    starts = [x for x in starts if x <= thawed + ttl]
-    if not starts:
+    for x in starts:
+        if x <= thawed + ttl and x + ttl > now:
+            windows.append((x, x + ttl))
+    if not windows:
         return "", 0
-    start = min(starts)
-    if start + ttl < now:
-        return "", 0
-    if _free_trial_succeeded_since(root, engine, thawed):
-        return "", 0
+    start, end = min(windows, key=lambda pair: pair[0])
     return ("{} 先不选：免费额度刚恢复，已有一件在单飞试跑，成了才恢复并发".format(engine),
-            int(start + max(1.0, ttl)))
+            int(max(end, start + 1.0)))
 
 
 def _touch_quota_last(engine, now):
@@ -1094,6 +1224,7 @@ def engine_block_line(root, engine, role="", priority=False, author_fams=(), exc
         return "{}：工人故障，这一件不能派它".format(engine), "fault", 0
     cw = _cooling_text(engine, now)
     if cw:
+        _drop_solo_trial(engine)
         return "{} 先不选：{}".format(engine, cw), "cooling", _cooling_until(engine, now)
     if _trial_active(engine):
         return "{} 先不选：工人故障歇够后已有一件在试，成了才恢复".format(engine), "trial", 0
@@ -2103,6 +2234,16 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                         msg.append("{} {}有效率 {}%（{}/{}，低于 {}% 底线），{} 先不选：让别家".format(
                             target, role, _fmt_pct(rate_pct), reff.get("ok", 0), reff.get("n", 0), _fmt_pct(min_pct), k))
                         continue
+                if not claim_free_solo(root, target, now=now, job=job_thing):
+                    line, until = _free_solo_block(root, target, now)
+                    if not line:
+                        line = "{} 先不选：免费额度刚恢复，已有一件在单飞试跑，成了才恢复并发".format(target)
+                    why_by[target] = line
+                    kind_by[target] = "solo"
+                    until_by[target] = until
+                    msg.append(line)
+                    ok = [x for x in ok if x != target]
+                    continue
                 a, b = fam_count(target)
                 note = note_with_fb("{}   （{} 优先给它，FAC_PREFER 定的）".format(target, k))
                 res = {"engine": target, "note": note, "why": note, "stderr": msg}
@@ -2249,6 +2390,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
 
     if order_groups is None:
         order_groups = [tiers[t] for t in order]
+    solo_blocked = set()
     for group in order_groups:
         if not group:
             continue
@@ -2269,16 +2411,29 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             tied = stays_hot(he, g)
         if tied:
             g = he
-        a, b = fam_count(g)
-        note = note_with_fb("{}   （最近的{}里派过 {} 次，各角色合计 {} 次；收费：{}{}）".format(
-            g, role, a, b, cost_of(g), "；同项目 {} 分钟内刚在这家跑过，平手优先".format(aff_ttl_min) if tied else ""))
-        res = {"engine": g, "note": note, "why": note, "stderr": msg}
-        if g in health_rows:
-            res["health"] = health_rows[g]
-        if roles.get(g):
-            res["role_effectiveness"] = roles[g]
-        warn_note(g)
-        return res
+        for g in [g] + [x for x in group if x != g]:
+            if g in solo_blocked:
+                continue
+            if not claim_free_solo(root, g, now=now, job=job_thing):
+                solo_blocked.add(g)
+                line, until = _free_solo_block(root, g, now)
+                if not line:
+                    line = "{} 先不选：免费额度刚恢复，已有一件在单飞试跑，成了才恢复并发".format(g)
+                why_by[g] = line
+                kind_by[g] = "solo"
+                until_by[g] = until
+                msg.append(line)
+                continue
+            a, b = fam_count(g)
+            note = note_with_fb("{}   （最近的{}里派过 {} 次，各角色合计 {} 次；收费：{}{}）".format(
+                g, role, a, b, cost_of(g), "；同项目 {} 分钟内刚在这家跑过，平手优先".format(aff_ttl_min) if tied else ""))
+            res = {"engine": g, "note": note, "why": note, "stderr": msg}
+            if g in health_rows:
+                res["health"] = health_rows[g]
+            if roles.get(g):
+                res["role_effectiveness"] = roles[g]
+            warn_note(g)
+            return res
     return {"engine": "", "note": "", "why": note_with_fb(""), "stderr": msg}
 
 
@@ -2578,6 +2733,11 @@ def main(argv):
             if line:
                 print(wait_line(line), file=sys.stderr)
                 return 2
+            if not claim_free_solo(args.root, named, job=args.job or ""):
+                line2, _kind2, _until2 = engine_block_line(args.root, named, role=args.role, priority=True)
+                if line2:
+                    print(wait_line(line2), file=sys.stderr)
+                return 2
             print("{}   （点名：{}）".format(named, reason))
             return 0
         no_fb = args.no_fallback
@@ -2590,14 +2750,26 @@ def main(argv):
             bal = {"engine": named, "note": "", "why": ""}
             if not rework_return_reason(reason):
                 bal = balance_family_engine(args.root, args.role, named, reason=reason, priority=prio, now=now)
+            bal_eng = bal.get("engine") or ""
+            final = bal_eng if bal_eng and bal_eng != named else named
             if not hard:
-                if bal.get("engine") and bal["engine"] != named:
-                    print("{}   （{}）".format(bal["engine"], bal.get("note")))
+                if not claim_free_solo(args.root, final, now=now, job=args.job or ""):
+                    line2, _kind2, _until2 = engine_block_line(args.root, final, role=args.role, priority=prio)
+                    if line2:
+                        print(wait_line(line2), file=sys.stderr)
+                    return 2
+                if bal_eng and bal_eng != named:
+                    print("{}   （{}）".format(bal_eng, bal.get("note")))
                 else:
                     print("{}   （点名：{}）".format(named, reason))
                 return 0
-            if bal.get("engine") and bal["engine"] != named:
-                print("{}   （{}）".format(bal["engine"], bal.get("note")))
+            if bal_eng and bal_eng != named:
+                if not claim_free_solo(args.root, bal_eng, now=now, job=args.job or ""):
+                    line2, _kind2, _until2 = engine_block_line(args.root, bal_eng, role=args.role, priority=prio)
+                    if line2:
+                        print(wait_line(line2), file=sys.stderr)
+                    return 2
+                print("{}   （{}）".format(bal_eng, bal.get("note")))
                 return 0
             # 点名的硬挡了、又没有合规的同家族兄弟：兜底别跳去同家族的按量档或 -fast 变体
             if not rework_return_reason(reason) and places.family(named):

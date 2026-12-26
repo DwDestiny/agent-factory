@@ -166,14 +166,79 @@ rm -f "$EN/enga-fast" "$CF/cooldown/enga"; rm -rf "$CF/engine-faults"
 [ "$q1r$q2r" = 00 ] && [ "$q1" = enga-fast ] && [ "$q2" = engb ]; ok "额度不连坐同一家别档；工人故障才按家连坐（${q1}/${q2}）" $?
 
 # 2d. 免费引擎冷却刚过点：首件单飞试跑，同拍第二件改派异家不双派撞墙；试跑成功后恢复并发，新活照常再用这家
-#     （负向核对：解冻后不看 inflight/租约，第二件也进 out-freea，红；成功后还占着，solo3/solo4 进不了 out-freea，红）
+#     （负向核对：撤掉同步 solo-trial 占位，并发选人两件都进 freea，红；成功后还占着，solo3/solo4 进不了 out-freea，红；新冷却不清旧占位，红）
 printf '#!/usr/bin/env bash\n# 收费：免费\n' > "$EN/freea"
 tail -n +2 "$EN/engb" >> "$EN/freea"
 chmod +x "$EN/freea"
+solo_race=0
+for sround in 1 2 3; do
+  rm -f "$CF/cooldown/freea" "$CF/cooldown/freea.solo-trial"
+  mkdir -p "$CF/cooldown"; echo "$(( $(date +%s) - 2 )) 免费额度用完" > "$CF/cooldown/freea"
+  out="$(FAC_ENGINES='freea engb' python3 - "$H" "$T/soloroot" "$CF" <<'PYSOLORACE'
+import json, os, subprocess, sys
+H, root, cf = sys.argv[1:4]
+os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
+env = dict(os.environ)
+env["FAC_ENGINES"] = "freea engb"
+env["FAC_HOME"] = cf
+cmd = [sys.executable, os.path.join(H, "scripts", "quota.py"), "next", "--root", root, "--role", "调研", "--job", "solo1"]
+procs = [subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(4)]
+outs = []
+for p in procs:
+    o, e = p.communicate(timeout=20)
+    outs.append((o.strip().split()[0] if o.strip() else "", p.returncode))
+engs = [x[0] for x in outs]
+assert all(x[1] == 0 for x in outs), outs
+assert engs.count("freea") == 1 and engs.count("engb") == 3, engs
+data = json.load(open(os.path.join(cf, "cooldown", "freea.solo-trial"), encoding="utf-8"))
+assert set(data) >= {"thawed", "claimed_at", "ttl", "job"}, data
+assert data["job"] == "solo1", data
+print(" ".join(engs))
+PYSOLORACE
+)"; solo_race=$?
+  [ "$solo_race" = 0 ] || { echo "--2d race round $sround: $out--"; break; }
+done
+solo_cleanup="$(FAC_ENGINES='freea engb' FAC_HOME="$CF" python3 - "$H" "$PWD" "$T/soloroot" "$CF" <<'PYSOLOCLEAN'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+root, cf = sys.argv[3], sys.argv[4]
+cd = os.path.join(cf, "cooldown")
+# 首件成功退出 0：清掉同步占位，立刻恢复并发（连续两次都选 freea，且不再写占位）
+out = os.path.join(root, "_tmp", "factory", "solojob", "out-freea")
+os.makedirs(out, exist_ok=True)
+open(os.path.join(out, "rc"), "w", encoding="utf-8").write("0\n")
+r1 = quota.select_engine(root, "调研")
+r2 = quota.select_engine(root, "调研")
+assert r1.get("engine") == "freea" and r2.get("engine") == "freea", (r1, r2)
+assert not os.path.exists(os.path.join(cd, "freea.solo-trial"))
+# 新冷却写进来：旧占位当场清掉，改派异家
+os.remove(os.path.join(out, "rc"))
+open(os.path.join(cd, "freea"), "w", encoding="utf-8").write("%d 免费额度用完\n" % int(time.time() - 2))
+r3 = quota.select_engine(root, "调研")
+assert r3.get("engine") == "freea", r3
+assert os.path.exists(os.path.join(cd, "freea.solo-trial"))
+open(os.path.join(cd, "freea"), "w", encoding="utf-8").write("%d 新冷却\n" % int(time.time() + 900))
+r4 = quota.select_engine(root, "调研")
+assert r4.get("engine") == "engb", r4
+assert not os.path.exists(os.path.join(cd, "freea.solo-trial")), "新冷却后旧占位还在"
+# 超 TTL：清旧占位并恢复
+os.remove(os.path.join(cd, "freea"))
+th = time.time() - 2
+open(os.path.join(cd, "freea"), "w", encoding="utf-8").write("%d 免费额度用完\n" % int(th))
+with open(os.path.join(cd, "freea.solo-trial"), "w", encoding="utf-8") as f:
+    json.dump({"thawed": th, "claimed_at": time.time() - 1000, "ttl": 1, "job": "old"}, f)
+line, until = quota._free_solo_block(root, "freea")
+assert line == "" and until == 0, (line, until)
+assert not os.path.exists(os.path.join(cd, "freea.solo-trial"))
+print("ok")
+PYSOLOCLEAN
+)"; solo_cleanup=$?
+[ "$solo_cleanup" = 0 ] || echo "--2d cleanup: $solo_cleanup--"
 printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查一\n' | qb solo1
 printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查二\n' | qb solo2
 outside FAC_ENGINES='freea engb' bash "$F" add solo1 > "$T/add-solo1" 2>&1; sa1=$?
 outside FAC_ENGINES='freea engb' bash "$F" add solo2 > "$T/add-solo2" 2>&1; sa2=$?
+rm -f "$CF/cooldown/freea" "$CF/cooldown/freea.solo-trial"
 mkdir -p "$CF/cooldown"; echo "$(( $(date +%s) - 2 )) 免费额度用完" > "$CF/cooldown/freea"
 pstep FAC_ENGINES='freea engb' FAKE_SLEEP=5; sp1=$?
 waitfor '[ -f _tmp/factory/solo1/out-freea/rc ] || [ -f _tmp/factory/solo1/out-engb/rc ]' 30; sw1=$?
@@ -192,8 +257,8 @@ outside FAC_ENGINES='freea engb' bash "$F" add solo4 > "$T/add-solo4" 2>&1; sa4=
 pstep FAC_ENGINES='freea engb' FAKE_SLEEP=2; sp2=$?
 waitfor '[ -f _tmp/factory/solo3/out-freea/rc ] && [ -f _tmp/factory/solo4/out-freea/rc ]' 30; sfreuse=$?
 idle; sfidle2=$?
-rm -f "$EN/freea" "$CF/cooldown/freea"; clnq; rm -rf _tmp/factory/solo1 _tmp/factory/solo2 _tmp/factory/solo3 _tmp/factory/solo4
-[ "$sa1$sa2$sp1$sw1$sw2" = 00000 ] && [ "$sfone$sfalt$sfnodouble$sfnomix" = 0000 ] && [ "$sa3$sa4$sp2$sfreuse" = 0000 ]; ok "免费引擎解冻首件单飞试跑：同拍第二件改派异家不双撞 75，试跑成功后恢复并发新活照常再用（${sf_first}/${sf_second}）$sa1$sa2$sp1$sw1$sw2/$sfone$sfalt$sfnodouble$sfnomix/$sa3$sa4$sp2$sfreuse" $?
+rm -f "$EN/freea" "$CF/cooldown/freea" "$CF/cooldown/freea.solo-trial"; clnq; rm -rf _tmp/factory/solo1 _tmp/factory/solo2 _tmp/factory/solo3 _tmp/factory/solo4 "$T/soloroot"
+[ "$solo_race$solo_cleanup" = 00 ] && [ "$sa1$sa2$sp1$sw1$sw2" = 00000 ] && [ "$sfone$sfalt$sfnodouble$sfnomix" = 0000 ] && [ "$sa3$sa4$sp2$sfreuse" = 0000 ]; ok "免费引擎解冻首件单飞试跑：并发选人 3 轮稳定只放一件进 freea 且同步占位落盘，第二件改派异家；首件成功后清占位恢复并发；新冷却/超 TTL 清旧占位（race=${solo_race} clean=${solo_cleanup} ${sf_first}/${sf_second}）$sa1$sa2$sp1$sw1$sw2/$sfone$sfalt$sfnodouble$sfnomix/$sa3$sa4$sp2$sfreuse" $?
 
 # 3. 验收、审查照旧不给作者那一家：任务书写了作者那家（带理由）也换
 #    （负向核对：choose_engine 不看作者那家，两条都变成 enga，红）
