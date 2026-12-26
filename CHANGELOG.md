@@ -2,6 +2,16 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.15.0-beta.1 · 2026-12-26
+
+> 测试版：可选代码知识图谱集成、拆活硬闸与健康度守卫、开放控制协议 Phase 2 传输、GitHub 私有中转仓与新手引导、官网与巡厂门禁加固。感谢社区贡献者 [@Pidan0](https://github.com/Pidan0)（PR `#189`、`#190`、`#191`、`#192` 与 PR `#71` GitHub 中转设计）。
+
+- **可选代码知识图谱集成（`codegraph` + `spannercg`）**：新增统一纯标准库 Provider（`FAC_CODEGRAPH=auto|codegraph|spannercg|off`），按项目画像三级平滑降级、零依赖不阻断；worktree 隔离增量同步并通过 `info/exclude` 保持零脏状态；未覆盖语言 Fail-Closed；`impact.py` 增量 CI 采用单调 `∪` 并集，并接入 `#157` L1→L2/L3 入边反证升档；`fac split --graph` 给出 1 跳隐性符号耦合预警；`fac repo --graph`/`--graph-status`/`--graph-init` 支持体检与环依赖去重；面向沙箱输出脱敏 ≤45 行调用链简报（静态前缀 SHA256 恒等，主桶净增 `0 B`），并新增第 39 片离线自检 `codegraph.sh`。
+- **拆活硬闸、健康度守卫与升版对齐（感谢 `@Pidan0`，PR `#189`、`#190`、`#191`、`#192`，关 `#181`、`#187`、`#188`）**：设计岗纳入拆活硬闸并支持 `FAC_SPLIT_ALLOW_BYPASS=off`；收工脏文件与实改体量硬闸生效，返工体量去重计账；`FAC_PREFER` 接入健康分落差与分角色有效率让路守卫；`fac adopt --done` 缺口退 2 拦截并补齐 `fac update` 升版对齐汇总、`fac commands` Gemini 兼容；`codex`/`agy` `--probe` 探活与远程路径兜底生效。
+- **开放控制协议 `#150` Phase 2**：`fac proto` 扩展本地 Unix 域套接字（`--unix`）与带 Bearer Token 及 Origin 校验的环回 HTTP JSON-RPC + SSE 传输（`scripts/proto_transport.py`），并完成 macOS 安全覆盖与多实例隔离加固。
+- **GitHub 私有中转仓与新手引导（PR `#71` 整合、`#194`）**：补齐私有中转仓默认分支、自动识别入口、`install.mjs` 首次安装 `gh` 权限引导与全协议脱敏；补齐「1 个项目 = 1 个主控会话持续迭代、不手建工作树」强引导、`fac start --status` 只读模式、4 步进度导航、子工作树/重复克隆预警与 `fac tidy` 三档只读工作树审计（含活跃进程占用保护）。
+- **官网与巡厂门禁加固（`#200` 及巡厂热修项）**：官网精修 M-02/M-03/M-04/M-05、1200×630 社媒图与零 Cookie Cloudflare Web Analytics；修复 `#200` 审验换家硬排除作者家族、`portability.py` 拦截 GNU 单行 `sed i/a/c`（含真 macOS BSD `/usr/bin/sed` 实跑回归）、`sanitize.py` 遵循 git 忽略与未跟踪 `_tmp`（根扫描提速至 ~1.4s）及 `--all` 扫 `.git/config` + `remote.sh` 传输双防、`wakes.py` 单例聚合「该合一批」去重、`stop_job` 停 `inflight` `-ci`、`scripts/release` 按发版分支筛选贡献者墙、`fulltest.py` 豁免 `.factory/versions.md` 水位线、`receiptid.py` 放行 `SKILL.md` 单行版本头、`fac ready` 读当前工作树版本、`fac health --drop` 清理已毁 `wt-acc-*` 以及 `scripts/ui/` 非界面脚本识别。
+
 ## 0.14.1 · 2026-12-26
 
 > 正式热修版（从 `v0.14.0` 主线 `main` 开 `hotfix` 分支修复 2 个线上边界缺陷：`#197`、`#196`，不携带 `beta` 未转正功能）。
