@@ -209,9 +209,9 @@ o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import dispatch; p
 rm -rf "$pa/_tmp"
 
 # --- v015b2：无头死 held 租约自动结案释放；fulltest 主清单不在时只有“要求了清单 + 远端没有 _tmp/factory”才回退 _ref 副本，副本不脏树
-# 负向核对（逐条实测过）：held-positive 红于撤掉 recover_due_held 里 close_unrecoverable_held 的调用，或 held_unrecoverable 不再只看最近一段（latest 改回 False）；
-# recover-inline 红于只撤 _RECOVER 刚结束那一处的 close_unrecoverable_held 调用；held-negative 红于只读分支改回看全部日志；
-# fulltest-fallback 红于撤掉 exclude_ref_dir 的调用（info/exclude），或撤掉 locate_must_walk 的 _ref 回退
+# 负向核对（拷一份 scripts/ 到 _tmp 逐条实测过）：recover-inline 红于只撤 _RECOVER 刚结束那一处的 close_unrecoverable_held 调用；
+# held-positive 红于只读分支改回看全部日志（latest 改回 False）；fulltest-fallback 红于撤掉 exclude_ref_dir 的调用（info/exclude），
+# 或撤掉 locate_must_walk 的 _ref 回退；held-negative 没有单独对应的撤修，未实测
 o="$(python3 - "$H/scripts" "$T/heldfull-fixture" 2>&1 <<'PYHELDFULL'
 import contextlib, io, json, os, subprocess, sys, time
 
