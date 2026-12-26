@@ -152,6 +152,8 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：验收任务书把地图行拆片或先跑地图行，A3 长链先起并在 70% 前落 verdict 骨架 | v014-b5-gate-leaks-验收（zcode）2026-12-24：verdict 列出 17 行地图未走（README 8 行超时/地图未写/替身盖不住），A1/A2/A3 虽 PASS 但未全量地图 | 无 | 待拔根 |
+| 过程差评·效率：raw.ndjson 时间线显示重复长跑；先单条/子集验证新用例再整节跑一次 | v014-b5-gate-leaks-验收（zcode）2026-12-24：400s 超时后又续跑两次，其中一次自设超时作废；整节 42 项+地图全扫串行吃满时限 | 无 | 待拔根 |
 | 过程差评·要求：到 70%（28 分钟）必须停手交 form/报告并提交；把 6 文件拆成 relay.sh 核心与 install/文档两片；driver 在超时路径把 handover 摘要写入 stdout；给 opencode 配硬截止提醒 | v015-relay-core（opencode）2026-12-25：40 分钟到点被切：rc=124、worker-rc=124、stdout.txt 0B、result.json valid=false status=BLOCKED；无 form/无 A1-A4/无报告，仅 fac 自动 WIP 提交 25bab3f（_tmp/factory/v015-relay-core/out-opencode/{rc,result.json,handover.md}）；同书由 pi-beam 18 分钟与 devin 25 分钟补完 | 无 | 待拔根 |
 | 过程差评·效率：不要 detach 整节 sched 后 sleep 轮询，先跑定向单测/短用例；设 10 分钟调查上限再落实现；预置 step/token 预算；整节自检交 CI；把重复轮询做成 driver 熔断 | v015-relay-core（opencode）2026-12-25：134 次工具调用中 57 次含 selfcheck、5 次 sleep（30/45/60s）轮询后台整节 sched；usage.json total=10,566,065 tokens/112 steps；40 分钟仍无结论，反复 grep sched/config/seed（raw.ndjson） | 无 | 待拔根 |
 | 过程差评·规矩：会话内定时 70% 强制写报告并提交；驱动检测无提交/无 form 提前叫醒；沙箱钩子校验提交节奏；任务书把 70% 提醒落到 driver 提示与倒计时 | v015-relay-core（opencode）2026-12-25：未按“每做完一条提交一次”（raw 0 次 git add/commit，HEAD 仅自动 WIP 25bab3f）；未在七成时限收尾交报告/结果表；未用禁命令（无 pkill/stash/push），但跳过检查与进度均无报告（handover.md/fac-wip-log.txt） | 无 | 待拔根 |
@@ -694,3 +696,12 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **高发老类复发**：`新83`（`source=none` 散文仍标 `valid=true`）复发 10 起、`新25/70/71`（0B `rc=124` 超时）3 起、`新84/36`（`brief.run.md` 被返工覆盖）、`新13/60/81/85`（CI 日志路径指向不存在顶层 `ci.log`）2 起、`新21`（功能地图 `dispatch-room.md` / `fulltest.md` 漏同步 `#185`/`#186` 细节）；全部按原三件园丁 PR 分流进 `0.15.0`。
 2. **过程打分摘要（3 件 9 行）**：
    - `proto-client-selfcheck`（`pi`）要求/效率/规矩 3 项全过；`v015-relay-core`（`opencode`）与 `v015-cg-brief`（`devin`）3 项不过（原因：未按步提交、脱离短测直接反复轮询整节自检或先超行再压缩导致超时），对应强化「每步提交 + 70% 时限强收尾 + 先短测再全量」规则。
+
+
+## 第三十四次巡园 2026-12-26（garden-sweep-1226-0623，pi-beam）
+
+窗口自 `2026-12-25 10:08:14`（含 `0.14.0` 转正 `016b5427` 与 `0.14.1` 正式热修 `3ab9e8c8`，`#196`/`#197`）；读完窗口内 65 份 `stdout.txt`（0B 2 份）、`result.json`、`CHANGELOG`、台账与 3 份过程打分样本（9 行由 `fac swept` 自动入账）；`prod-evidence.txt` 第 14 次占位（`.factory/evidence.sh` 留 `0.15.0` 园丁 PR 3 补齐）。
+
+1. **新提 新90 与老类复发**：
+   - **新90（`#197` 显式点名回归未覆盖 `ENV` 软换家在多引擎降级时的并发顺序）**：`scripts/selfcheck/pick.sh` 已覆盖点名/误触发/陈旧轮次/独苗，建议把 `_prev_author_env` 多引擎降级路径补进 `pick` 负向夹具（归入 `0.15.0` 园丁 PR 1）。
+   - **老类复发归并**：`新83`（`source=none` 散文标 `valid=true`）6 起、`新25/70/71`（0B 超时）2 起、`新84/36`（`brief.run.md` 被返工覆盖）2 起、`新81/85`（CI 日志指针指向不存在顶层 `ci.log`）3 起、`新10`（审验收不到作者报告/树）4 起、`新45`（轻项无逐条承接表）；全部沿用既有 `0.15.0` 园丁三件 PR 路线（① `forms.py`+驱动；② `pump.py`/`fac` CI 日志与 0 步取消；③ `.factory/brief-check.sh`+`.factory/evidence.sh`+`features/` 补齐）。
