@@ -70,6 +70,7 @@ npx skills add DwDestiny/agent-factory -g  # 全局安装（Claude Code / Codex 
 
 - **从哪一步开始都行，不需要的环节可以跳过**：`/factory-define`（定义业务）→ `/factory-worth`（评估必要性，可选）→ `/factory-map`（梳理角色与泳道图）→ `/factory-design`（方案设计与排版本）→ `/factory`（并行开发、跨模型审验、合批）→ `/factory-trial`（发版前挑剔用户体验）→ `fac fulltest`（大版本前四维实机全测）。
 - **双轨界面设计**（[assets/design-team/dual-track.md](assets/design-team/dual-track.md)）：主控先带设计子代理在 `.factory/design/<模块>/` 冻结设计令牌、交互状态与样板（支持全新项目 `greenfield` 与成熟宿主扩展 **`host-extend`** 两种模式），再放并行工人写代码；合并前由 `fac ui gate` 拦住硬编码色值、覆写宿主令牌、手画品牌 SVG 与漏交双宽截图的改动。
+- **可选 CodeGraph 代码知识图谱**（[assets/examples/codegraph-setup.md](assets/examples/codegraph-setup.md)）：统一纯标准库 Provider（`codegraph` / `spannercg`），通过 `FAC_CODEGRAPH=auto|codegraph|spannercg|off` 按项目画像三级平滑降级，零额外依赖、不阻断开工；`fac repo --graph` 做环依赖体检，`fac split --graph` 给出 1 跳隐性符号耦合预警，工人侧拿到脱敏 ≤45 行调用链简报（静态前缀 SHA256 恒等，主桶净增 `0 B`）。
 - **项目内 CI 治理与远程依赖缓存**：`fac ci init` 按仓库可用 CI 资源生成 `.factory/ci-budget.json` 与项目内 `.agents/skills/ci-<项目>/SKILL.md`（配 `.claude`/`.agent` 相对软链接，不污染全局 `$HOME`），`fac ci audit|precheck|check` 静态核对 workflow 分片预算；远程打工机默认自动同步 `ui-shots` 并按 lockfile 哈希共享只读 `node_modules`/`.venv` 缓存（`FAC_REMOTE_DEPS=auto`，`bwrap` 只读挂载）。
 - **同进程跨项目巡检**：全机只有 1 个常驻调度室，同进程定期跑 `fac patrol` 看护全部登记项目——清理死租约、提醒卡住的队列，遇到工厂自身故障则经白名单脱敏和 `scripts/sanitize.py` 复扫后走 `fac issue-report` 生成草稿；巡检还会自动安全回收超龄已合干净工作树与超龄超大非活跃 `raw.ndjson` 日志（脏树、未跟踪文件和正在跑的活一律保留），手动回收用 `fac tidy --yes`。
 - **升级后增量对齐**：`fac update` 升版收尾会自动输出已登记项目的只读对齐汇总（`fac adopt --summary-all`），没开常驻调度室也能一眼看出哪些项目落后或有缺口；开着调度室时也会自动唤醒活跃项目主控跑 `fac adopt` 查看新版 `CHANGELOG` 增量。`fac adopt --done` 默认在存在未补规范缺口时拦截落盘（确需跳过须带 `--force --reason <理由>`）。`fac commands [--rm]` 同步安装或清理 Claude Code 快捷命令，若本机已存在 `~/.gemini`（或 `GEMINI_CONFIG_DIR`，或 `FAC_LEAD=agy|gemini`）也会同步维护 Gemini 命令目录，不凭空建目录也不动同名用户文件。
@@ -129,6 +130,9 @@ fac hook install                       # 装上 Stop 钩子，防止队列在跑
 fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 ```
 
+> [!IMPORTANT]
+> **1 项目 = 1 主控会话（One Project = One Lead Session）**：一个完整项目只需在唯一主仓开这 1 个常驻主控会话，按 4 步（`/factory-define` → `/factory-map` → `/factory-design` → `/factory`）持续迭代所有需求，**无需手建工作树**，也不要重复克隆或另开主控会话——并行工作树全由工厂自动建、自动合、自动清。只读查看当前进度用 `fac start --status`。
+
 <details>
 <summary><b>可选：派工选人与零成本免费工人</b></summary>
 
@@ -145,7 +149,7 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 | 要做什么 | 命令 |
 |---|---|
 | 30 秒零密钥本地试玩 | `fac demo [--fast] [--no-open] [--out <目录>] [--json]` |
-| 按引导初始化项目 | `fac start [--json] [--小活]` |
+| 按引导初始化项目 | `fac start [--json] [--小活] [--status]` |
 | 入队派活（带拆活硬闸与冲突检查） | `fac add <活名>` |
 | 挂监听等审查、验收与 CI 唤醒 | `fac pump` |
 | 签验收回执并合批上主线 | `fac receipt <工作树> <活名>` → `fac land <工作树> <标题> <正文>`（`--batch`） |
@@ -171,7 +175,7 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 | 安全停掉本机或远程活并收 WIP（`--drop` 永久取消不回队，取消的检查步标 `DROPPED` 留在链上，不算可以合） | `fac stop <活名> [--drop] [--reason <说明>] [--json]` |
 | 项目内 CI 审计、生成 CI Skill 与预算核查 | `fac ci [audit\|init\|precheck\|check]` |
 | 界面截图、设计门禁与盲比 | `fac ui shots` · `fac ui gate freeze\|tokens\|verify` · `fac ui pair` |
-| 仓库体检与架构耦合分析 | `fac repo [--arch] [--json]` |
+| 仓库体检、架构耦合与代码图谱分析 | `fac repo [--arch] [--graph\|--graph-status\|--graph-init] [--json]` |
 | 发版前体验、四维全测与放行 | `fac trial` · `fac fulltest [--tier auto\|L1\|L2\|L3]` · `fac ready <外人审活名>` |
 | 工人、新机接入、清理、更新与自检 | `fac agents` · `fac places init <名>` · `fac tidy` · `fac update` · `fac selfcheck` |
 
@@ -186,7 +190,7 @@ fac dispatch join && fac dispatch on   # 接入全机唯一常驻调度室
 
 - **密钥不出本机**：往远程或可选 GitHub 中转推送代码前，会按 `.factory/no-ship` 生成单提交脱敏快照，再用 [scripts/sanitize.py](scripts/sanitize.py) 扫描拦截（支持 `.factory/sanitize-allow` 与 `# fac-sanitize-ok` 白名单）；生图密钥留在沙箱外的本机回环转发里。
 - **靠脚本挡住越界操作**：工人沙箱内的危险命令（`git push`、`git reset --hard`、`git stash`、`pkill` / `killall`）由 [scripts/engines/git-guard.sh](scripts/engines/git-guard.sh) 直接拦下；文件删除、读数字和终端文字清洗都统一走 `scripts/boundary.py`；`fac ci <工作树>` 做关联工作树双向核验，`fac hook stop` 只拦认领了队列的主管会话（`fac hook claim`），默认零宽限期严格拦住未读叫醒，旁观会话直接放行、不会把 `fac pump` 拉成双开，远程依赖软链经 `git rev-parse --git-path info/exclude` 隔离不污染工作区，`fac ui gate` 同时锁住 `host_tokens` 项目根内样式表边界，并对 PNG/JPEG/WebP 强制校验扩展名与文件头一致性及真实图像结构载荷、对 PNG 额外拦截纯单色与全透明视觉空白假图。
-- **调度与审验护栏**：`fac stop --drop` 把取消的检查步标成 `DROPPED` 留在检查链里，查了一半的活不会被报成“可以合了”；工人只留下自动 WIP 抢救提交或被截断的尾巴算未交卷（最多自动重派一次，再没有就叫醒主控、不派生三路审验），旧一轮晚归的验收直接丢弃，不放行当前提交；`作者` 与 `设计` 岗任务书共守 `fac add` 拆活硬闸（支持 `FAC_SPLIT_ALLOW_BYPASS=off` 禁止头部绕过，地盘列 ≥ 4 项代码路径且预估 < 100 行时给低估软提醒），收工进审验前自动拦截误提交的 `_tmp/`、`.factory/pump/`、`.factory/queue/` 等运行临时产物，`FAC_DIFF_SIZE_GATE=block`（默认 `warn`）在实改体量超标时阻断派生审查与验收，`metrics-size.jsonl` 在报表与监控汇总时按唯一分支去重避免多轮返工重复计账；429 周/月/日长窗口配额耗尽立刻写冷却并退出 `75`；同家回退验收按费用档次限制替补，绝不把免费或订阅工人切到按量档。 分级成品验与验收漏斗封口（0.14.0）：L1/L2/L3 影响面分级驱动 `fac fulltest --tier`，`must-walk.json` 为机器唯一真源，未走全直接降级 `INCONCLUSIVE`，`fac ready --beta` 接入分级硬闸，`fac health` 与 `fac hook stop` 共用 `waterline_active` 单真源审计无回执直推（工人 linked worktree 放行豁免，支持 `--separate-git-dir` 仓库）。双轨界面设计补充《什么是优雅》审美分级验收与零误杀机械硬护栏边界。效率优先调度（0.14.0）：`85%`（`FAC_QUOTA_WARN_PCT`）仅警示与同档降权不硬拦（`95%`/`100%` 照旧硬停派）、`FAC_PICK_MODE=efficiency|cost`（默认 `efficiency`）、分角色有效率底线与大活/返工升订阅、按量垫底、纯尾部突发检测（`TAIL_RUNS=8`）、限流阶梯回弹（`1→2→3→6`）、以及 `FAC_PREFER` 动态健康分与分角色有效率守卫（开启 `FAC_DYN_PICK` 的非紧急单让路更健康替代，`FAC_DYN_PICK=off` 或无健康替代时兜底放行）。发版收口（0.14.0）：本机 CLI 封禁（`YCP_BLOCKED_HARNESSES`/`FAC_BLOCKED_CLIS`）把路径条目归一到去掉目录的名字和解开软链后的真文件名，软链别名绕不过去；`fac fulltest` 遇到 `must-walk.json` 为空、被删或档位非法一律 fail-closed，证据里的「过」只是「过程」「完成情况」这类长词的一部分、不是机器记录的也不认。热修（0.14.1）：返工任务书显式带理由改派新引擎不再被覆盖回原引擎（未点名且上轮报 `ENV` 时优先切异家、单引擎独苗安全回退）；`scripts/ui/measure.js` 对背景块与可点元素按祖先滚动容器裁剪、按真实 CSS 堆叠与同层文档序判定绘制先后、豁免透明 `aria-hidden` 细线框 `<svg>`（保留实心填充与不透明粗描边拦截）并改用节点数字 ID 去重。
+- **调度与审验护栏**：`fac stop --drop` 把取消的检查步标成 `DROPPED` 留在检查链里，查了一半的活不会被报成“可以合了”；工人只留下自动 WIP 抢救提交或被截断的尾巴算未交卷（最多自动重派一次，再没有就叫醒主控、不派生三路审验），旧一轮晚归的验收直接丢弃，不放行当前提交；`作者` 与 `设计` 岗任务书共守 `fac add` 拆活硬闸（支持 `FAC_SPLIT_ALLOW_BYPASS=off` 禁止头部绕过，地盘列 ≥ 4 项代码路径且预估 < 100 行时给低估软提醒），收工进审验前自动拦截误提交的 `_tmp/`、`.factory/pump/`、`.factory/queue/` 等运行临时产物，`FAC_DIFF_SIZE_GATE=block`（默认 `warn`）在实改体量超标时阻断派生审查与验收，`metrics-size.jsonl` 在报表与监控汇总时按唯一分支去重避免多轮返工重复计账；429 周/月/日长窗口配额耗尽立刻写冷却并退出 `75`；同家回退验收按费用档次限制替补，绝不把免费或订阅工人切到按量档。 分级成品验与验收漏斗封口：L1/L2/L3 影响面分级驱动 `fac fulltest --tier`，`must-walk.json` 为机器唯一真源，未走全直接降级 `INCONCLUSIVE`，`fac ready --beta` 接入分级硬闸，`fac health` 与 `fac hook stop` 共用 `waterline_active` 单真源审计无回执直推（工人 linked worktree 放行豁免，支持 `--separate-git-dir` 仓库）。双轨界面设计补充《什么是优雅》审美分级验收与零误杀机械硬护栏边界。效率优先调度：`85%`（`FAC_QUOTA_WARN_PCT`）仅警示与同档降权不硬拦（`95%`/`100%` 照旧硬停派）、`FAC_PICK_MODE=efficiency|cost`（默认 `efficiency`）、分角色有效率底线与大活/返工升订阅、按量垫底、纯尾部突发检测（`TAIL_RUNS=8`）、限流阶梯回弹（`1→2→3→6`）、以及 `FAC_PREFER` 动态健康分与分角色有效率守卫（开启 `FAC_DYN_PICK` 的非紧急单让路更健康替代，`FAC_DYN_PICK=off` 或无健康替代时兜底放行）。发版收口：本机 CLI 封禁（`YCP_BLOCKED_HARNESSES`/`FAC_BLOCKED_CLIS`）把路径条目归一到去掉目录的名字和解开软链后的真文件名，软链别名绕不过去；`fac fulltest` 遇到 `must-walk.json` 为空、被删或档位非法一律 fail-closed，证据里的「过」只是「过程」「完成情况」这类长词的一部分、不是机器记录的也不认。近期加固：返工任务书显式带理由改派新引擎不再被覆盖回原引擎（未点名且上轮报 `ENV` 时优先切异家、单引擎独苗安全回退）；`scripts/ui/measure.js` 对背景块与可点元素按祖先滚动容器裁剪、按真实 CSS 堆叠与同层文档序判定绘制先后、豁免透明 `aria-hidden` 细线框 `<svg>`（保留实心填充与不透明粗描边拦截）并改用节点数字 ID 去重。
 - **目前还有这些限制**：目前只支持 Linux 和 macOS（Linux 用 systemd 做资源限制和沙箱隔离；macOS 用 `fac dispatch run` 在前台跑调度室）；`npx @destinydw/agent-factory --demo` 零密钥离线可跑，全局安装工厂 skill 需要 `git` 与访问 GitHub 的网络；巡园 `fac sweep` 只在本机跑；`fac ui shots` 需要本机装有 Chrome 或 Chromium；如果直接运行 `gh pr merge` 会绕过本地门禁，建议配合 GitHub 分支保护规则使用。
 
 </details>
@@ -202,6 +206,7 @@ fac proto
 ssh -T -o BatchMode=yes host '~/.claude/skills/factory/fac proto'
 ```
 
+- **Phase 2 传输**：除 stdio 外，`fac proto --unix <套接字>` 在本地 Unix 域套接字上提供多连接 NDJSON（父目录 0700、socket 0600），`fac proto --http 127.0.0.1:<端口>` 提供只绑环回的 HTTP JSON-RPC + SSE 事件流，内置 Bearer Token 与来源（Origin）校验（`--token-file` / `--token-fd` / `YCP_PROTO_TOKEN`，`--allow-origin` / `YCP_ALLOW_ORIGINS`）。
 - **握手与无损增量事件**：`initialize` 协商 YCP v1，返回 `bootId`、`domains` 与 `capabilities`（含 `factory` 能力清单）。`ycp/subscribe` 推送 1s 轮询同步的无损增量事件并支持按 `sinceSeq` 续播；配合 `factory.snapshot` 按 `event.seq > snapshot.seq` 续播，不漏不重。内置 `ycp/ping`、`$/cancelRequest`，写操作方法支持 `clientRequestId` 幂等键。
 - **工厂控制**：`factory.snapshot` 读状态、`factory.resources.scan` 发起资源扫描；`factory.worker.add` / `factory.worker.toggle` / `factory.worker.rename` 管理工人，`factory.place.toggle` 管理场所；`factory.task.dispatch` 派发任务、`factory.task.action` 操作任务；`factory.dispatch.toggle` 暂停或恢复调度；`factory.report.query` 查询复盘数据。
 - **本机策略护栏**：`YCP_BLOCKED_HARNESSES`（及 `FAC_BLOCKED_CLIS`）在本机拦下点名的 CLI 工人，远端场所照常放行。
@@ -239,7 +244,7 @@ ssh -T -o BatchMode=yes host '~/.claude/skills/factory/fac proto'
 | 贡献者 | 贡献内容 |
 |:---:|---|
 | <a href="https://github.com/McBonB"><img src="https://avatars.githubusercontent.com/u/71627420?v=4&s=160" width="72" alt="腹肌凡的头像"><br><b>腹肌凡</b></a> | **第一位贡献者** — 补齐 macOS 兼容（[#2](https://github.com/DwDestiny/agent-factory/pull/2)），接入 ZCode（[#2](https://github.com/DwDestiny/agent-factory/pull/2)）和 Pi（[#3](https://github.com/DwDestiny/agent-factory/pull/3)）两家工人 |
-| <a href="https://github.com/Pidan0"><img src="https://avatars.githubusercontent.com/u/45560548?v=4&s=160" width="72" alt="升哥的头像"><br><b>升哥</b></a> | 让 Codex 也能当主管（[#4](https://github.com/DwDestiny/agent-factory/pull/4)），接入 Antigravity 与 DeepSeek 工人（[#4](https://github.com/DwDestiny/agent-factory/pull/4)），新增 `fac agents`（[#4](https://github.com/DwDestiny/agent-factory/pull/4)） |
+| <a href="https://github.com/Pidan0"><img src="https://avatars.githubusercontent.com/u/45560548?v=4&s=160" width="72" alt="升哥的头像"><br><b>升哥</b></a> | 让 Codex 也能当主管（[#4](https://github.com/DwDestiny/agent-factory/pull/4)），接入 Antigravity 与 DeepSeek 工人（[#4](https://github.com/DwDestiny/agent-factory/pull/4)），新增 `fac agents`（[#4](https://github.com/DwDestiny/agent-factory/pull/4)），拆活硬闸、健康度守卫与升版对齐（[#189](https://github.com/DwDestiny/agent-factory/pull/189)、[#190](https://github.com/DwDestiny/agent-factory/pull/190)、[#191](https://github.com/DwDestiny/agent-factory/pull/191)、[#192](https://github.com/DwDestiny/agent-factory/pull/192)），GitHub 私有中转仓设计（[#71](https://github.com/DwDestiny/agent-factory/pull/71)） |
 | **下一个是你？** | 接入新工人（[指南](scripts/engines/README.md)）、补齐 Windows 支持，或提交一条通用踩坑教训（[候选教训](references/candidates.md)） |
 
 <p align="center"><a href="https://github.com/DwDestiny/agent-factory/graphs/contributors"><img src="https://contrib.rocks/image?repo=DwDestiny/agent-factory" alt="所有贡献者的头像"></a></p>

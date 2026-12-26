@@ -70,7 +70,7 @@
 ## 三、模块边界、配置键、主桶 0 B 与最大并行 DAG
 
 ### 3.1 文件与主桶预算（新建文件均 ≤ 400 行，主桶净增 `0 B`）
-- **新增**：`scripts/codegraph.py`（≤ 380 行）、`scripts/codegraph_brief.py`（≤ 260 行）、`codegraph-setup.md`（待建于 `assets/examples/`，不占 38,000 B 主桶）、`codegraph.sh`（待建于 `scripts/selfcheck/`，第 39 片，由 `partition.py` 自动匀入现有 CI 份数、0 新增 CI job）。
+- **新增**：`scripts/codegraph.py`（≤ 380 行）、`scripts/codegraph_brief.py`（≤ 260 行）、`codegraph-setup.md`（已落地 `assets/examples/`，不占 38,000 B 主桶）、`codegraph.sh`（已落地 `scripts/selfcheck/`，第 39 片，由 `partition.py` 自动匀入现有 CI 份数、0 新增 CI job）。
 - **既有薄接线**（每处 ≤ 35 行）：`scripts/places.py`、`scripts/impact.py`、`scripts/impact_chains.py`、`scripts/flow.py`、`scripts/repo-check.py`、`scripts/pump.py`、`scripts/fac`、`scripts/selfcheck/common.sh`、`README.md`、`README.zh-CN.md`、`AGENTS.md`。
 - **零新增顶层命令**：全部复用既有 `fac split --graph`、`fac repo`（扩展 `--graph`/`--graph-init`/`--graph-sync`）与 `fac fulltest`，`SKILL.md`/`references/`/`assets/templates/` 净增 `0 B`；`scripts/fac` → `scripts/codegraph_brief.py` → `scripts/codegraph.py` → 示例文档全链路 0 孤儿。
 
@@ -85,12 +85,12 @@
 | 前置 `0.14.0-beta.5` | 并入 `#157` 切片 | `scripts/impact_chains.py` `scripts/impact.py` | +15 行 | 无 | `extra_signals=None` 单调上推与 `"graph"` 元数据槽位就绪 |
 | `0.15` Wave 1 | `W1-A` `cg-config-keys` | `scripts/places.py` `scripts/selfcheck/places.sh` | 20 分 80 行 | 无 | 配置键归类与项目越权写 `FAC_SPANNERCG_*` 告警全绿 |
 | `0.15` Wave 1 | `W1-B` `cg-provider-core` | `scripts/codegraph.py` | 40 分 350 行 | 无 | Schema v1 四方法、worktree 隔离副本、语言门卫与 SHA 缓存完备 |
-| `0.15` Wave 1 | `W1-C` `cg-brief-sanitize` | `scripts/codegraph_brief.py` + 示例文档 `codegraph-setup.md`（待建于 `assets/examples/`） | 35 分 340 行 | 无 | ≤45 行/3.2KB 简报、`_ref/` 只读生成、`sanitize` 熔断与 `extra_signals` 完备 |
+| `0.15` Wave 1 | `W1-C` `cg-brief-sanitize` | `scripts/codegraph_brief.py` + 示例文档 `codegraph-setup.md`（已落地 `assets/examples/`） | 35 分 340 行 | 无 | ≤45 行/3.2KB 简报、`_ref/` 只读生成、`sanitize` 熔断与 `extra_signals` 完备 |
 | `0.15` Wave 2 | `W2-A` `cg-wire-impact` | `scripts/impact.py` `scripts/impact_chains.py` `scripts/selfcheck/ci.sh` | 35 分 160 行 | `W1-A` `W1-B` `W1-C` | 增量 CI `∪` 扩面、`uncovered_files` 回退全量、`#157` L1→L2/L3 升档全绿 |
 | `0.15` Wave 2 | `W2-B` `cg-wire-split` | `scripts/flow.py` `scripts/selfcheck/flow.sh` | 30 分 140 行 | `W1-A` `W1-B` | `fac add` 与 `fac split --graph` 输出跨地盘 `symbol_couplings` 提醒 |
 | `0.15` Wave 2 | `W2-C` `cg-wire-repo` | `scripts/repo-check.py` `scripts/selfcheck/repo.sh` | 25 分 120 行 | `W1-A` `W1-B` `W1-C` | `fac repo --graph\|--graph-init\|--graph-sync` 与 `--arch` `cycles` 并集全绿 |
 | `0.15` Wave 2 | `W2-D` `cg-wire-sandbox` | `scripts/fac` `scripts/pump.py` | 35 分 150 行 | `W1-A` `W1-B` `W1-C` | `brief.run.md` 尾段简报（前缀哈希不变）、审验简报与交活缓存复用 |
-| `0.15` Wave 3 | `W3-A` `cg-selfcheck-docs` | 自检第 39 片 `codegraph.sh`（待建于 `scripts/selfcheck/`）、`scripts/selfcheck/common.sh` `README.md` `README.zh-CN.md` `AGENTS.md` | 40 分 360 行 | Wave 2 全部 | 假 `codegraph`/`spannercg` 替身双平台全绿，主桶 38,000B 与 0 孤儿全绿 |
+| `0.15` Wave 3 | `W3-A` `cg-selfcheck-docs` | 自检第 39 片 `codegraph.sh`（已落地 `scripts/selfcheck/`）、`scripts/selfcheck/common.sh` `README.md` `README.zh-CN.md` `AGENTS.md` | 40 分 360 行 | Wave 2 全部 | 假 `codegraph`/`spannercg` 替身双平台全绿，主桶 38,000B 与 0 孤儿全绿 |
 
 ---
 
