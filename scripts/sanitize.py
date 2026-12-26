@@ -11,6 +11,11 @@
 #      shell 引号字面量闭合后紧跟任意字符（拼接/重定向/参数）仍拦；
 #      私钥头连注释行也拦（只跳过 re.compile/PATTERNS 正则模式定义行）；
 #      仓库级扫描（--rev 或根目录有 .git）只跳过真正的测试/自检夹具路径，支持 .factory/sanitize-allow 与行内 fac-sanitize-ok；
+#      git 仓库根无显式路径扫描先核对 git rev-parse --show-toplevel 与根目录一致，再按 git ls-files --cached --others --exclude-standard
+#      枚举（路径用 os.fsdecode/surrogateescape 还原真实磁盘名，含非法 UTF-8 字节也照常扫），遵循 git 标准忽略规则
+#      （.gitignore、.git/info/exclude 与全局 core.excludesFile）；仅当 --cached 中完全没有顶层 _tmp/ 文件时跳过未跟踪的顶层 _tmp/
+#      （半跟踪或已跟踪的 _tmp/ 仍必扫）；加 --all 或显式传路径强制全量 os.walk（跳过 .git 内部对象库，但 .git/config 照常扫描）；
+#      git 枚举失败或 toplevel 与根目录不一致时向 stderr 提示并安全退回全目录扫描（跳过 .git 内部、扫 .git/config，照常扫 _tmp/）；
 #      worktree 场景合并读取当前工作树、--rev 提交、git 主检出与 origin/<FAC_BASE>（缺省依次 main/beta）的
 #      .factory/sanitize-allow 白名单，任一存在即并入；.factory/no-ship 清单只按当前 root/rev 读取，不合并主检出或基线。
 import fnmatch
@@ -93,14 +98,18 @@ CROSS_QUOTE_CONCAT_RE = re.compile(r"[\"'`]\s*\+")
 
 HELP = """用法：
   python3 scripts/sanitize.py --help
-  python3 scripts/sanitize.py scan [--root <目录>] [--rev <提交>] [--repo <git目录>] [<文件或目录>]
+  python3 scripts/sanitize.py scan [--all] [--root <目录>] [--rev <提交>] [--repo <git目录>] [<文件或目录>]
   python3 scripts/sanitize.py snapshot [--root <项目根>] [--rev <提交>] [--repo <git目录>] [--manifest <文件>]
   python3 scripts/sanitize.py check-manifest --rev <提交> [--root <项目根>]
 
 scan 对要出门的文件查常见密钥（私钥头、token/API key、带口令 URL），命中任何一处退出 2，
       逐条打“路径:行号: 类别”（不打印密钥原文）；没命中退出 0。给 --rev 就扫该提交的树而不是工作目录。
       仓库级扫描（--rev 或根目录有 .git）跳过测试/自检夹具路径；支持 .factory/sanitize-allow 与行内 fac-sanitize-ok
-      （worktree 会合并主检出与基线分支的白名单）。--root 指向的路径不存在时报错退出 2。
+      git 仓库根无显式路径时按 git ls-files --cached --others --exclude-standard 枚举，遵循 git 标准忽略规则
+      （.gitignore、.git/info/exclude 与全局 core.excludesFile）；仅当 --cached 里完全没有顶层 _tmp/ 文件时跳过未跟踪的
+      顶层 _tmp/（半跟踪或已跟踪的 _tmp/ 仍必扫）；加 --all 或显式传路径强制全量扫描（跳过 .git 内部对象库，但 .git/config 照常扫描，不跳过忽略文件或 _tmp/）。
+      git 枚举失败或 --show-toplevel 与根目录不一致时向 stderr 提示并安全退回全目录扫描（跳过 .git 内部、扫 .git/config，照常扫 _tmp/）
+      （worktree 会合并主检出与基线分支的白名单）。--root 指向的路径或显式传入的路径不存在时报错退出 2。
 snapshot 读取 .factory/no-ship（每行一个 glob/路径，# 注释），用临时 index 剔除命中的文件，
       造一个没有父提交的孤儿单提交，把提交号打到标准输出（不带历史）；有清单但剔除后造不出来退出 1。
 check-manifest 只读清单并列出命中的路径（必须给 --rev <提交>），每行一个。
@@ -330,7 +339,7 @@ def list_tree(root, rev, repo=""):
         if len(bits) < 3:
             continue
         mode, typ, sha = bits[0].decode(), bits[1].decode(), bits[2].decode()
-        out.append((path.decode("utf-8", "replace"), mode, typ, sha))
+        out.append((path.decode("utf-8", "surrogateescape"), mode, typ, sha))
     return out
 
 
@@ -648,24 +657,81 @@ def _shown_path(full, root_dir):
     return rel
 
 
-def scan_paths(paths, findings, root_dir=None, skip_fixtures=False, allow_entries=()):
+def _git_ls_files(root, args):
+    p = run_git(args, root)
+    return [os.fsdecode(x) for x in p.stdout.split(b"\0") if x]
+
+
+def _walk_scan(base, findings, root_dir, skip_fixtures, allow_entries):
+    for dp, ds, fs in os.walk(base):
+        # 跳过 .git 内部庞大的对象库/日志；但 .git/config 可能带口令远程地址，必须照常扫（顶层和嵌套子仓都覆盖）
+        for gd in sorted(d for d in ds if d == ".git"):
+            cfg = os.path.join(dp, gd, "config")
+            if os.path.islink(cfg) or not os.path.isfile(cfg):
+                continue
+            shown_cfg = _shown_path(cfg, root_dir)
+            if _path_exempt(shown_cfg, skip_fixtures, allow_entries):
+                continue
+            _scan_file(cfg, shown_cfg, findings)
+        ds[:] = sorted(d for d in ds if d != ".git")
+        for fn in sorted(fs):
+            p = os.path.join(dp, fn)
+            if os.path.islink(p):
+                continue
+            shown = _shown_path(p, root_dir)
+            if _path_exempt(shown, skip_fixtures, allow_entries):
+                continue
+            _scan_file(p, shown, findings)
+
+
+def _scan_git_root(base, findings, root_dir, skip_fixtures, allow_entries):
+    shown_root = root_dir if root_dir is not None else base
+    try:
+        top_out = run_git(["rev-parse", "--show-toplevel"], base).stdout
+        toplevel = os.fsdecode(top_out).strip()
+        if not toplevel or os.path.realpath(toplevel) != os.path.realpath(base):
+            raise RuntimeError("toplevel 与根目录不一致")
+        tracked = set(_git_ls_files(base, ["ls-files", "-z", "--cached"]))
+        all_files = _git_ls_files(base, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+    except (RuntimeError, OSError, ValueError):
+        # fail-closed：退回全目录扫描，跳过 .git 内部、扫 .git/config，照常扫 _tmp/
+        print("提示：git 枚举失败，已退回全目录扫描", file=sys.stderr)
+        _walk_scan(base, findings, shown_root, skip_fixtures, allow_entries)
+        return
+    tracked_tmp = any(rel.split("/", 1)[0] == "_tmp" for rel in tracked)
+    for rel in all_files:
+        if rel not in tracked and not tracked_tmp and rel.split("/", 1)[0] == "_tmp":
+            continue
+        full = os.path.join(base, rel.replace("/", os.sep))
+        if os.path.islink(full):
+            continue
+        if os.path.isdir(full):
+            # 未跟踪的嵌套 git 仓等目录条目：递归全扫（跳过 .git 内部、扫 .git/config）
+            _walk_scan(full, findings, shown_root, skip_fixtures, allow_entries)
+            continue
+        if not os.path.isfile(full):
+            continue
+        shown = _shown_path(full, shown_root)
+        if _path_exempt(shown, skip_fixtures, allow_entries):
+            continue
+        _scan_file(full, shown, findings)
+
+
+def scan_paths(paths, findings, root_dir=None, skip_fixtures=False, allow_entries=(), git_enum=True):
     for base in paths:
+        # 仓库根无显式路径且未加 --all：用 git 枚举，遵循 git 标准忽略规则
+        if (git_enum and os.path.isdir(base) and not os.path.islink(base)
+                and os.path.exists(os.path.join(base, ".git"))
+                and (root_dir is None or os.path.abspath(base) == os.path.abspath(root_dir))):
+            _scan_git_root(base, findings, root_dir, skip_fixtures, allow_entries)
+            continue
         if os.path.isfile(base) or os.path.islink(base):
             shown = _shown_path(base, root_dir)
             if _path_exempt(shown, skip_fixtures, allow_entries):
                 continue
             _scan_file(base, shown, findings)
         elif os.path.isdir(base):
-            for dp, ds, fs in os.walk(base):
-                ds[:] = sorted(d for d in ds if d != ".git")
-                for fn in sorted(fs):
-                    p = os.path.join(dp, fn)
-                    if os.path.islink(p):
-                        continue
-                    shown = _shown_path(p, root_dir)
-                    if _path_exempt(shown, skip_fixtures, allow_entries):
-                        continue
-                    _scan_file(p, shown, findings)
+            _walk_scan(base, findings, root_dir, skip_fixtures, allow_entries)
 
 
 def _scan_file(full, shown, findings):
@@ -730,6 +796,13 @@ def scan_tree(root, rev, findings, repo="", skip_fixtures=False, allow_entries=(
         _scan_batch_output(p.stdout, batch, findings)
 
 
+def _safe_display(s):
+    try:
+        return os.fsencode(s).decode("utf-8", "backslashreplace")
+    except Exception:
+        return s
+
+
 def report(findings):
     if not findings:
         return 0
@@ -739,7 +812,7 @@ def report(findings):
         if key in seen:
             continue
         seen.add(key)
-        print("敏感内容：%s:%d: %s" % (path, line, kind), file=sys.stderr)
+        print("敏感内容：%s:%d: %s" % (_safe_display(path), line, kind), file=sys.stderr)
     print("脱敏扫描命中 %d 处，已拦下（不打印密钥原文）" % len(seen), file=sys.stderr)
     return 2
 
@@ -760,7 +833,7 @@ def make_snapshot(root, rev, repo="", manifest="", msg=""):
     try:
         run_git(["read-tree", rev], root, repo, env=env)
         if drop:
-            payload = b"\0".join(x.encode("utf-8") for x in drop) + b"\0"
+            payload = b"\0".join(os.fsencode(x) for x in drop) + b"\0"
             run_git(["update-index", "--force-remove", "-z", "--stdin"], root, repo, input_bytes=payload, env=env)
         tree = run_git(["write-tree"], root, repo, env=env).stdout.decode().strip()
         if not tree:
@@ -778,7 +851,7 @@ def make_snapshot(root, rev, repo="", manifest="", msg=""):
 
 
 def parse_args(argv):
-    opts = {"cmd": "", "root": "", "rev": "", "repo": "", "manifest": "", "paths": [], "help": False}
+    opts = {"cmd": "", "root": "", "rev": "", "repo": "", "manifest": "", "paths": [], "help": False, "all": False}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -807,6 +880,9 @@ def parse_args(argv):
         elif a == "--manifest" and i + 1 < len(argv):
             opts["manifest"] = argv[i + 1]
             i += 2
+        elif a == "--all":
+            opts["all"] = True
+            i += 1
         elif a.startswith("-"):
             raise ValueError("不认识的参数：%s" % a)
         elif opts["cmd"] == "scan" and not opts["root"]:
@@ -845,18 +921,24 @@ def main(argv):
         if not os.path.exists(root):
             print("sanitize scan 失败：--root 指向的路径不存在：%s" % root, file=sys.stderr)
             return 2
+        explicit = []
+        for p in o["paths"]:
+            t = p if os.path.isabs(p) else os.path.join(root, p)
+            if not os.path.lexists(t):
+                print("扫描路径不存在：%s" % _safe_display(p), file=sys.stderr)
+                return 2
+            explicit.append(t)
         findings = []
         try:
             allow_entries = read_allow_entries(root, o["rev"], o["repo"])
             if o["rev"]:
                 scan_tree(root, o["rev"], findings, o["repo"], True, allow_entries)
             else:
-                targets = o["paths"] or [root]
-                if o["root"] and o["paths"]:
-                    targets = [p if os.path.isabs(p) else os.path.join(root, p) for p in o["paths"]]
+                targets = explicit or [root]
                 root_dir = root if os.path.isdir(root) else None
                 is_repo = bool(root_dir) and os.path.exists(os.path.join(root, ".git"))
-                scan_paths(targets, findings, root_dir, is_repo, allow_entries)
+                git_enum = not o["all"] and not o["paths"]
+                scan_paths(targets, findings, root_dir, is_repo, allow_entries, git_enum=git_enum)
         except (RuntimeError, OSError) as e:
             print("sanitize scan 失败：%s" % e, file=sys.stderr)
             return 1
