@@ -1927,6 +1927,82 @@ print("prefix_warm" if efficiency.get_affinity(os.path.basename(sys.argv[2])).ge
       *) if [ "$ft_brief" = 1 ]; then printf '\n## 这一轮的身份\n轮次：%s\n这是这一轮的记号，fac 已记下。写 verdict 时照抄上面的“轮次：”；写成别的轮的令牌，这份不算这一轮的。\n' "$tok"; fi;; esac
     [ "$role" = 验收 ] && [ "${FAC_SAME_FAMILY:-}" = 1 ] && printf '\n## 同家验收\n机器上只装了这一家工人，这次用同一家新开的会话来验。不要读作者的报告（_tmp/factory/%s/out-*/stdout.txt 之类），只看工作树里的改动和证据；有别的模型就换模型。回执会标“同家验收”。\n' "$job"
     worker_brief "$b"   # 任务书头部主会话写给泵的“绕过：”行不给工人（worker_brief）
+    # W2-D：代码图谱脱敏调用链简报，只追加到动态尾段（worker_brief 之后），不碰静态前缀
+    if { [ "$role" = 作者 ] || [ "$role" = 审查 ] || [ "$role" = 验收 ]; } && [ -d "$wt" ]; then
+      cg_disabled=0
+      for v in FAC_CODEGRAPH FAC_CODEGRAPH_BRIEF; do
+        val="${!v:-}"; lval="$(printf '%s' "$val" | tr '[:upper:]' '[:lower:]')"
+        case "$lval" in off|0|false|no) cg_disabled=1;; esac
+      done
+      if [ "$cg_disabled" = 0 ]; then
+        python3 - "$HERE" "$ROOT" "$wt" "$role" "$BASE" <<'PY' || true
+import sys, os
+here, root, wt, role, base = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+sys.path.insert(0, here)
+offs = {"off", "0", "no", "false"}
+def _off(v): return str(v or "").strip().lower() in offs
+if _off(os.environ.get("FAC_CODEGRAPH")) or _off(os.environ.get("FAC_CODEGRAPH_BRIEF")):
+    sys.exit(0)
+if not os.path.isdir(wt) or role not in ("作者", "审查", "验收"):
+    sys.exit(0)
+try:
+    to = os.environ.get("FAC_CODEGRAPH_TIMEOUT_S", "")
+    try:
+        timeout_s = float(to) if str(to).strip() != "" else 3.0
+    except (ValueError, TypeError):
+        timeout_s = 3.0
+    depth_raw = os.environ.get("FAC_CODEGRAPH_DEPTH", "")
+    try:
+        depth = int(depth_raw) if str(depth_raw).strip() != "" else 2
+    except (ValueError, TypeError):
+        depth = 2
+    auto_raw = str(os.environ.get("FAC_CODEGRAPH_AUTO_INIT", "") or "").strip().lower()
+    auto_init = auto_raw in ("on", "1", "yes", "true")
+    import codegraph
+    import codegraph_brief
+    env = os.environ
+    def _report_ref(res):
+        if not isinstance(res, dict):
+            sys.stderr.write("【代码图谱】只读参考文件写入结果异常\n")
+            return
+        why = str(res.get("reason") or "")
+        failed = (not res.get("written")) and why and not (
+            why == "no_data" or (res.get("dropped") and "没删掉" not in why and "失败" not in why))
+        if failed:
+            sys.stderr.write("【代码图谱】只读参考文件未写入：" + why[:200] + "\n")
+    st = codegraph.status(root, wt, timeout_s=timeout_s, env=env)
+    if (st or {}).get("provider") == "none":
+        try:
+            _report_ref(codegraph_brief.write_ref_context(root, wt, {}, max_lines=200, max_bytes=16384))
+        except Exception:
+            pass
+        sys.exit(0)
+    ens = codegraph.ensure_worktree_index(root, wt, timeout_s=timeout_s, auto_init=auto_init, env=env)
+    if not isinstance(ens, dict) or ens.get("ok") is False:
+        why = str((ens or {}).get("degraded_reason") or "") if isinstance(ens, dict) else "返回值不是字典"
+        sys.stderr.write("【代码图谱降级】worktree 索引未就绪，跳过受影响/影响查询" + ("：" + why[:200] if why else "") + "\n")
+        try:
+            _report_ref(codegraph_brief.write_ref_context(root, wt, {}, max_lines=200, max_bytes=16384))
+        except Exception:
+            pass
+        sys.exit(0)
+    aff = codegraph.affected(root, wt, "origin/" + base, timeout_s=timeout_s, env=env)
+    cov = (aff or {}).get("covered_files") or []
+    imp = None
+    if cov:
+        imp = codegraph.impact(root, cov[:20], depth=depth, wt=wt, timeout_s=timeout_s, env=env)
+    graph_data = {"status_res": st, "affected_res": aff, "impact_res": imp}
+    checked = codegraph_brief.render_brief_checked(graph_data, role=role, root=root, max_lines=45, max_bytes=4096)
+    text = (checked or {}).get("text") or ""
+    if text:
+        sys.stdout.write(text)
+    _report_ref(codegraph_brief.write_ref_context(root, wt, graph_data, max_lines=200, max_bytes=16384))
+except Exception:
+    pass
+sys.exit(0)
+PY
+      fi
+    fi
     # 上一轮审查的阻断和中：fac accept 找出来传进来（FAC_REVIEW_ITEMS），原样附在任务书后面
     [ -z "${FAC_REVIEW_ITEMS:-}" ] || printf '%s' "$FAC_REVIEW_ITEMS"
     [ -z "${FAC_HALFWAY:-}" ] || printf '\n## 接着上次\n上一次干到一半额度用完了，现在恢复。先看 git log、git status、git diff 和 _tmp/notes 弄清做到哪，从那儿接着做，做完的不重做。\n'
