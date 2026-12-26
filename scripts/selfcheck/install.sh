@@ -43,7 +43,7 @@ cat > "$T/rbin/gh" <<'GHFAKE'
 case "$1 $2" in
   "run "*) echo '[{"conclusion":"success"}]' ;;
   "repo view") echo me ;;
-  "pr list") [ -n "$GH_PRFAIL" ] && exit 1; echo stranger; echo me ;;
+  "pr list") [ -n "$GH_PRFAIL" ] && exit 1; [ -n "${GH_PRRAW:-}" ] && { printf '%s\n' "$GH_PRRAW"; exit 0; }; boid="${GH_BETAONLY_OID:-0000000000000000000000000000000000000000}"; bbase="${GH_BETAONLY_BASE:-beta}"; if [ -n "${GH_BETAONLY_NOOID:-}" ]; then bmc='{}'; else bmc="{\"oid\":\"$boid\"}"; fi; printf '[{"author":{"login":"stranger"},"baseRefName":"hotfix","mergeCommit":{"oid":"%s"}},{"author":{"login":"betaonly"},"baseRefName":"%s","mergeCommit":%s},{"author":{"login":"me"},"baseRefName":"main","mergeCommit":{"oid":"%s"}}]\n' "$(git rev-parse HEAD)" "$bbase" "$bmc" "$(git rev-parse HEAD)" ;;
   "release create")
     shift 2
     while [ $# -gt 0 ]; do
@@ -63,7 +63,21 @@ rls; m1=$?; has "$(cat "$T/o")" 'README.zh-CN.md 的贡献者墙上还没有他'
 ok "贡献者墙只补 README.md 仍拦 README.zh-CN.md，补上后放行" $m
 echo '<a href="https://github.com/stranger">' >> README.zh-CN.md; git commit -qam c; git push -q origin hotfix
 mkdir -p _tmp/factory; relnotes="$T/relnotes.txt"; rlr() { README_OK=x GH_NOTES_OUT="$relnotes" PATH="$T/rbin:$PATH" bash scripts/release > "$T/o" 2>&1; }
-printf 'x\t%s\trel\t测试版\n' "$(git rev-parse HEAD)" > _tmp/factory/ready.tsv; rlr; [ $? -ne 0 ] && has "$(cat "$T/o")" 还没放行; d=$?; printf 'x\t%s\trel\n' "$(git rev-parse HEAD)" >> _tmp/factory/ready.tsv
+printf 'x\t%s\trel\t测试版\n' "$(git rev-parse HEAD)" > _tmp/factory/ready.tsv; rlr; [ $? -ne 0 ] && has "$(cat "$T/o")" 还没放行; d=$?
+# 贡献者墙按发版分支和“上一版之后”的可达性筛 PR。stranger 已上墙，betaonly 没上：它的 mergeCommit.oid 是不在 v1.2.3..HEAD 里的提交、或缺 oid 而 base=beta，
+# hotfix 发版不替 beta 拦（过了贡献者墙，走到放行检查）；oid 在里面、或缺 oid 而 base=hotfix，必拦并点名 betaonly；gh pr list 退出 0 却回非 JSON、顶层不是清单，必拦，不当“没有别人的 PR”放行
+# （负向核对：release 不按可达性筛、缺 oid 不看 base，两条正例红；不按 base 兜底，两条反例红；非 JSON 照旧放行，最后两条红）
+out="$(git rev-parse "v1.2.3^{commit}")"
+GH_BETAONLY_OID="$out" rlr; p1=$?; has "$(cat "$T/o")" 还没放行 && ! has "$(cat "$T/o")" betaonly; p1b=$?
+GH_BETAONLY_NOOID=1 GH_BETAONLY_BASE=beta rlr; p2=$?; has "$(cat "$T/o")" 还没放行 && ! has "$(cat "$T/o")" betaonly; p2b=$?
+GH_BETAONLY_OID="$(git rev-parse HEAD~1)" rlr; n1=$?; has "$(cat "$T/o")" 'betaonly 的 PR 合进来了'; n1b=$?
+GH_BETAONLY_NOOID=1 GH_BETAONLY_BASE=hotfix rlr; n2=$?; has "$(cat "$T/o")" 'betaonly 的 PR 合进来了'; n2b=$?
+GH_PRRAW='这不是 JSON' rlr; n3=$?; has "$(cat "$T/o")" '不是合法 JSON' && ! has "$(cat "$T/o")" 还没放行; n3b=$?
+GH_PRRAW='{"author":"x"}' rlr; n4=$?; has "$(cat "$T/o")" '顶层不是清单' && ! has "$(cat "$T/o")" 还没放行; n4b=$?
+[ "$p1" -ne 0 ] && [ "$p1b" = 0 ] && [ "$p2" -ne 0 ] && [ "$p2b" = 0 ] && [ "$n1" -ne 0 ] && [ "$n1b" = 0 ] && [ "$n2" -ne 0 ] && [ "$n2b" = 0 ] && [ "$n3" -ne 0 ] && [ "$n3b" = 0 ] && [ "$n4" -ne 0 ] && [ "$n4b" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--贡献者墙筛 PR：不可达 $p1/${p1b}，缺 oid+beta $p2/${p2b}，可达 $n1/${n1b}，缺 oid+hotfix $n2/${n2b}，非 JSON $n3/${n3b}，非清单 $n4/$n4b--"; cat "$T/o"; }
+ok "贡献者墙按发版分支和可达性筛 PR：betaonly 没上墙，oid 不在上一版之后的提交里、缺 oid 而 base=beta，hotfix 发版不替 beta 拦；oid 在里面、缺 oid 而 base=hotfix，必拦并点名；gh pr list 回非 JSON、顶层不是清单，必拦不放行" $r
+printf 'x\t%s\trel\n' "$(git rev-parse HEAD)" >> _tmp/factory/ready.tsv
 rlr; c=$?
 [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "合了别人的 PR、没上贡献者墙不让发；gh 查不了也不让发；上了墙就能发" $?
 [ $d = 0 ] && [ $c = 0 ]; ok "按测试版放行的提交不能当正式版发，重新放行以后才能" $?

@@ -108,7 +108,51 @@ if [ -n "$last" ]; then ch="$(git diff --name-only "$last" HEAD)"
 # 贡献者上墙：上一版之后合进来的别人的 PR，作者要在中英文 README 的贡献者墙上
 ls="$(git describe --tags --abbrev=0 --match 'v*' --exclude '*-beta*' 2>/dev/null || true)"   # 从上一个正式版算，测试版期间合的也要在
 if [ -n "$ls" ]; then since="$(git log -1 --format=%cI "$ls")"; own="$(gh repo view --json owner -q .owner.login)"
-  au="$(gh pr list --state merged --search "merged:>=${since%%T*}" -L 100 --json author -q '.[].author.login')" || die "查不到上一个正式版之后合了谁的 PR（gh 出错），没法核贡献者墙"
+  prjson="$(gh pr list --state merged --search "merged:>=${since%%T*}" -L 100 --json author,baseRefName,mergeCommit)" || die "查不到上一个正式版之后合了谁的 PR（gh 出错），没法核贡献者墙"
+  reachable="$(git rev-list "$ls..HEAD")"
+  au="$(PRJSON="$prjson" REACHABLE="$reachable" python3 - "$own" "$br" <<'PYFILTER'
+import json, os, sys
+own, br = sys.argv[1], sys.argv[2]
+raw = os.environ.get("PRJSON", "").strip()
+if not raw:
+    sys.exit(0)   # 空输出：上一版之后没有合进来的 PR
+def unreadable(why):
+    # gh 退出 0 却没给出能认的清单：拦下，不能当成“没有别人的 PR”放行贡献者墙
+    sys.stderr.write("gh pr list 的输出%s，没法核贡献者墙，不放行：%r\n" % (why, raw[:200]))
+    sys.exit(1)
+try:
+    data = json.loads(raw)
+except Exception as e:
+    unreadable("不是合法 JSON（%s）" % e)
+if not isinstance(data, list):
+    unreadable("顶层不是清单（是 %s）" % type(data).__name__)
+reachable = set(os.environ.get("REACHABLE", "").split())
+out = []
+for pr in data:
+    if not isinstance(pr, dict):
+        continue
+    author = pr.get("author")
+    login = author.get("login") if isinstance(author, dict) else author
+    if not isinstance(login, str):
+        continue
+    if login == own or login.startswith("app/") or login.endswith("[bot]"):
+        continue
+    merge = pr.get("mergeCommit")
+    oid = merge.get("oid") if isinstance(merge, dict) else None
+    base = pr.get("baseRefName")
+    include = False
+    if isinstance(oid, str) and oid:
+        include = oid in reachable
+    else:
+        if base == br:
+            include = True
+        elif br == "hotfix" and base in ("hotfix", "main"):
+            include = True
+    if include:
+        out.append(login)
+print("\n".join(sorted(set(out))))
+PYFILTER
+)" || die "gh pr list 的输出不合法，查不到上一个正式版之后合了谁的 PR，没法核贡献者墙"
   for u in $(echo "$au" | sort -u); do
     case "$u" in "$own"|app/*|*\[bot\]) continue;; esac
     for f in README.md README.zh-CN.md; do grep -qF "github.com/$u\"" "$f" || die "$u 的 PR 合进来了，$f 的贡献者墙上还没有他。照前面的样子加一行再发"; done; done; fi
