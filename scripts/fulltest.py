@@ -5,7 +5,7 @@ Input:  项目根（缺省当前 git 仓库）；--ver/--account/--engine/--tier
         fulltest check <证据目录> --round <令牌> [--sha/--ver/--account/--engine/--must-walk/--tier/--chains/--peer-shas] [--record]；
         fulltest status [--sha/--ver] [--json]；内部 gate/waterline/verify-must-walk 给 fac ready、health 和验收复用。
 Output: 任务书写到 _tmp/factory/fulltest/brief.md（默认走 fac add 入队；--dry-run 只打印/落盘不入队）；
-        必走清单原子写到 _tmp/factory/fulltest/must-walk.json；
+        必走清单原子写到 _tmp/factory/fulltest/must-walk.json，并在安全时同步一份到工作树 _ref/fulltest/must-walk.json 给远程打工机兜底；
         核验结果写 _tmp/factory/fulltest.tsv（旧 8 列兼容；分级/带链路元数据的新记录 11 列）。
 Pos:     scripts/fac 的 fulltest 分支调用；任务书模板在 assets/examples/brief-fulltest.md。
 """
@@ -23,6 +23,7 @@ VERDICTS = ("VERIFIED", "NOT_VERIFIED", "INCONCLUSIVE")
 TSV_NAME = os.path.join("_tmp", "factory", "fulltest.tsv")
 BRIEF_REL = os.path.join("_tmp", "factory", "fulltest", "brief.md")
 MUST_WALK_REL = os.path.join("_tmp", "factory", "fulltest", "must-walk.json")
+REF_MUST_WALK_REL = os.path.join("_ref", "fulltest", "must-walk.json")
 TIER_ORDER = {"L1": 1, "L2": 2, "L3": 3}
 ASSERTION_TYPES = ("ui_hard", "e2e_flow", "cli_exec", "restart_persist")
 
@@ -348,6 +349,94 @@ def must_walk_payload(root, plan, sha, base, all_maps):
 
 def write_must_walk(path, payload):
     write_atomic(path, json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
+
+
+def _strictly_inside(path, rootreal):
+    try:
+        real = os.path.realpath(path)
+        return real != rootreal and os.path.commonpath([rootreal, real]) == rootreal
+    except (OSError, ValueError):
+        return False
+
+
+def _ref_must_walk_candidate(root, create=False):
+    """工作树 _ref/fulltest/must-walk.json 的安全落点。返回 (路径, 风险)；风险非空就绝不写、也绝不拿它当清单。"""
+    if not root:
+        return "", ""
+    rootreal = os.path.realpath(root)
+    if not os.path.isdir(rootreal):
+        return "", "项目根不在"
+    ref = os.path.join(rootreal, "_ref")
+    sub = os.path.join(ref, "fulltest")
+    target = os.path.join(sub, "must-walk.json")
+    risk = ""
+    for path, label in ((ref, "参考目录 _ref"), (sub, "参考目录 _ref/fulltest"), (target, "must-walk.json 参考副本")):
+        if os.path.islink(path):
+            risk = label + " 是软链接"
+            break
+    if not risk:
+        for path, label in ((ref, "参考目录 _ref"), (sub, "参考目录 _ref/fulltest")):
+            if os.path.lexists(path) and not os.path.isdir(path):
+                risk = label + " 不是目录"
+                break
+    if not risk and not _strictly_inside(target, rootreal):
+        risk = "must-walk.json 参考副本真路径越出项目根"
+    if create and not risk:
+        try:
+            os.makedirs(sub, exist_ok=True)
+        except OSError as e:
+            risk = "参考目录建不了：%s" % e
+        else:
+            if os.path.islink(ref) or os.path.islink(sub) or os.path.islink(target):
+                risk = "参考目录或 must-walk.json 参考副本是软链接"
+            elif not _strictly_inside(target, rootreal):
+                risk = "must-walk.json 参考副本真路径越出项目根"
+    return target, risk
+
+
+def write_must_walk_reference(root, payload):
+    """把同一份必走清单写到工作树只读参考目录 _ref；不安全或写不了只回报原因，主路径已经落盘的生成不失败。"""
+    path, risk = _ref_must_walk_candidate(root, create=True)
+    if risk:
+        return "", risk
+    try:
+        write_must_walk(path, payload)
+    except OSError as e:
+        return "", "must-walk.json 参考副本写不了：%s" % e
+    if os.path.islink(path) or not _strictly_inside(path, os.path.realpath(root)):
+        return "", "must-walk.json 参考副本写入后安全复核没过"
+    return path, ""
+
+
+def _same_path(a, b):
+    try:
+        return os.path.abspath(a) == os.path.abspath(b) or os.path.realpath(a) == os.path.realpath(b)
+    except (OSError, ValueError):
+        return False
+
+
+def locate_must_walk(must_walk_path, root=""):
+    """定位必走清单，返回 (路径, 安全风险)。主路径不在时，只在 _ref 副本非软链接且真路径严格位于项目根内时回退到它。"""
+    if not must_walk_path:
+        return must_walk_path, ""
+    path = os.path.abspath(must_walk_path)
+    if os.path.islink(path):
+        return path, "must-walk.json 是软链接"
+    if os.path.exists(path):
+        if root and _same_path(path, os.path.join(os.path.abspath(root), MUST_WALK_REL)) and not _strictly_inside(path, os.path.realpath(root)):
+            return path, "must-walk.json 真路径越出项目根"
+        return path, ""
+    if root and _same_path(path, os.path.join(os.path.abspath(root), MUST_WALK_REL)):
+        cand, risk = _ref_must_walk_candidate(root, create=False)
+        if risk:
+            return cand or path, risk
+        if cand and os.path.isfile(cand):
+            return cand, ""
+    return path, ""
+
+
+def resolve_must_walk_path(must_walk_path, root=""):
+    return locate_must_walk(must_walk_path, root=root)[0]
 
 
 def strip_skip_item(line):
@@ -791,9 +880,13 @@ def assertion_evidence_file(files, key, detail):
 
 def verify_must_walk(evdir, must_walk_path, *, verdict_text="", root="", require_exists=False):
     """机核 must-walk.json 的必走地图与机械断言。清单文件不在：require_exists（任务书要求了清单，或调用方点名了这份清单）
-    按 fail-closed 拦，否则按没有清单的旧活放行；清单坏了、档位不对、被清空都 fail-closed。"""
+    按 fail-closed 拦，否则按没有清单的旧活放行；清单坏了、档位不对、被清空都 fail-closed。主路径不在时只回退到安全的
+    工作树 _ref/fulltest/must-walk.json；软链接或真路径越出项目根一律 fail-closed。"""
     ok_empty = {"ok": True, "missing_maps": [], "missing_assertions": [], "reasons": []}
     fail = {"ok": False, "missing_maps": [], "missing_assertions": []}
+    must_walk_path, risk = locate_must_walk(must_walk_path, root=root)
+    if risk:
+        return dict(fail, reasons=["must-walk.json 不安全，按 fail-closed 拦截：%s（%s）" % (risk, must_walk_path)])
     if not must_walk_path or not os.path.exists(must_walk_path):
         if require_exists:
             return dict(fail, reasons=["must-walk.json 已缺失，按 fail-closed 拦截：%s（任务书要求了必走清单，或调用方点名了这份清单；删掉、改名清单不能免验）"
@@ -911,6 +1004,9 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
     payload = must_walk_payload(root, plan, sha, base_ref, maps)
     mw_path = os.path.join(root, MUST_WALK_REL)
     write_must_walk(mw_path, payload)
+    ref_mw, ref_mw_why = write_must_walk_reference(root, payload)
+    if ref_mw_why:
+        print("提醒：must-walk.json 没写进只读参考目录 _ref（%s）；本机主路径不受影响，远程打工机拿不到兜底副本" % ref_mw_why, file=sys.stderr)
     skill_rel = [os.path.relpath(s, root).replace(os.sep, "/") for s in skills]
     tpl, tpl_path = load_template()
     if not tpl:
@@ -1244,6 +1340,7 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
     account = res.get("account", "")
     engine = (engine or "").strip()
     mw_path = os.path.abspath(must_walk) if must_walk else os.path.join(root, MUST_WALK_REL)
+    mw_path = resolve_must_walk_path(mw_path, root=root)
     verdict_text = read_text(res.get("vf", ""))
     # 显式点了 --must-walk，或任务书正文提到了 must-walk.json：这一活要求必走清单，清单被删不能当旧活放行
     mw = verify_must_walk(ev, mw_path, verdict_text=verdict_text, root=root,
@@ -1254,7 +1351,7 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
             res["verdict"] = "INCONCLUSIVE"
             if res.get("raw") == "VERIFIED":
                 res["raw"] = "VERIFIED"
-    mw_data = read_must_walk(mw_path) if os.path.isfile(mw_path) else {}
+    mw_data = read_must_walk(mw_path) if os.path.isfile(mw_path) and not os.path.islink(mw_path) else {}
     mw_tier = mw_data.get("tier")   # 清单是别人交上来的：档位可能不是字符串（数组进不了 in TIER_ORDER），只认字符串
     tier_rec = (tier or "").strip() or (mw_tier if isinstance(mw_tier, str) and mw_tier in TIER_ORDER else "") or "L3"
     if chains is not None and chains.strip():
