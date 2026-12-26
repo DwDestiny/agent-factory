@@ -889,7 +889,7 @@ if exhausted:
             streak = bump_free_streak(now)
             delay = free_backoff_seconds(streak)
             recover = int(now + delay)
-            why = "免费额度用完（按机器算，当日第 {} 次，{}后重试）".format(streak, backoff_text(delay))
+            why = "免费额度用完（按机器算，UTC 当日第 {} 次，{}后重试）".format(streak, backoff_text(delay))
         else:
             recover = int(now + 3600)
             why = "限流，一小时后重试"
