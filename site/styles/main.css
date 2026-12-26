@@ -1337,22 +1337,30 @@ code, pre { font-family: var(--font-mono); }
   border-color: color-mix(in srgb, var(--pass) 55%, var(--rule-strong));
 }
 
+/* M-03 · the bar grows instead of being squeezed under the iframe on narrow screens:
+   the title wraps inside itself and the dock pill drops to a second row when needed. */
 .board-frame-bar {
-  height: 36px;
-  padding: 0 14px;
+  min-height: 36px;
+  padding: 7px 14px;
   border-bottom: 1px solid var(--rule);
   background: var(--surface-subtle);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 4px 12px;
   font-family: var(--font-mono);
   font-size: 11px;
+  line-height: 1.4;
   color: var(--muted);
 }
 
+.board-frame-bar > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+
 .board-dock-pill {
   display: inline-flex;
+  flex-shrink: 0;
+  white-space: nowrap;
   align-items: center;
   gap: 6px;
   color: var(--pass);
@@ -1432,16 +1440,23 @@ code, pre { font-family: var(--font-mono); }
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);
   font-size: 12px;
-  overflow-x: auto;
   min-width: 0;
 }
 
+/* M-05 · only the command scrolls; the copy button stays pinned outside the scroll box. */
 .step-code code {
+  flex: 1 1 auto;
+  min-width: 0;
   white-space: nowrap;
   overflow-x: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--rule-strong) transparent;
 }
-.step-code code::-webkit-scrollbar { display: none; }
+/* set by app.js syncCodeOverflow() while the command is still clipped on the right */
+.step-code.has-overflow-r code {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+}
 
 .footer {
   max-width: 1420px;
@@ -1567,6 +1582,69 @@ code, pre { font-family: var(--font-mono); }
   border-radius: 3px;
   color: var(--ink);
 }
+
+/* One project = one lead session: the only manual station on this rail is stamped "1". */
+.session-guide {
+  margin: 20px 0 22px;
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 22px;
+  padding: 22px 24px 20px 20px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--rule));
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+}
+
+.sg-stamp {
+  position: relative;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 96px;
+  height: 112px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+}
+.sg-stamp::before,
+.sg-stamp::after { content: ""; position: absolute; left: 6px; right: 6px; height: 1px; background: var(--accent); opacity: 0.32; }
+.sg-stamp::before { top: 6px; }
+.sg-stamp::after { bottom: 6px; }
+.sg-num { font-size: 64px; line-height: 1; font-weight: 700; letter-spacing: -0.04em; color: var(--accent); }
+.sg-cap { margin-top: 8px; font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.16em; color: var(--muted); white-space: nowrap; }
+
+.sg-body { min-width: 0; }
+.sg-title { margin: 6px 0 8px; font-size: 20px; line-height: 1.3; font-weight: 650; letter-spacing: -0.01em; }
+.sg-text { margin: 0; font-size: 14px; line-height: 1.6; color: var(--ink-secondary); }
+
+.sg-rail {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: max-content repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.sg-node {
+  position: relative;
+  min-width: 0;
+  padding: 10px 12px 11px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+.sg-node + .sg-node::before { content: ""; position: absolute; left: -10.5px; top: 50%; width: 10px; height: 1px; background: var(--rule-strong); }
+.sg-node.is-you { border-color: var(--accent); }
+.sg-tag { display: block; margin-bottom: 4px; font-family: var(--font-mono); font-size: 9.5px; letter-spacing: 0.12em; color: var(--muted); }
+.sg-node.is-you .sg-tag { color: var(--accent); font-weight: 600; }
+.sg-node code { display: block; font-family: var(--font-mono); font-size: 12px; color: var(--ink); white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+.sg-node code::-webkit-scrollbar { display: none; }
 
 .docs-list {
   margin: 12px 0 0;
@@ -1703,7 +1781,15 @@ code, pre { font-family: var(--font-mono); }
   .mobile-conveyor { padding: 0 12px; gap: 8px; }
   .mobile-node { width: 19px; height: 19px; font-size: 8.5px; }
   .mobile-station-tag { max-width: 86px; font-size: 9px; padding-left: 6px; }
+  .board-frame-bar { padding: 8px 12px; font-size: 10.5px; gap: 4px 10px; }
   .board-iframe { height: 560px; }
+  .step-code code { font-size: 11px; }
+  .session-guide { grid-template-columns: 1fr; gap: 14px; padding: 16px; }
+  .sg-stamp { flex-direction: row; gap: 10px; width: auto; height: 44px; padding: 0 12px; }
+  .sg-num { font-size: 30px; }
+  .sg-cap { margin-top: 0; }
+  .sg-rail { grid-template-columns: 1fr; }
+  .sg-node + .sg-node::before { left: 50%; top: -10.5px; width: 1px; height: 10px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

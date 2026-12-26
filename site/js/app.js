@@ -2,7 +2,7 @@
  * Wires horological SVG mounting, Global Cross-Viewport Continuous Transfer-Line sync,
  * 100% pure EN/ZH switching (with atomic demo-board-en.html <-> demo-board-zh.html swap),
  * Light/Dark theme sync, tactile bench triggers, keyboard shortcuts (S/E/B/O/Q/R/Space),
- * and mobile sticky micro-conveyor navigation.
+ * mobile sticky micro-conveyor navigation, and the clipped-command scroll hint (`.step-code`).
  */
 (function () {
   "use strict";
@@ -310,6 +310,8 @@
     if (motion && motion.measure) {
       window.requestAnimationFrame(function () { motion.measure(); });
     }
+    // Command boxes reflow with the translated copy button: refresh the clipped-end flag
+    window.requestAnimationFrame(syncCodeOverflow);
   }
 
   function bindCopyButtons() {
@@ -332,6 +334,43 @@
         }
       });
     });
+  }
+
+  // M-05 · scroll affordance for one-line commands (`.step-code > code`).
+  // syncCodeOverflow() is the only writer of `has-overflow-r` and is idempotent, so a scroll
+  // event racing a ResizeObserver callback just sets the same class twice.
+  var codeOverflowCleanup = null;
+
+  function syncCodeOverflow() {
+    if (!codeOverflowCleanup) return;
+    document.querySelectorAll(".step-code code").forEach(function (code) {
+      var wrap = code.parentNode;
+      if (!wrap) return;
+      var clipped = code.scrollWidth - code.clientWidth - code.scrollLeft;
+      wrap.classList.toggle("has-overflow-r", clipped > 1);
+    });
+  }
+
+  function bindCodeOverflow() {
+    var codes = document.querySelectorAll(".step-code code");
+    if (!codes.length) return;
+    var onScroll = function () { syncCodeOverflow(); };
+    var observer = typeof window.ResizeObserver === "function" ? new window.ResizeObserver(syncCodeOverflow) : null;
+    codes.forEach(function (code) {
+      code.addEventListener("scroll", onScroll, { passive: true });
+      if (observer) observer.observe(code);
+    });
+    if (!observer) window.addEventListener("resize", onScroll);
+    codeOverflowCleanup = function () {
+      codes.forEach(function (code) {
+        code.removeEventListener("scroll", onScroll);
+        if (code.parentNode) code.parentNode.classList.remove("has-overflow-r");
+      });
+      if (observer) observer.disconnect();
+      else window.removeEventListener("resize", onScroll);
+      codeOverflowCleanup = null;
+    };
+    syncCodeOverflow();
   }
 
   function bindControls() {
@@ -399,8 +438,15 @@
     motion.mount();
     bindControls();
     bindCopyButtons();
+    bindCodeOverflow();
     applyLang(currentLang);
   }
+
+  // Scroll/size listeners above are removable so an embedding host can tear the page down.
+  window.AF_app = {
+    syncCodeOverflow: syncCodeOverflow,
+    destroy: function () { if (codeOverflowCleanup) codeOverflowCleanup(); },
+  };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init);

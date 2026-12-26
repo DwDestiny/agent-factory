@@ -11,16 +11,16 @@
   <meta property="og:url" content="https://dwdestiny.github.io/agent-factory/docs/">
   <meta property="og:title" content="Documentation — Agent Factory">
   <meta property="og:description" content="Quick start, architecture, ten principles, single-agent vs factory benchmarks, and fail-closed security whitepaper for Agent Factory.">
-  <meta property="og:image" content="https://dwdestiny.github.io/agent-factory/assets/social-preview.png?v=2">
-  <meta property="og:image:secure_url" content="https://dwdestiny.github.io/agent-factory/assets/social-preview.png?v=2">
+  <meta property="og:image" content="https://dwdestiny.github.io/agent-factory/assets/social-preview.png?v=3">
+  <meta property="og:image:secure_url" content="https://dwdestiny.github.io/agent-factory/assets/social-preview.png?v=3">
   <meta property="og:image:type" content="image/png">
-  <meta property="og:image:width" content="1280">
-  <meta property="og:image:height" content="640">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Agent Factory — One lead architects. A precision line ships. Parallel git worktrees, cross-model QA, incremental CI.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Documentation — Agent Factory">
   <meta name="twitter:description" content="Quick start, architecture, ten principles, single-agent vs factory benchmarks, and fail-closed security whitepaper for Agent Factory.">
-  <meta name="twitter:image" content="https://dwdestiny.github.io/agent-factory/assets/social-preview.png?v=2">
+  <meta name="twitter:image" content="https://dwdestiny.github.io/agent-factory/assets/social-preview.png?v=3">
   <meta name="twitter:image:alt" content="Agent Factory — One lead architects. A precision line ships. Parallel git worktrees, cross-model QA, incremental CI.">
   <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
   <link rel="stylesheet" href="../styles/tokens.css">
@@ -99,6 +99,20 @@ fac start
 fac board --serve</code></pre>
             <button id="btn-copy-qs" class="copy-btn docs-pre-copy" type="button" data-d="qs.copy">Copy</button>
           </div>
+          <aside class="session-guide" aria-labelledby="sg-title">
+            <div class="sg-stamp" aria-hidden="true"><span class="sg-num">1</span><span class="sg-cap" data-d="sg.cap">SESSION</span></div>
+            <div class="sg-body">
+              <p class="docs-eyebrow is-alarm" data-d="sg.eyebrow">ONE PROJECT &middot; ONE LEAD SESSION</p>
+              <h2 id="sg-title" class="sg-title" data-d="sg.title">A complete project needs only one lead session</h2>
+              <p class="sg-text" data-d="sg.text">Open **one lead session** in your only main repository and keep it running. Every new feature, rework and release iterates in that same session: no extra sessions to juggle, no repeated clones, no hand-built git worktrees.</p>
+              <ul class="sg-rail">
+                <li class="sg-node is-you"><span class="sg-tag" data-d="sg.you">YOU RUN</span><code>fac add &amp;&amp; fac pump</code></li>
+                <li class="sg-node"><span class="sg-tag" data-d="sg.auto">FACTORY RUNS</span><span data-d="sg.n2">Parallel worktrees, built automatically</span></li>
+                <li class="sg-node"><span class="sg-tag" data-d="sg.auto">FACTORY RUNS</span><span data-d="sg.n3">Cross-model QA on every worktree</span></li>
+                <li class="sg-node"><span class="sg-tag" data-d="sg.auto">FACTORY RUNS</span><span data-d="sg.n4">Merged, then worktrees cleaned up</span></li>
+              </ul>
+            </div>
+          </aside>
           <p data-d="qs.free">Need zero-cost parallel workers? Install OpenCode (no sign-in required, default free model <code>opencode/deepseek-v4.1-flash-free</code>) and leave engine names out of briefs so the dispatcher routes automatically.</p>
         </section>
 
@@ -195,6 +209,15 @@ fac board --serve</code></pre>
           "qs.copy": "Copy",
           "qs.copied": "Copied",
           "qs.free": "Need zero-cost parallel workers? Install OpenCode (no sign-in required, default free model `opencode/deepseek-v4.1-flash-free`) and leave engine names out of briefs so the dispatcher routes automatically.",
+          "sg.cap": "SESSION",
+          "sg.eyebrow": "ONE PROJECT · ONE LEAD SESSION",
+          "sg.title": "A complete project needs only one lead session",
+          "sg.text": "Open **one lead session** in your only main repository and keep it running. Every new feature, rework and release iterates in that same session: no extra sessions to juggle, no repeated clones, no hand-built git worktrees.",
+          "sg.you": "YOU RUN",
+          "sg.auto": "FACTORY RUNS",
+          "sg.n2": "Parallel worktrees, built automatically",
+          "sg.n3": "Cross-model QA on every worktree",
+          "sg.n4": "Merged, then worktrees cleaned up",
           "arch.eyebrow": "DOC-02 · ARCHITECTURE",
           "arch.h": "Architecture & Ten Principles",
           "arch.p": "Agent Factory enforces a strict separation between direction and execution: one high-reasoning lead defines goals, writes verifiable briefs, and approves merges; parallel workers execute inside isolated git worktrees; independent models review and verify every change.",
@@ -262,6 +285,15 @@ fac board --serve</code></pre>
           "qs.copy": "复制",
           "qs.copied": "已复制",
           "qs.free": "想零成本接入免费工人？安装 OpenCode（免登录，默认免费模型 `opencode/deepseek-v4.1-flash-free`），任务书引擎留空即可由调度室自动派单。",
+          "sg.cap": "主控会话",
+          "sg.eyebrow": "一个项目 · 一个主控会话",
+          "sg.title": "一个完整项目，只需要开 1 个主控会话",
+          "sg.text": "在唯一的主仓里开 **1 个主控会话** 并让它持续运行。之后所有新功能、返工与发版都在这同一个会话里持续迭代——不需要手动多开会话、重复克隆仓库或手建 git worktree。",
+          "sg.you": "你只管",
+          "sg.auto": "工厂自动",
+          "sg.n2": "并行 worktree 自动建",
+          "sg.n3": "每个 worktree 跨模型验收",
+          "sg.n4": "自动合并，worktree 自动清",
           "arch.eyebrow": "文档 02 · 架构原理",
           "arch.h": "架构原理与核心原则",
           "arch.p": "Agent Factory 严格分离“拍板把关”与“并行施工”：最强模型主管负责定目标、拆零重叠任务书、把控验收与合并；工人池在隔离 git worktree 并行编码；独立异族模型交叉审验并留证。",
@@ -433,5 +465,6 @@ fac board --serve</code></pre>
       setupScrollSpy();
     })();
   </script>
+<script defer src="../js/analytics.js"></script>
 </body>
 </html>
