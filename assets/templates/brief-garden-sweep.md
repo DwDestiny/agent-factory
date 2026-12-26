@@ -2,7 +2,7 @@
 
 只读，不改仓/不提交/不联网/不起智能体；产出写到 <产出>。
 
-材料（自 <上次> 起全读）：`_tmp/factory/*/out-*/stdout.txt`；`git log origin/main --since="<上次>"`；**线上证据**（最重要）<线上证据>；CHANGELOG；台账 <台账路径>。
+材料（自 <上次> 起全读）：`_tmp/factory/*/out-*/stdout.txt`；`git log origin/<主线> --since="<上次>"`；**线上证据**（最重要）<线上证据>；CHANGELOG；台账 <台账路径>。
 
 1. 归入台账类或提新类（类名、错处、记录）；同异常单列。
 2. 拦法又漏标“拦法失效”；对照合并列 `.agents/skills/verify-*` 地图漏写/写错；流程草归类。
