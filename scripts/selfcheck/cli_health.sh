@@ -1380,3 +1380,18 @@ b="$(sw2)"; so2="$(cat "$T/sw2.out")"
 ok "v015b2-garden-gates 返工：fac swept 照真实台账表格读，表格行只看状态列，「出现记录」里一串历史提交哈希不再抵掉挂账：状态栏“待园丁 PR”、最近 4 次巡园都点名的新91/新92 和列表行的新97 列进挂账清单；状态栏带 PR #208（新93）、带提交号（新94）、点名不够 3 次（新95）、列表行状态后带 PR 号（新98）的不列；状态栏补上 PR 号 / 提交号后退 0 不再报" "$r"
 if [ -f "$T/wsave2/weeds.md" ]; then cp "$T/wsave2/weeds.md" .factory/weeds.md; else rm -f .factory/weeds.md; fi
 rm -rf "_tmp/factory/$SLN2" "$T/wsave2"
+
+# 38. v015b2-garden-gates 返工：.factory/evidence.sh 保留占用里“最久的一条”取 held_ts 最早的那条（不是最新的）；idle（工人停干净、只剩远程目录）的登记不算“主人还活着”，
+#     单列“只剩目录待收 idle N 条”；主人已死的也不算；别的项目的只进“本机全部项目”。负向核对见 A3 撤修：退回 max(oldest, ts)，“最久”就成了 1 分钟那条，这条就红
+EV2="$T/ev2"; mkdir -p "$EV2/scripts" "$EV2/.factory" "$HOME/.config/factory/leases"; cp "$H/.factory/evidence.sh" "$EV2/.factory/"
+NOW2="$(date +%s)"
+printf '{"held":"拉不回","project":"ev2","job":"jo","pid":%s,"held_ts":%s}\n' "$$" "$((NOW2 - 86400))" > "$HOME/.config/factory/leases/l-old"
+printf '{"held":"拉不回","project":"ev2","job":"jn","pid":%s,"held_ts":%s}\n' "$$" "$((NOW2 - 60))" > "$HOME/.config/factory/leases/l-new"
+printf '{"held":"只剩目录","project":"ev2","job":"ji","pid":%s,"held_ts":%s,"idle":true}\n' "$$" "$((NOW2 - 600))" > "$HOME/.config/factory/leases/l-idle"   # pid 还活着也不算：idle 的主人早停了
+printf '{"held":"没人管","project":"ev2","job":"jd","pid":2147483647,"held_ts":%s}\n' "$((NOW2 - 300))" > "$HOME/.config/factory/leases/l-dead"   # 这个进程号不存在：主人已死
+printf '{"held":"别的项目","project":"other","job":"jx","pid":%s,"held_ts":%s}\n' "$$" "$((NOW2 - 30))" > "$HOME/.config/factory/leases/l-other"
+( cd / && FAC_PROJECT_ROOT="$EV2" TMPDIR="$T" bash "$EV2/.factory/evidence.sh" > "$T/ev2.out" 2>&1 ); a=$?
+[ "$a" = 0 ] && has "$(cat "$T/ev2.out")" '保留着的占用：本项目 4 条（登记的主人还活着的 2 条，只剩目录待收 idle 1 条）；本机全部项目 5 条，最久的一条保留了 24 小时'; r=$?
+[ "$r" = 0 ] || { echo "--evidence 最久/idle a=$a--"; grep -n '保留着的占用' "$T/ev2.out" | cut -c1-200; }
+ok "v015b2-garden-gates 返工：.factory/evidence.sh 保留占用里“最久的一条”取 held_ts 最早的（24 小时前那条，不是 1 分钟前的）；idle 的登记不算“主人还活着”、单列“只剩目录待收 idle 1 条”，主人已死的也不算，别的项目的只进“本机全部项目”" "$r"
+rm -rf "$HOME/.config/factory/leases" "$EV2"

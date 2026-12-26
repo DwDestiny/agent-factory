@@ -86,8 +86,8 @@ bucket("主桶文字（SKILL.md + references/ + assets/templates/）", main_n, 3
 bucket("开工前几步的文字（references/plan + assets/templates/plan）", plan_n, 16000)
 # 3. 保留着的占用（leases/ 里 held 有值的登记）：只数数量和保留了多久，不打场所名、连接名、路径
 leases = os.path.join(cfg, "leases")
-held_all = held_proj = held_live = 0
-oldest = 0
+held_all = held_proj = held_live = held_idle = 0
+oldest = 0   # 本项目保留得最久的那条的 held_ts：取最早的（取最晚的就成“最近的一条”了）
 for path in glob.glob(os.path.join(leases, "*")):
     name = os.path.basename(path)
     if name.startswith(".") or name == "queue" or name.endswith(".tmp") or not os.path.isfile(path):
@@ -101,22 +101,25 @@ for path in glob.glob(os.path.join(leases, "*")):
     held_all += 1
     if row.get("project") == os.path.basename(root):
         held_proj += 1
-        try:
-            pid = int(row.get("pid") or 0)
-            live = bool(row.get("idle")) or (pid > 0 and os.kill(pid, 0) is None)
-        except (OSError, ValueError, TypeError):
-            live = False
-        held_live += 1 if live else 0
+        if row.get("idle"):   # 工人早停干净、只剩远程目录：主人不算活着，单列一个数
+            held_idle += 1
+        else:
+            try:
+                pid = int(row.get("pid") or 0)
+                live = pid > 0 and os.kill(pid, 0) is None
+            except (OSError, ValueError, TypeError):
+                live = False
+            held_live += 1 if live else 0
         ts = row.get("held_ts")
-        if isinstance(ts, (int, float)):
-            oldest = max(oldest, ts)
+        if isinstance(ts, (int, float)) and ts > 0:
+            oldest = ts if not oldest else min(oldest, ts)
 if not os.path.isdir(leases):
     say("保留着的占用：本机没有 leases 目录（这台机器没派过活），无数据")
 elif not held_all:
     say("保留着的占用：0 条（本机 leases/ 里没有带 held 的登记）")
 else:
     extra = "，最久的一条保留了 " + age(oldest) if oldest else ""
-    say("保留着的占用：本项目 %d 条（登记的主人还活着的 %d 条）；本机全部项目 %d 条%s" % (held_proj, held_live, held_all, extra))
+    say("保留着的占用：本项目 %d 条（登记的主人还活着的 %d 条%s）；本机全部项目 %d 条%s" % (held_proj, held_live, "，只剩目录待收 idle %d 条" % held_idle if held_idle else "", held_all, extra))
 # 4. _tmp/factory/ 最近几件活：活名、状态、多久以前动过；队列和等额度只数个数
 fd = os.path.join(root, "_tmp", "factory")
 running = os.path.join(fd, "running")
