@@ -335,6 +335,96 @@ r=$?; [ "$r" = 0 ] || echo "--4s--"
 ok "fac run 传文件、开跑连不上时冷却走探测同一个判断：心跳新鲜或主控机太忙就不冷却，别的失败照旧冷却" "$r"
 rm -rf "$HOME/.config/factory/leases" "$HOME/.config/factory/probe" "$T/vroot"
 
+# 4t. SSH ControlMaster 本机复用套接字自愈：真实 Unix 域套接字当受控 ControlPath；假 ssh 第一次见到它就对远程命令吐 mux 错、退 255。
+#     正例：驱动清掉坏 sock 后同一条远程命令只原地重试 1 次，stdout 连 NUL 都原样透传；第二次还是 mux 错也不会有第三次。
+#     （负向核对：撤掉 rsh_t 的自愈，正例第一次 255 直接失败、计数只有 1，红；重试不写次数上限，ALWAYS 那条计数变 3，红）
+MB="$T/muxbin"; mkdir -p "$MB"
+cat > "$MB/ssh" <<'E'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-G" ]; then printf 'controlpath %s\ncontrolmaster auto\n' "${MUX_TEST_CP:-none}"; exit 0; fi
+last=""
+for a in "$@"; do last="$a"; done
+case " $* " in *" -O exit "*) exit 0;; esac
+case "$last" in
+'echo FAC-ALIVE-OK')
+  if [ -n "${MUX_TEST_ALIVE_MUX:-}" ] && [ -S "${MUX_TEST_CP:-/nonexistent}" ]; then echo 'mux_client_request_session: send fds failed' >&2; exit 255; fi
+  echo FAC-ALIVE-OK; exit 0;;
+*base64*)
+  echo x >> "$MUX_TEST_COUNT"
+  n=$(wc -l < "$MUX_TEST_COUNT" | tr -d ' ')
+  if [ -n "${MUX_TEST_CONNREF:-}" ]; then echo 'ssh: connect to host muxh port 22: Connection refused' >&2; exit 255; fi
+  if [ -n "${MUX_TEST_RC1:-}" ]; then echo 'remote command failed' >&2; exit 1; fi
+  fail=0
+  [ -n "${MUX_TEST_ALWAYS:-}" ] && fail=1
+  if [ "$n" = 1 ]; then [ -n "${MUX_TEST_FORCE_FIRST:-}" ] && fail=1; fi
+  [ -S "${MUX_TEST_CP:-/nonexistent}" ] && fail=1
+  if [ "$fail" = 1 ]; then echo 'mm_send_fd: sendmsg(2): Broken pipe' >&2; echo 'mux_client_request_session: send fds failed' >&2; exit 255; fi
+  printf 'mux-out\000end\n'; exit 0;;
+*) exit 1;;
+esac
+E
+chmod +x "$MB/ssh"
+mux_sock() { python3 - "$1" <<'PYMUXSOCK'
+import socket,sys
+s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.close()
+PYMUXSOCK
+}
+mux_run() { env PATH="$MB:$PB:$PATH" FAC_HOST=muxh FAC_PLACE_CONN= FAC_PLACE_CONNECT= FAC_JOB=muxj FAC_ENGINE=enga FAC_WORKTREE="$T/r" FAC_BRIEF="$T/body" FAC_OUT="$T/muxout" FAC_PROJECT_ROOT="$T/r" FAC_BASE=main FAC_SSH_TIMEOUT=5 FAC_ALIVE_TIMEOUT=2 MUX_TEST_CP="$1" MUX_TEST_COUNT="$2" MUX_TEST_FORCE_FIRST="${MUX_TEST_FORCE_FIRST:-}" MUX_TEST_ALWAYS="${MUX_TEST_ALWAYS:-}" MUX_TEST_CONNREF="${MUX_TEST_CONNREF:-}" MUX_TEST_RC1="${MUX_TEST_RC1:-}" MUX_TEST_ALIVE_MUX="${MUX_TEST_ALIVE_MUX:-}" bash "$H/scripts/drivers/remote.sh" poll > "$3.stdout" 2> "$3.stderr"; }
+MUXD="$T/muxd"; mkdir -p "$MUXD"
+SOCK="$MUXD/ctl"; mux_sock "$SOCK"; mksock=$?
+: > "$MUXD/c-pos"; mux_run "$SOCK" "$MUXD/c-pos" "$MUXD/pos"; prc=$?
+printf 'mux-out\000end\n' > "$MUXD/expect"; cntpos=$(wc -l < "$MUXD/c-pos" | tr -d ' ')
+[ "$mksock" = 0 ] && [ "$prc" = 0 ] && [ "$cntpos" = 2 ] && [ ! -e "$SOCK" ] && cmp -s "$MUXD/expect" "$MUXD/pos.stdout" && grep -q 'ssh 本机复用套接字故障' "$MUXD/pos.stderr"; r=$?
+ok "SSH mux 自愈正例：坏 ControlSocket 是真实 Unix 域套接字时，首次 mux_client_request_session/send fds failed 退 255 后清掉受控 sock，同一条命令只重试 1 次且 stdout 字节级原样透传" "$r"
+mux_sock "$SOCK"; : > "$MUXD/c-always"; MUX_TEST_ALWAYS=1 mux_run "$SOCK" "$MUXD/c-always" "$MUXD/always"; arc=$?; unset MUX_TEST_ALWAYS
+cntalways=$(wc -l < "$MUXD/c-always" | tr -d ' ')
+[ "$arc" != 0 ] && [ "$cntalways" = 2 ]; ok "SSH mux 自愈上限：第二次仍是本机 mux 错时收手，假 ssh 正好被调 2 次，绝不重跑第 3 次" $?
+
+# 4u. mux_clean_sock 安全边界：软链接（哪怕指向真套接字）、普通文件、越出受控目录的真套接字都拒绝删，目标完好并打清楚告警；
+#     ensure_alive 第一次验活失败也会同步清掉僵死坏 sock 再重建。（负向核对：软链接照删、普通文件照删、/tmp 外不核边界，对应目标消失，红）
+REG="$MUXD/regular"; printf x > "$REG"; : > "$MUXD/c-reg"; MUX_TEST_FORCE_FIRST=1 mux_run "$REG" "$MUXD/c-reg" "$MUXD/reg"; rgrc=$?; unset MUX_TEST_FORCE_FIRST
+[ "$rgrc" = 0 ] && [ -f "$REG" ] && grep -q '不是本机 Unix 域套接字' "$MUXD/reg.stderr"; r1=$?
+REALSOCK="$MUXD/realsock"; mux_sock "$REALSOCK"; LINKSOCK="$MUXD/linksock"; ln -s "$REALSOCK" "$LINKSOCK"
+: > "$MUXD/c-link"; mux_run "$LINKSOCK" "$MUXD/c-link" "$MUXD/link"; lrc=$?; cntlink=$(wc -l < "$MUXD/c-link" | tr -d ' ')
+[ "$lrc" != 0 ] && [ "$cntlink" = 2 ] && [ -L "$LINKSOCK" ] && [ -S "$REALSOCK" ] && grep -q '软链接' "$MUXD/link.stderr"; r2=$?
+mkdir -p "$H/_tmp"; OUTD="$(mktemp -d "$H/_tmp/mxs.XXXXXX" 2>/dev/null)"; mko=$?; orc=1; cntout=0
+if [ "$mko" = 0 ] && mux_sock "$OUTD/s"; then : > "$MUXD/c-out"; mux_run "$OUTD/s" "$MUXD/c-out" "$MUXD/out"; orc=$?; cntout=$(wc -l < "$MUXD/c-out" | tr -d ' '); fi
+[ "$mko" = 0 ] && [ "$orc" != 0 ] && [ "$cntout" = 2 ] && [ -S "$OUTD/s" ] && grep -q '不在受控目录内' "$MUXD/out.stderr"; r3=$?
+[ -z "$OUTD" ] || { rm -f "$OUTD/s"; rmdir "$OUTD" 2>/dev/null || :; }
+mux_sock "$SOCK"; : > "$MUXD/c-alive"; MUX_TEST_ALIVE_MUX=1 mux_run "$SOCK" "$MUXD/c-alive" "$MUXD/alive"; alrc=$?; unset MUX_TEST_ALIVE_MUX
+cntalive=$(wc -l < "$MUXD/c-alive" | tr -d ' ')
+[ "$alrc" = 0 ] && [ "$cntalive" = 1 ] && [ ! -e "$SOCK" ] && grep -q '已重建' "$MUXD/alive.stderr"; r4=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ] && [ "$r4" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--4u r=$r1$r2$r3$r4 rc=$rgrc/$lrc/$orc/$alrc--"; cat "$MUXD/reg.stderr" "$MUXD/link.stderr" "$MUXD/out.stderr" "$MUXD/alive.stderr" 2>/dev/null; }
+ok "SSH mux 清理安全边界：普通文件、软链接（指向真套接字）和越出受控目录的套接字都拒绝删除且目标完好；ensure_alive 首次验活失败同步清坏 sock 后重建" "$r"
+
+# 4v. 非本机 mux 错误绝不重跑：远端命令退 1、或退 255 但 stderr 只是 Connection refused 时，假 ssh 都只被调 1 次（防非幂等远程命令跑两遍）
+: > "$MUXD/c-ref"; MUX_TEST_CONNREF=1 mux_run "$MUXD/no-sock" "$MUXD/c-ref" "$MUXD/ref"; crc=$?; unset MUX_TEST_CONNREF
+: > "$MUXD/c-rc1"; MUX_TEST_RC1=1 mux_run "$MUXD/no-sock" "$MUXD/c-rc1" "$MUXD/rc1"; e1rc=$?; unset MUX_TEST_RC1
+cntref=$(wc -l < "$MUXD/c-ref" | tr -d ' '); cntrc1=$(wc -l < "$MUXD/c-rc1" | tr -d ' ')
+[ "$crc" != 0 ] && [ "$e1rc" != 0 ] && [ "$cntref" = 1 ] && [ "$cntrc1" = 1 ] && ! grep -q 'ssh 本机复用套接字故障' "$MUXD/ref.stderr" && ! grep -q 'ssh 本机复用套接字故障' "$MUXD/rc1.stderr"; r=$?
+ok "非 mux 错误不重跑：退 1 或退 255 但只是 Connection refused 时 rsh_t 都只调用 1 次假 ssh，绝不把非幂等远程命令跑第二遍" "$r"
+
+# 4w. places.py 冷却判定：本机 mux 特征先豁免，真实 Connection refused（无近期心跳、主控不忙）照旧冷却
+#     （负向核对：撤掉 log_is_local_mux_failure 豁免，前三条 cool 变 True，红；放宽到 Connection refused，最后一条 cool 变 False，红）
+rm -rf "$HOME/.config/factory/leases" "$HOME/.config/factory/probe"; mkdir -p "$HOME/.config/factory/leases"
+python3 - "$H" <<'PYCM'
+import os,sys
+sys.path.insert(0,sys.argv[1]+"/scripts")
+import places
+os.environ["FAC_SELF_STEAL"]="0"
+note="本机 ssh 复用套接字故障，不是这台机器的问题，不冷却"
+samples=["mm_send_fd: sendmsg(2): Broken pipe","mux_client_request_session: send fds failed","ssh 本机复用套接字故障：已清理后重试","ControlSocket /tmp/x already exists"]
+assert all(places.log_is_local_mux_failure(x) for x in samples)
+assert not places.log_is_local_mux_failure("ssh: connect to host fh port 22: Connection refused")
+V=places.stage_failure_verdict
+assert all(V("fh",x,255,"","push")=={"cool":False,"note":note} for x in samples)
+assert V("fh","ssh: connect to host fh port 22: Connection refused",255,"","push")=={"cool":True,"note":""}
+PYCM
+r=$?; [ "$r" = 0 ] || echo "--4w--"
+ok "places.py 不误冷却：mm_send_fd/mux_client_request_session/ssh 本机复用套接字故障/ControlSocket 都 cool=False；真实 Connection refused 无心跳且主控不忙仍 cool=True" "$r"
+rm -rf "$HOME/.config/factory/leases"
+
 # 4b. 动态项 2 分钟、静态项 24 小时分开缓存；表里写探测时间（负向核对：整份冻 24 小时不会重探，动静态一起刷会把 4 核变成 99 核，都不对）
 mkprobe 'pcache host fh'
 PCPU=4 PMEMFREE=8 PNET=ok PNODE=no PL --now > /dev/null 2>&1
