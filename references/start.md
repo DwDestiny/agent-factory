@@ -1,6 +1,6 @@
 # 开工
 
-`fac start [--json] [--小活] [--status]` 一次一步重跑幂等；停哪步照做（`scripts/start.py`）；`--status` 只读不写文件，随时看开工各步与规划四步进度，代替 `fac start`。
+`fac start [--json] [--小活] [--status]` 一次一步、重跑幂等；停哪步照做（`scripts/start.py`）；`--status` 只读，看开工与规划四步进度，代替 `fac start`。
 
 | 编号 | 做什么 | 过了的样子 |
 |---|---|---|
@@ -13,9 +13,7 @@
 | P5 | 验收手段 | `.agents/skills/verify-*` 过 `verify-check.sh` |
 | P6 | 试跑一件 | 自动派最小真活到审、验、CI 走完 |
 
-有 `.github/workflows/` 时 `fac ci init` 建 CI Skill/预算；推前/改工作流 `fac ci precheck && fac ci check`（`assets/commands/factory-ci.md`）。
-
-`--小活` 只核 M1 M2 P1 P3，只许一件不发版。拆活照 `fac split`。开工闸只认用户原话（`--user <原话>`，记 `bypass.tsv`）和 `FAC_URGENT`；老项目已拦。模板 `assets/templates/goal.md` / `assets/examples/goal.md`、`assets/templates/plan/versions.md` / `assets/examples/versions.md`。
+`--小活` 只核 M1 M2 P1 P3，限一件不发版；拆活照 `fac split`。开工闸只认用户原话 `--user <原话>`（记 `bypass.tsv`）和 `FAC_URGENT`，老项目已拦。模板 `assets/templates/goal.md`/`assets/examples/goal.md`、`assets/templates/plan/versions.md`/`assets/examples/versions.md`。
 
 ## 第一道审查：清楚吗
-新项目/换方向/开新活做，小活不做。有 `.factory/plan/` 抄 `goal.md`，问法照 `references/plan/rules.md` 第 2 条；照模板戳一遍/走歪一遍/换家复述，不对就改；对得上、用户点头、`fac goal` 过才过。老项目看主线、未合分支、台账。
+新项目/换方向/新活做，小活不做。有 `.factory/plan/` 抄 `goal.md`，问法照 `references/plan/rules.md` 第 2 条；照模板戳/走歪/换家复述一遍，不对就改；对得上、用户点头、`fac goal` 过才过。老项目看主线、未合分支、台账。
