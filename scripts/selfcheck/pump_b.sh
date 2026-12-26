@@ -174,12 +174,13 @@ rm -rf .factory/queue .factory/pump
 
 # 44b. 自己常驻的泵（不带 --step，兜底 60 秒）：有活在等额度、又没东西可派时打一行在等什么（哪件、为什么、几点），原因不变不重复；
 #     不算叫醒、不退出；重置到点就派（不等满兜底），派完照常收尾退出
-#     （负向核对：pump 不睡到重置点，pwaitq 要等满 60 秒兜底才派，“重置后 10 秒内”红；say_waiting 每轮都打，“只打一次”红）
+#     （负向核对：pump 不睡到重置点，pwaitq 要等满 60 秒兜底才派，“重置后 12 秒内”红；say_waiting 每轮都打，“只打一次”红）
+#     重置点放在 8 秒后、收尾限 12 秒：留足泵启动（慢速 macOS CI 上启动就要好几秒，放 2 秒会一启动就过期），又远小于 60 秒兜底
 rm -rf .factory/queue .factory/pump _tmp/factory/pwaitq _tmp/wt-pwaitq; mkdir -p .factory/queue/pwaitq "$HOME/.config/factory/quota"
 printf '角色：调研\n引擎：zcode 只有那家能做\n资源：cpu=0.5 mem=1\n\n# 任务\n' > .factory/queue/pwaitq/brief.md
 pres="$(python3 - "$HOME/.config/factory/quota/zcode.json" <<'PYQW'
 import datetime, json, sys, time
-reset = int(time.time()) + 2
+reset = int(time.time()) + 8
 iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
 print(reset)
@@ -191,7 +192,7 @@ sleep 2   # 兜底里多待两秒：原因没变不该再打，也不该退出
 grep -q '等 zcode 的额度恢复' "$T/pumpw.out" && grep -q '重置' "$T/pumpw.out" && [ "$(grep -c '^在等：' "$T/pumpw.out")" = 1 ]; b=$?
 kill -0 "$PUMPPID" 2>/dev/null && [ ! -e _tmp/factory/pwaitq/out-zcode/rc ] && ! grep -q '^叫醒：' "$T/pumpw.out"; c=$?
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 200; d=$?; te=$(date +%s); stop_pump
-[ $(( te - pres )) -le 5 ]; e=$?
+[ $(( te - pres )) -le 12 ]; e=$?
 grep -q '派：pwaitq（zcode，调研）' "$T/pumpw.out" && [ -f _tmp/factory/pwaitq/out-zcode/rc ] && grep -q '^叫醒：' "$T/pumpw.out"; f=$?
 rm -rf .factory/queue .factory/pump _tmp/factory/pwaitq _tmp/wt-pwaitq "$HOME/.config/factory/quota/zcode.json"
 [ "$a$b$c$d$e$f" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--44b 在等=$a 一行=$b 没退=$c 收尾=$d 秒数=$(( te - pres ))（重置 ${pres}） 派出=$f--"; cat "$T/pumpw.out" | head -30; }
@@ -488,7 +489,9 @@ case "$tab_out" in *PTABOK*) tab_ok=0;; (*) tab_ok=1;; esac
 ok "#171 --drop 取消验收不写 ready；同名重入队清旧标记并保留新任务书、验收通过后才放行" $(( tab_rc | tab_ok ))
 
 # 52. CI 归档收口：第二轮 CI 中途被杀（等同 --drop 打断）时，顶层 stdout.txt 是本轮占位并指向真实归档日志；
-#     上一轮 result.json/stdout.txt/rc/round/ci.log/check.log 同批进 old/，归档结果表里的 out-ci/ci.log、out-ci/check.log 全部改指真实存在文件
+#     上一轮 result.json/stdout.txt/rc/round/ci.log/check.log 同批进 old/，归档结果表里的 out-ci/ci.log、out-ci/check.log 全部改指真实存在文件；
+#     只改完整的路径段：前缀相同却是别的文件的 out-ci/ci.log.bak（结果表里的字段、磁盘上的文件）原样保留
+#     （负向核对：_rewrite_ci_log_refs 改回子串 str.replace，backup 字段被改成 out-ci/old/<ts>-ci.log.bak，bak 断言红）
 ciarc_out="$(python3 - "$H" "$T" <<'PYCIARC' 2>&1
 import json, os, re, shutil, subprocess, sys, tempfile, time
 H, T = sys.argv[1], sys.argv[2]
@@ -511,11 +514,14 @@ try:
     out = os.path.join(root, "_tmp", "factory", job, "out-ci")
     os.makedirs(out, exist_ok=True)
     rel = "_tmp/factory/%s/out-ci" % job
+    bak_text = "上一轮 CI 日志的备份\n"
     res = {"v": 1, "status": "FAIL", "why": "失败日志：%s/ci.log" % rel,
-           "notes": "日志在 %s/check.log" % rel, "log": "%s/ci.log" % rel, "evidence": "%s/ci.log" % rel}
+           "notes": "日志在 %s/check.log" % rel, "log": "%s/ci.log" % rel, "evidence": "%s/ci.log" % rel,
+           "backup": "%s/ci.log.bak" % rel}   # 和本轮日志前缀相同、却是别的文件：改指针时不许碰
     open(os.path.join(out, "result.json"), "w", encoding="utf-8").write(json.dumps(res, ensure_ascii=False) + "\n")
     for name, data in [("ci.log", "第一轮 CI 日志\n"), ("check.log", "第一轮本地检查\n"), ("stdout.txt", "第一轮输出\n"), ("rc", "1\n"), ("round", "ci-oldround\n")]:
         open(os.path.join(out, name), "w", encoding="utf-8").write(data)
+    open(os.path.join(out, "ci.log.bak"), "w", encoding="utf-8").write(bak_text)
     proc = subprocess.Popen([sys.executable, os.path.join(H, "scripts", "pump.py"), "--ci", root, thing, "--root", root], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     deadline, txt = time.time() + 3, ""
     while time.time() < deadline:
@@ -547,6 +553,11 @@ try:
     prefixes = {pref(x, suf) for x, suf in [(ar_res, "result.json"), (ar_ci, "ci.log"), (ar_chk, "check.log"), (ar_out, "stdout.txt"), (ar_rc, "rc"), (ar_round, "round")]}
     assert len(prefixes) == 1, prefixes
     arch = json.load(open(os.path.join(old, ar_res), encoding="utf-8"))
+    # 完整的 out-ci/ci.log、out-ci/check.log 改指同批归档文件（相对 root 的真实路径）；out-ci/ci.log.bak 一个字不动
+    assert arch["log"] == rel + "/old/" + ar_ci and arch["evidence"] == rel + "/old/" + ar_ci, arch   # 只换 out-ci/<日志> 那一段，前面的目录照旧
+    assert arch["why"] == "失败日志：" + rel + "/old/" + ar_ci and arch["notes"] == "日志在 " + rel + "/old/" + ar_chk, arch
+    assert arch["backup"] == res["backup"] and "out-ci/old/" not in arch["backup"], ("out-ci/ci.log.bak 被当成 out-ci/ci.log 改了", arch)
+    assert open(os.path.join(out, "ci.log.bak"), encoding="utf-8").read() == bak_text, "磁盘上的 ci.log.bak 被动过"
     def strings(x):
         if isinstance(x, dict):
             for v in x.values():
@@ -557,7 +568,8 @@ try:
         elif isinstance(x, str):
             yield x
     alltxt = "\n".join(strings(arch)) + "\n" + txt
-    assert "out-ci/ci.log" not in alltxt and "out-ci/check.log" not in alltxt, alltxt
+    live = re.compile(r"(?<![A-Za-z0-9_\-])out-ci[\\/](?:ci|check)\.log(?![A-Za-z0-9_.\-/\\])")   # 完整的一个路径段才算还指着本轮：ci.log.bak 不算
+    assert not live.search(alltxt), alltxt
     refs = []
     for s in list(strings(arch)) + [txt]:
         refs += re.findall(r"(?:_tmp/factory/[^\s、，。；]+?/)?out-ci/old/[^\s、，。；]+", s)
@@ -578,9 +590,11 @@ case "$ciarc_out" in *CIARCHOK*) ciarc_ok=0;; (*) ciarc_ok=1;; esac
 ok "CI 归档收口：第二轮中途打断后顶层 stdout 是本轮占位且归档日志路径真实存在，六件同批归档、归档 result.json 不留 out-ci/ci.log/check.log 悬空指针" $(( ciarc_rc | ciarc_ok ))
 
 # 53. FAC_AUTO_REWORK：on/1/true 开、off/0/false/空关；=1 自动返工严格一轮，未改任务书不二次自动返工；
-#     主控改过任务书重派的作者轮收活时清掉旧 auto_rework 标记、恢复 plan.auto 资格；=0 恒不自动入队
+#     主控改过任务书重派的作者轮收活时清掉旧 auto_rework 标记、恢复 plan.auto 资格；=0 恒不自动入队；
+#     自动入队那行日志说的是实际生效的值（命令行带的 1、项目配置写的 true），不再写死 =on
+#     （负向核对：conclude 的日志改回写死 FAC_AUTO_REWORK=on，log1/log2 里没有 =1、=true，红）
 arauto_out="$(python3 - "$H" "$T" <<'PYARAUTO' 2>&1
-import os, shutil, subprocess, sys, tempfile, time
+import contextlib, io, os, shutil, subprocess, sys, tempfile, time
 H, T = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.path.join(H, "scripts"))
 import pump
@@ -624,18 +638,22 @@ try:
         plan["steps"]["审查"]["status"] = "FAIL"
         plan["steps"]["审查"]["why"] = "审查问题：还不对"
         plan["steps"]["审查"]["problems"] = ["审查问题：还不对"]
+        buf = io.StringIO()
         try:
-            pump.conclude(root, st, job, True)
+            with contextlib.redirect_stdout(buf):
+                pump.conclude(root, st, job, True)
         except pump.Wake:
             pass
+        return buf.getvalue()
     os.environ["FAC_AUTO_REWORK"] = "1"
     job = "arauto1"
     wt, fd, out = make_job(job)
     brief = "角色：作者\n资源：cpu=0.1 mem=0.1\n# 初稿\n"
     assert run_author(job, wt, fd, out, brief).get("auto") is True
-    fail_conclude(job)
+    log1 = fail_conclude(job)
     qb = os.path.join(root, ".factory", "queue", job, "brief.md")
     assert os.path.isfile(qb) and job in (st.get("auto_rework") or {}), (qb, st.get("auto_rework"))
+    assert "FAC_AUTO_REWORK=1：返工任务书已自动入队（第 1 轮）" in log1 and "FAC_AUTO_REWORK=on" not in log1, ("自动入队日志没照实际生效的 1 说", log1)
     auto_text = open(qb, encoding="utf-8").read()
     pump.dequeue(root, job)
     assert run_author(job, wt, fd, out, auto_text).get("auto") is False, "自动返工那轮不能再拿到第二次自动返工"
@@ -645,6 +663,15 @@ try:
     plan3 = run_author(job, wt, fd, out, modified)
     assert plan3.get("auto") is True, "主控改过任务书重派后应恢复自动返工资格"
     assert job not in (st.get("auto_rework") or {}), "主控重派轮收活时旧 auto_rework 标记应清零：%r" % (st.get("auto_rework"),)
+    # 命令行没带、项目 .factory/config 写 true：照样只自动入队一轮，日志说的是 true
+    os.environ.pop("FAC_AUTO_REWORK", None)
+    open(os.path.join(root, ".factory", "config"), "w").write("FAC_UI=no\nFAC_AUTO_REWORK=true\n")
+    job2 = "arauto2"
+    wt2, fd2, out2 = make_job(job2)
+    assert run_author(job2, wt2, fd2, out2, brief).get("auto") is True
+    log2 = fail_conclude(job2)
+    assert os.path.isfile(os.path.join(root, ".factory", "queue", job2, "brief.md")), "配置写 true 没自动入队"
+    assert "FAC_AUTO_REWORK=true：返工任务书已自动入队（第 1 轮）" in log2 and "FAC_AUTO_REWORK=on" not in log2, ("自动入队日志没照实际生效的 true 说", log2)
     os.environ["FAC_AUTO_REWORK"] = "0"
     job0 = "arauto0"
     wt0, fd0, out0 = make_job(job0)
@@ -664,30 +691,78 @@ PYARAUTO
 arauto_rc=$?
 case "$arauto_out" in *ARAUTOOK*) arauto_ok=0;; (*) arauto_ok=1;; esac
 [ "$arauto_rc$arauto_ok" = 00 ] || { echo "--53 FAC_AUTO_REWORK--"; printf '%s\n' "$arauto_out" | tail -35; }
-ok "FAC_AUTO_REWORK=1 自动返工严格一轮：未改任务书不二次入队，主控改过重派收活清零旧标记并恢复资格；on/1/true 开、off/0/false/空关" $(( arauto_rc | arauto_ok ))
+ok "FAC_AUTO_REWORK=1 自动返工严格一轮：未改任务书不二次入队，主控改过重派收活清零旧标记并恢复资格；on/1/true 开、off/0/false/空关；自动入队日志照实际生效的值说（命令行的 1、项目配置的 true）" $(( arauto_rc | arauto_ok ))
 
-# 54. 队列空壳目录：scan_queue 安全 os.rmdir 清掉且不告警；非空缺 brief.md 的目录保留文件并给“缺任务书 brief.md”错误；
-#     作者出队后只剩 accept.md/review.md/walk.md 附件的目录仍属正常附件，不误报；clear_dropped_job 不递归误删非空残留
+# 54. 队列目录没有 brief.md：真空壳目录过了安全宽限（FAC_EMPTY_QUEUE_GRACE_S，缺省 5 秒）scan_queue 才 os.rmdir、不告警，宽限以内刚建出来的空目录不动
+#     （防撞 queue_add 的 makedirs → os.replace）；里面还有文件的一个不删、也不生成“缺任务书 brief.md”错误行——基线 e577bc76 就是这样：
+#     fac proto 带 externalRef 派过的活出队后只剩 meta.json，报成缺任务书会让常驻泵误叫醒退出、不再收作者结果、不排审验；
+#     作者出队后只剩 accept.md/review.md/walk.md 附件的目录、notes.txt 这类用户文件同理；clear_dropped_job 显式取消后目录真空就当场清，也不递归误删非空残留
+#     （负向核对：scan_queue 恢复“非空缺 brief.md 合成缺任务书错误行”，junk/meta/附件/用户文件几段断言红；空目录不看宽限，fresh 断言红；
+#       clear_dropped_job 不清空目录，drop-empty 红）
 qclean_out="$(python3 - "$H" "$T" <<'PYQCLEAN' 2>&1
-import os, shutil, sys, tempfile
+import json, os, shutil, sys, tempfile, time
 H, T = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.path.join(H, "scripts"))
-import pump
+import pump, proto_store
 root = tempfile.mkdtemp(dir=os.path.abspath(T))
+REF = "ext-selfcheck-54"
+def aged(d, seconds=30):   # 把目录 mtime 拨到宽限以前
+    t = time.time() - seconds; os.utime(d, (t, t))
 try:
     qd = os.path.join(root, ".factory", "queue")
     os.makedirs(os.path.join(qd, "empty"), exist_ok=True)
+    # ① 真空壳：缺省宽限下刚建的空目录不动（②），mtime 过了宽限才清；宽限调成 0 时新空目录当场清；写的不是数回缺省 5 秒
+    assert pump.EMPTY_QUEUE_GRACE_S == 5, pump.EMPTY_QUEUE_GRACE_S
     rows = pump.scan_queue(root)
-    assert "empty" not in rows and not os.path.exists(os.path.join(qd, "empty")), (rows, os.listdir(qd))
+    assert rows == {} and os.path.exists(os.path.join(qd, "empty")), (rows, os.listdir(qd))
+    aged(os.path.join(qd, "empty"))
+    rows = pump.scan_queue(root)
+    assert rows == {} and not os.path.exists(os.path.join(qd, "empty")), (rows, os.listdir(qd))
+    os.environ["FAC_EMPTY_QUEUE_GRACE_S"] = "0"
+    os.makedirs(os.path.join(qd, "empty0"), exist_ok=True)
+    rows = pump.scan_queue(root)
+    assert rows == {} and not os.path.exists(os.path.join(qd, "empty0")), (rows, os.listdir(qd))
+    os.environ["FAC_EMPTY_QUEUE_GRACE_S"] = "写坏了"
+    os.makedirs(os.path.join(qd, "emptybad"), exist_ok=True)
+    rows = pump.scan_queue(root)
+    assert rows == {} and os.path.exists(os.path.join(qd, "emptybad")), ("宽限写的不是数要回缺省，不能当场删", rows, os.listdir(qd))
+    os.environ.pop("FAC_EMPTY_QUEUE_GRACE_S", None)
+    # ③ fac proto 带 externalRef 派过的活：meta.json 用真函数写；出队后目录里只剩它，不算一件活、不报错、不删（过了宽限也不删）
+    proto_store.write_external_ref(root, "pmeta", REF)
+    md = os.path.join(qd, "pmeta"); mp = os.path.join(md, "meta.json")
+    before = open(mp, "rb").read()
+    assert os.listdir(md) == ["meta.json"] and json.loads(before)["externalRef"] == REF, (os.listdir(md), before)
+    rows = pump.scan_queue(root)
+    assert rows == {}, ("只剩 meta.json 的目录被当成一件缺任务书的活", rows)
+    assert open(mp, "rb").read() == before and os.path.isdir(md), "meta.json 被动过或目录被删"
+    aged(md)
+    rows = pump.scan_queue(root)
+    assert rows == {} and open(mp, "rb").read() == before, "过了宽限也不许动非空目录"
+    assert proto_store.read_external_ref(root, "pmeta") == REF, "回查 externalRef 要还能查到"
+    # ④ 用户文件、审验附件：不删、不报错
     os.makedirs(os.path.join(qd, "junk"), exist_ok=True)
     open(os.path.join(qd, "junk", "keep.txt"), "w").write("用户文件")
-    rows = pump.scan_queue(root)
-    assert "junk" in rows and any("缺任务书 brief.md" in e for e in rows["junk"]["errors"]), rows
-    assert os.path.isfile(os.path.join(qd, "junk", "keep.txt")), "非空目录里的用户文件不得删"
+    open(os.path.join(qd, "junk", "notes.txt"), "w").write("备注")
     os.makedirs(os.path.join(qd, "aux"), exist_ok=True)
     open(os.path.join(qd, "aux", "accept.md"), "w").write("角色：验收\n# 附件\n")
+    open(os.path.join(qd, "aux", "review.md"), "w").write("角色：审查\n# 审\n")
+    os.makedirs(os.path.join(qd, "mixed"), exist_ok=True)
+    open(os.path.join(qd, "mixed", "meta.json"), "w").write("{}")
+    open(os.path.join(qd, "mixed", "walk.md"), "w").write("角色：走查\n# 走\n")
+    open(os.path.join(qd, "mixed", ".DS_Store"), "w").write("")
+    for name in ("junk", "aux", "mixed"):
+        aged(os.path.join(qd, name))
     rows = pump.scan_queue(root)
-    assert "aux" not in rows and os.path.isfile(os.path.join(qd, "aux", "accept.md")), rows
+    assert rows == {}, ("没 brief.md 的非空目录不许生成缺任务书错误行", rows)
+    assert os.path.isfile(os.path.join(qd, "junk", "keep.txt")), "非空目录里的用户文件不得删"
+    assert sorted(os.listdir(os.path.join(qd, "junk"))) == ["keep.txt", "notes.txt"]
+    assert "aux" not in rows and os.path.isfile(os.path.join(qd, "aux", "accept.md")) and os.path.isfile(os.path.join(qd, "aux", "review.md")), rows
+    assert sorted(os.listdir(os.path.join(qd, "mixed"))) == [".DS_Store", "meta.json", "walk.md"]
+    # 有任务书的目录照旧是一件活，没被上面的规则误伤
+    os.makedirs(os.path.join(qd, "okjob"), exist_ok=True)
+    open(os.path.join(qd, "okjob", "brief.md"), "w", encoding="utf-8").write("角色：作者\n# 任务\n")
+    assert "okjob" in pump.scan_queue(root), pump.scan_queue(root)
+    # ① clear_dropped_job：显式取消，目录真是空的当场清（不等宽限）；非空的不递归删
     os.makedirs(os.path.join(qd, "drop-empty"), exist_ok=True)
     pump.clear_dropped_job(root, {"checks": {}}, "drop-empty")
     assert not os.path.exists(os.path.join(qd, "drop-empty")), "drop 后的真空壳目录应清掉"
@@ -697,13 +772,27 @@ try:
     assert os.path.isfile(os.path.join(qd, "drop-full", "keep.txt")), "clear_dropped_job 不得递归删非空缺 brief 目录"
     print("QCLEANOK")
 finally:
+    os.environ.pop("FAC_EMPTY_QUEUE_GRACE_S", None)
     shutil.rmtree(root)
 PYQCLEAN
 )"
 qclean_rc=$?
 case "$qclean_out" in *QCLEANOK*) qclean_ok=0;; (*) qclean_ok=1;; esac
-[ "$qclean_rc$qclean_ok" = 00 ] || { echo "--54 队列空壳清理--"; printf '%s\n' "$qclean_out" | tail -25; }
-ok "队列空壳目录被 scan_queue/clear_dropped_job 安全清掉且不告警；非空缺 brief.md 目录保留用户文件并报缺任务书，审验附件目录不误报" $(( qclean_rc | qclean_ok ))
+[ "$qclean_rc$qclean_ok" = 00 ] || { echo "--54 队列目录没有 brief.md--"; printf '%s\n' "$qclean_out" | tail -25; }
+ok "队列目录没有 brief.md：真空壳过了宽限（缺省 5 秒）才清、宽限内的空目录不动；只剩 meta.json、审验附件、用户文件的目录不删也不报缺任务书；clear_dropped_job 空目录当场清、非空不递归删" $(( qclean_rc | qclean_ok ))
+
+# 54b. 常驻泵端到端：照 fac proto task.dispatch 带 externalRef 的顺序（先入队、再往同一个队列目录写真 meta.json）摆一件活，
+#      派出去出队后 .factory/queue/<活>/ 只剩 meta.json：泵不误报“缺任务书 brief.md”提前退出，照常收作者结果、排审验、只叫一次可以合了，meta.json 完好
+#      （负向核对同 54：scan_queue 给只剩 meta.json 的目录合成错误行，这一段的叫醒变成任务书写错，红）
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pmeta* _tmp/wt-pmeta* _tmp/wt-acc-pmeta*; qjob pmeta 作者 zcode 0.5 ""
+PYTHONPATH="$H/scripts" python3 -c 'import sys, proto_store; proto_store.write_external_ref(sys.argv[1], "pmeta", "ext-selfcheck-54b")' "$PWD"
+start_pump
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 120; ma=$?
+grep -q '^派：pmeta（zcode' "$T/pump.out" && grep -q '^收：pmeta-验收（验收）PASS' "$T/pump.out" && grep -q '^叫醒：可以合了' "$T/pump.out" && [ "$(grep -c '^叫醒：' "$T/pump.out")" = 1 ] && ! grep -q '缺任务书 brief.md' "$T/pump.out" && ! grep -q '^叫醒：任务书写错' "$T/pump.out"; mb=$?
+PYTHONPATH="$H/scripts" python3 -c 'import os, sys, proto_store; q = os.path.join(sys.argv[1], ".factory", "queue", "pmeta"); sys.exit(0 if os.listdir(q) == ["meta.json"] and proto_store.read_external_ref(sys.argv[1], "pmeta") == "ext-selfcheck-54b" else 1)' "$PWD"; mc=$?
+[ "$ma$mb$mc" = 000 ] || { echo "--54b meta.json 端到端 wait=$ma 收尾=$mb 留档=$mc--"; tail -25 "$T/pump.out"; ls -la .factory/queue/pmeta 2>/dev/null; }
+ok "fac proto 带 externalRef 派过的活出队后队列目录只剩 meta.json：常驻泵不误报缺任务书、照常收活排审验，只叫一次可以合了，meta.json 完好 $ma$mb$mc" $(( ma | mb | mc ))
+rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pmeta* _tmp/wt-pmeta* _tmp/wt-acc-pmeta*; git worktree remove --force _tmp/wt-pmeta 2>/dev/null || :; git worktree remove --force _tmp/wt-acc-pmeta-验收 2>/dev/null || :; git branch -qD factory/pmeta 2>/dev/null || :; git branch -qD acc/pmeta-验收 2>/dev/null || :
 
 # 48e. #165：作者 rc=0 但仅产生“fac 在被掐断时替工人保存：”WIP 提交或尾部含 </｜DSML｜：
 #      不触发 plan_checks/三路审验，自动重派仅 1 次，第 2 次明确叫醒主控，绝不写 ready.tsv。
