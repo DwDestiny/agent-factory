@@ -12,10 +12,11 @@ USAGE = """用法：fac proto                                   默认 stdio：s
       fac proto --unix <套接字路径>                本地 Unix 域套接字 NDJSON，多连接（父目录要 0700、socket 0600）
       fac proto --http 127.0.0.1:<端口>            只绑环回的 HTTP JSON-RPC + SSE：POST / 或 /rpc 发请求，GET /events 收事件
       fac proto --http [::1]:<端口> [--token-file <路径> | --token-fd <fd>] [--allow-origin <Origin>]...
-            令牌也可放环境变量 YCP_PROTO_TOKEN，缺省读/建 <配置目录>/proto/http.token；令牌不认命令行参数，也不认 ?token=。
+            令牌也可放环境变量 YCP_PROTO_TOKEN，缺省读/建 <配置目录>/proto/http.token（父目录不能让组或其他人写，新建的按 0700）；令牌不认命令行参数，也不认 ?token=。
             Origin 白名单也可放 YCP_ALLOW_ORIGINS（逗号分隔）。不合规的参数一律退 2。
 """
 FLAGS = {"--unix": "unix", "--http": "http", "--token-file": "token_file", "--token-fd": "token_fd", "--allow-origin": "allow_origins"}
+OPT_FLAG = {v: k for k, v in FLAGS.items()}   # 选项名回到命令行上的写法：报错里要原样写 --allow-origin（单数），不能拿选项名硬拼成 --allow-origins
 
 def parse_cli(argv, cfg_dir):
     """命令行解析：默认 stdio；--unix / --http 进多连接传输。不合规抛 ValueError（main 退 2）。"""
@@ -32,12 +33,12 @@ def parse_cli(argv, cfg_dir):
             else: opts[FLAGS[key]] = val
             continue
         raise ValueError("不认识的参数：%s（--help 看用法）" % a)
-    if take is not None: raise ValueError("--%s 后面要跟一个值" % take.replace("_", "-"))
+    if take is not None: raise ValueError("%s 后面要跟一个值" % OPT_FLAG[take])
     if opts["help"]: return opts
     unix, http = opts.get("unix"), opts.get("http")
     if unix is not None and http is not None: raise ValueError("--unix 和 --http 只能选一个")
     stray = [k for k in ("token_file", "token_fd") if k in opts] + (["allow_origins"] if opts["allow_origins"] else [])
-    if stray and http is None: raise ValueError("%s 要和 --http 一起用" % "、".join("--" + k.replace("_", "-") for k in stray))
+    if stray and http is None: raise ValueError("%s 要和 --http 一起用" % "、".join(OPT_FLAG[k] for k in stray))
     if "token_fd" in opts and not opts["token_fd"].isdigit(): raise ValueError("--token-fd 要是文件描述符号（非负整数）")
     if unix is not None: opts["transport"] = "unix"
     if http is None: return opts
@@ -175,9 +176,29 @@ def _read_token_file(path, st):
     if st.st_mode & 0o077: raise ValueError("令牌文件要 0600（组和其他人不能读）：%s" % path)
     with open(path, encoding="utf-8") as f: return _check_token(f.read(), path)
 
+def _check_token_parent(parent):
+    """令牌文件的父目录：不在就逐级建 0700（os.makedirs 只给末级上 0700，中间那级跟着 umask 走），在的就核——真目录（不是软链接）、
+    本用户的、组和其他人不能写（/tmp 这种带粘滞位的宽目录一样拒）。建完也再核一遍，中间被人换成宽目录的照样过不去。
+    相对的先接在当前目录后面再往上找：相对路径逐级取 dirname 取到 "" 就不动了，lexists("") 又恒假，会原地打转挂死。"""
+    try:
+        # 不用 abspath：它按字面折叠「软链接/..」，和内核实际走到的、待会儿 lstat(parent) 查的那级对不上
+        cur = parent if os.path.isabs(parent) else os.path.join(os.getcwd(), parent)
+        missing = []
+        while not os.path.lexists(cur):
+            nxt = os.path.dirname(cur)
+            if nxt == cur: break   # 到根还不存在：不往上追了，留给下面 mkdir 报错
+            missing.append(cur); cur = nxt
+        for d in reversed(missing): os.mkdir(d, 0o700); os.chmod(d, 0o700)
+        st = os.lstat(parent)
+    except OSError as exc: raise ValueError("令牌文件的父目录建不出来或看不清（%s）：%s" % (parent, exc))
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode): raise ValueError("令牌文件的父目录得是真目录，不能是软链接：%s" % parent)
+    if st.st_uid != os.getuid(): raise ValueError("令牌文件的父目录不是本用户的：%s" % parent)
+    if st.st_mode & 0o022: raise ValueError("令牌文件的父目录对组或其他人开了写权限（要 0700，/tmp 这种宽目录不行）：%s" % parent)
+
 def resolve_http_token(opts, environ=os.environ):
     """令牌来源按优先级：--token-fd（读完立刻关）> 环境变量 YCP_PROTO_TOKEN > 令牌文件（缺省 <配置目录>/proto/http.token）。
-    环境变量一进来就从 environ 里弹出去，子进程拿不到；文件已在就不能是软链接、要本用户、组和其他人没权限，不在就在 0700 目录里 O_EXCL 建 0600。"""
+    环境变量一进来就从 environ 里弹出去，子进程拿不到；文件已在就不能是软链接、要本用户、组和其他人没权限，不在就在 0700 目录里 O_EXCL 建 0600。
+    父目录（只写裸文件名就是当前目录）已在的先核：真目录、本用户、组和其他人不能写，宽目录（含 /tmp）拒启。"""
     env = environ.pop("YCP_PROTO_TOKEN", None)
     if opts.get("token_fd") is not None:
         fd = int(opts["token_fd"])
@@ -187,7 +208,8 @@ def resolve_http_token(opts, environ=os.environ):
         return _check_token(chunks.decode("utf-8", "replace"), "--token-fd")
     if env: return _check_token(env, "YCP_PROTO_TOKEN")
     path = opts["token_file"]
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    parent = os.path.dirname(path) or "."   # 只写了裸文件名时父目录就是当前目录
+    _check_token_parent(parent)
     try: st = os.lstat(path)
     except OSError: st = None
     if st is not None: return _read_token_file(path, st)
@@ -228,7 +250,7 @@ def _cursor(headers, query):
 CODES = {401: -32000, 403: -32000, 404: -32601}
 class _Handler(http.server.BaseHTTPRequestHandler):
     """每个请求先过 _gate（Host、Origin、Bearer 令牌），再分 OPTIONS、POST（/ 和 /rpc）、GET /events。"""
-    protocol_version, timeout, cfg = "HTTP/1.1", 120, None
+    protocol_version, timeout = "HTTP/1.1", 120   # 会话、令牌这些挂在 httpd 实例上（self.server.cfg），不放类属性：同进程起多个 serve_http 各用各的
     def log_message(self, *args): pass   # 访问日志会把路径和头写出去：一律不记
     def _send(self, status, body=b"", ctype="application/json", origin=None, extra=()):
         self.send_response(status)
@@ -244,7 +266,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         """Host 要精确对上绑定的环回权威（防 DNS Rebinding）；带了 Origin 就核白名单（null、没列的都挡）；不带 Origin 但
         Sec-Fetch-Site: cross-site 也挡；OPTIONS 以外还要 Bearer 令牌（hmac.compare_digest，?token= 不认）。过了回该回写的 ACAO
         （没带 Origin 是 None），没过自己把错发掉、回 False。"""
-        c, origin = self.cfg, self.headers.get("Origin")
+        c, origin = self.server.cfg, self.headers.get("Origin")
         if self.headers.get("Host") != c["authority"]: self._error(403, "INVALID_HOST"); return False
         acao = None
         if origin is not None:
@@ -271,8 +293,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if length > MAX_FRAME: self._error(413, "FRAME_TOO_LARGE", maxBytes=MAX_FRAME); return   # 正文一个字节不读
         try: raw = self.rfile.read(length)
         except (OSError, ValueError): return
-        frames, close = self.cfg["rpc"](self.cfg["server"], raw, session=self.cfg["session"], inflight=self.cfg["inflight"], lock=self.cfg["lock"])
-        if close: self.cfg["stop"].set()
+        c = self.server.cfg
+        frames, close = c["rpc"](c["server"], raw, session=c["session"], inflight=c["inflight"], lock=c["lock"])
+        if close: c["stop"].set()
         try: notify = "id" not in json.loads(raw)   # 通知帧（没带 id）没有应答：204
         except (ValueError, TypeError): notify = False
         if notify or not frames: self._send(204, origin=acao); return
@@ -291,7 +314,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _events(self, origin, params):
         """一条 SSE：总线锁里订阅切流（重放和实时之间不丢不重），先发 ready，过期、换 bootId、队列溢出发 resync_required，
         15 秒没事发 ping；断开（写不出去、停机）放开订阅。"""
-        bus, wake = self.cfg["server"].bus, threading.Event()
+        c = self.server.cfg; bus, wake = c["server"].bus, threading.Event()
         try: sub = bus.subscribe(params, wake=wake)
         except Exception as exc: self._error(400, "INVALID_PARAMS", reason=str(exc)); return
         sid = sub["subscriptionId"]
@@ -303,7 +326,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._sse("ycp/ready", {"bootId": bus.boot_id, "seq": sub["seq"]})
             if sub["resyncRequired"]: self._sse("ycp.stream.resync_required", {"reason": "cursor_expired", "sinceSeq": params.get("sinceSeq")})
             else: [self._sse("ycp/event", e, e["seq"]) for e in sub["events"]]
-            while not self.cfg["stop"].is_set():
+            while not c["stop"].is_set():
                 if not wake.wait(SSE_IDLE_S): self.wfile.write(b": ping\n\n"); self.wfile.flush(); continue
                 wake.clear()
                 alive, frames = bus.drain_sub(sid)
@@ -336,7 +359,7 @@ def serve_http(server, opts, hooks):
     try: httpd = (_Server6 if opts["bind"][2] == socket.AF_INET6 else _Server)((opts["bind"][0], opts["bind"][1]), _Handler)
     except OSError as exc: sys.stderr.write("proto: 绑不上 %s：%s\n" % (opts["bind"][0], exc)); return 2
     host, port = httpd.server_name, httpd.server_port
-    httpd.RequestHandlerClass.cfg = {"server": server, "session": hooks["session"](), "inflight": {}, "lock": threading.Lock(), "token": token,
+    httpd.cfg = {"server": server, "session": hooks["session"](), "inflight": {}, "lock": threading.Lock(), "token": token,   # 挂在这个实例上，不写共享的 _Handler 类属性
                                      "rpc": hooks["rpc"], "stop": hooks["stop"], "authority": ("[%s]:%d" % (host, port)) if ":" in host else ("%s:%d" % (host, port)),
                                      "origins": opts["origins"] + ["%s://%s:%d" % (s, h, port) for s in ("http", "https") for h in ("127.0.0.1", "[::1]")]}
     threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True).start()
