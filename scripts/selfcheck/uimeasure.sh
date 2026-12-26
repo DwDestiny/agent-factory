@@ -597,7 +597,7 @@ img.px{width:1px;height:1px;display:block}.off-left{position:absolute;left:-9999
   // 遮挡方向和处数：每一对都要有一桩卡点，“：被 ”前面是被盖的、后面是盖它的。d36 是后画的底部栏盖住卡片里的按钮，反过来说底部栏被卡片盖住不算抓到；d39 两处都要报
   var face = { d36: [["button#overflow", "div.foot"]], d39: [["button#buy1", "div.cover"], ["button#buy2", "div.cover"]] };   // d36 的按钮写 id：不然它跟 n44 那个的三段选择器一模一样，报到谁头上分不清
   var faced = function (k) { return !face[k] || face[k].every(function (pr) { return (hit[k] || []).some(function (x) { var p = x.split("：被 "); return x.indexOf("overlap/卡点") === 0 && p.length === 2 && p[0].indexOf(pr[0]) >= 0 && p[1].indexOf(pr[1]) >= 0; }); }); };
-  var ban = { d16: "overlap", d17: "overlap", d20: "overlap", d21: "overlap" };   // 正例同时不许误报 overlap
+  var ban = { d16: "overlap", d17: "overlap", d20: "overlap", d21: "overlap", d36: "div.foot:nth-of-type(2)：被 " };   // 正例同时不许误报 overlap；d36 底部栏在上面，不许报成它被卡片盖住
   var miss = d.filter(function (k) { return !hit[k] || (need[k] && !hit[k].some(function (x) { return x.indexOf(need[k]) >= 0; })) || !faced(k); }), fp = n.filter(function (k) { return hit[k]; });
   var wrong = d.filter(function (k) { return ban[k] && (hit[k] || []).some(function (x) { return x.indexOf(ban[k]) >= 0; }); });
   var caught = d.filter(function (k) { return miss.indexOf(k) < 0 && wrong.indexOf(k) < 0; }).length;
@@ -659,7 +659,7 @@ PYNEG
   # #196、M-09 返工：真排版上两处修改各撤一次。同一层文档序撤了，d36 的遮挡方向反过来算没抓到；装饰 svg 豁免撤了，n46、n47 变误报
   for rev in behind deco; do
     case "$rev" in
-      behind) sed '/^      return before(xp\.el, sp\.el, xEl, sEl);/i\if (xp.layer === 1) return false;' "$H/scripts/ui/measure.js" > "$um/measure-$rev.js"; label="量数负向核对：撤回同一层按文档序比先后，真排版里 #196 正例的遮挡方向反过来，算没抓到" ;;
+      behind) sed '/^      return before(xp\.el, sp\.el, xEl, sEl);/i\if (xp.layer === 1) return false;' "$H/scripts/ui/measure.js" > "$um/measure-$rev.js"; label="量数负向核对：撤回同一层按文档序比先后，真排版里 #196 正例多报一条“底部栏被卡片盖住”，方向反了，算没抓到" ;;
       deco) sed 's/decorativeSvg(X\.el, I)/false/' "$H/scripts/ui/measure.js" > "$um/measure-$rev.js"; label="量数负向核对：撤掉装饰 svg 的豁免，真排版里线框 svg 跨过按钮的 n46、n47 变误报、d36 照旧抓到" ;;
     esac
     sed "s/<script src=\"measure.js\"><\/script>/<script src=\"measure-$rev.js\"><\/script>/" "$um/page.html" > "$um/page-$rev.html"
@@ -667,7 +667,7 @@ PYNEG
     python3 "$um/sum.py" "$T/um/dom.$rev" 1440 > "$T/um/sum.$rev" 2>&1; nr=$?
     got="$(cat "$T/um/sum.$rev")"
     [ $nr = 1 ] && ! cmp -s "$um/measure.js" "$um/measure-$rev.js"; r=$?   # 撤过的脚本必须跟原脚本不一样
-    if [ "$rev" = behind ]; then has "$got" '没抓到 d36' && ! has "$got" '误报'; r=$((r | $?))
+    if [ "$rev" = behind ]; then has "$got" '不该报 d36（' && has "$got" 'div.foot:nth-of-type(2)：被 ' && ! has "$got" '；误报 '; r=$((r | $?))   # 汇总行里本来就有“误报 0”，要认的是“；误报 n…”那种真误报
     else has "$got" '误报 n46（overlap' && has "$got" ' n47（overlap' && ! has "$got" '没抓到'; r=$((r | $?)); fi
     ok "$label $(head -c 500 "$T/um/sum.$rev")" $r
   done
