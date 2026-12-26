@@ -4,7 +4,21 @@
 import os, re, sys
 from pathlib import Path
 
-root = Path(sys.argv[1]).resolve()
+USAGE = ("用法：python3 scripts/orphans.py <仓库根目录>（例：python3 scripts/orphans.py .）\n"
+         "Output: 没人引用到的文件，一行一个；有就退出 1。没给目录或目录不存在退 2，不抛 traceback。")
+
+args = sys.argv[1:]
+if "-h" in args or "--help" in args:
+    print(USAGE)
+    sys.exit(0)
+if not args:
+    print("orphans.py: 缺仓库根目录（第一个参数要给目录，例：python3 scripts/orphans.py .）\n" + USAGE, file=sys.stderr)
+    sys.exit(2)
+if not os.path.isdir(args[0]):
+    print("orphans.py: 目录不存在：%s\n" % args[0] + USAGE, file=sys.stderr)
+    sys.exit(2)
+
+root = Path(args[0]).resolve()
 skip = {".git", "_tmp", "node_modules", "__pycache__"}   # 字节码缓存是跑出来的，不进 Git
 files = []
 for dp, dirs, fns in os.walk(root):
