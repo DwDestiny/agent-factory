@@ -308,6 +308,120 @@ def hold_lease(path, why, idle=False, **extra):
     return True
 
 
+READONLY_HELD_ROLES = ("审查", "调研")
+HELD_REMOTE_MISSING_MARKS = ("远程工作目录不在", "远程目录不在", "远程目录缺失", "没有头可取")
+HELD_LOG_TAIL_BYTES = 131072
+
+
+def _read_tail_text(path, limit=HELD_LOG_TAIL_BYTES):
+    """只读日志末尾。读不到按空串：能不能结案由调用方按 fail-closed 判。"""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            if size > limit:
+                f.seek(-limit, os.SEEK_END)
+            data = f.read()
+        return data.decode("utf-8", "replace")
+    except (OSError, UnicodeError):
+        return ""
+
+
+def _log_name_safe(x):
+    s = str(x or "")
+    return bool(s) and "/" not in s and "\\" not in s and s not in (".", "..") and ".." not in s
+
+
+def held_pull_log_paths(row, root="", recover_log=""):
+    """这条 held 租约相关的拉回日志：这件活 out 目录里的原始/再收日志，加调度室 recover.log 里属于它的段。"""
+    out = []
+    job, engine = str(row.get("job") or ""), str(row.get("engine") or "")
+    if root and _log_name_safe(job) and _log_name_safe(engine):
+        od = os.path.join(root, "_tmp", "factory", job, "out-" + engine)
+        for name in ("driver-recover.log", "driver-pull.log", "driver-pull-retry.log"):
+            out.append((os.path.join(od, name), False))
+    if recover_log:
+        out.append((recover_log, True))
+    return out
+
+
+def _recover_log_for_job(path, job, engine):
+    """dispatch/recover.log 是全部租约共用的：有“这件保留的占用”段落标记时只取这件的段；
+    测试夹具或手工截出来的单件日志没有段落标记，整份按这件的日志看。"""
+    text = _read_tail_text(path)
+    if not text:
+        return ""
+    marker = "这件保留的占用："
+    if marker not in text:
+        return text
+    want = "这件保留的占用：{}（{}）".format(job, engine)
+    blocks, cur, take = [], [], False
+    for line in text.splitlines():
+        if line.startswith(marker):
+            if take and cur:
+                blocks.append("\n".join(cur))
+            cur = [line]
+            take = want in line
+            continue
+        if take:
+            cur.append(line)
+    if take and cur:
+        blocks.append("\n".join(cur))
+    return "\n".join(blocks)
+
+
+def held_pull_log_text(row, root="", recover_log=""):
+    parts = []
+    job, engine = str(row.get("job") or ""), str(row.get("engine") or "")
+    for path, shared in held_pull_log_paths(row, root=root, recover_log=recover_log):
+        if not os.path.isfile(path):
+            continue
+        text = _recover_log_for_job(path, job, engine) if shared else _read_tail_text(path)
+        if text:
+            parts.append(text)
+    return "\n".join(parts)
+
+
+def held_log_has_remote_missing(text):
+    return any(mark in (text or "") for mark in HELD_REMOTE_MISSING_MARKS)
+
+
+def held_log_has_rsync23(text):
+    """拉回日志里的 rsync 23（写法有“退出 23”“code 23”“rsync 23”几种）。只按明确命中判，连接超时不算。"""
+    compact = re.sub(r"\s+", " ", (text or "").lower())
+    return any(mark in compact for mark in ("退出 23", "code 23", "exit 23", "rsync 23"))
+
+
+def held_unrecoverable(row, root="", recover_log=""):
+    """这条 held 租约是不是已经不可恢复、可以自动结案。只读判断，不改任何状态。
+    红线：本机工作树路径还在（哪怕只是空目录）一律不自动结案；日志读不出、没明确命中也一律保留。
+    两种可结案：①本机工作树没了，且拉回日志明确说远程工作目录也不在/没有头可取；
+    ②审查、调研这类只读角色连续两次拉回没成，日志是 rsync 23、远程目录缺失或无头可取这类非单纯超时的不可恢复错。"""
+    if not isinstance(row, dict) or not row.get("held"):
+        return ""
+    wt = str(row.get("wt") or "")
+    if wt and os.path.lexists(wt):
+        return ""
+    text = held_pull_log_text(row, root=root, recover_log=recover_log)
+    if not text:
+        return ""
+    remote_missing = held_log_has_remote_missing(text)
+    if wt and remote_missing:
+        return "无头死租约：本机工作树不存在，拉回日志确认远程工作目录也不在（没有头可取）"
+    role = str(row.get("role") or "")
+    try:
+        tries = int(row.get("recov_tries") or 0)
+    except (TypeError, ValueError):
+        tries = 0
+    rsync23 = held_log_has_rsync23(text)
+    if role in READONLY_HELD_ROLES and tries >= 2 and (rsync23 or remote_missing):
+        if rsync23:
+            detail = "rsync 退出 23"
+        else:
+            detail = "远程工作目录缺失或没有头可取"
+        return "只读角色连续不可恢复：{} 第 {} 次拉回仍失败，日志命中 {}（非单纯连接超时）".format(role, tries, detail)
+    return ""
+
+
 @contextlib.contextmanager
 def lease_lock():
     """占用账唯一一把锁。fcntl/flock 是同一个内核锁；没有 flock 命令的 macOS 也能用。"""
