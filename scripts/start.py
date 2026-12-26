@@ -531,15 +531,84 @@ def config_valid(root):
     return True, ""
 
 
-def check_p1(root):
+def _norm_origin_url(url):
+    s = (url or "").strip()
+    if not s:
+        return ""
+    host, path = "", ""
+    if "://" in s:
+        m = re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^/@]+@)?([^/]+)/(.*)$", s)
+        if m:
+            host = m.group(1)
+            path = m.group(2)
+        else:
+            m = re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^/@]+@)?([^/]+)/?$", s)
+            if m:
+                host = m.group(1)
+                path = ""
+    else:
+        t = s
+        if "@" in t:
+            t = t.split("@", 1)[1]
+        if ":" in t:
+            host, path = t.split(":", 1)
+        else:
+            host, path = t, ""
+    host = host.strip().lower()
+    path = path.strip().strip("/")
+    if path.endswith(".git"):
+        path = path[:-4].rstrip("/")
+    return host + "/" + path if (host or path) else ""
+
+
+def check_p1(root, readonly=False):
     ev, bad, todo = [], [], []
-    # 自动做的直接做：fac init（忽略 _tmp、建目录、装快捷命令）；出错也不拦检查
-    irc, iso, ise = run(["bash", os.path.join(HERE, "fac"), "init"], cwd=root, timeout=60)
-    if irc == 0:
-        ev.append("已自动跑 fac init（_tmp 忽略、快捷命令）")
+    warns = []
+    # linked worktree 预警（只提示，不硬拦）
+    try:
+        gd = run(["git", "-C", root, "rev-parse", "--git-dir"], cwd=root)[1].strip()
+        gcd = run(["git", "-C", root, "rev-parse", "--git-common-dir"], cwd=root)[1].strip()
+        if gd and gcd:
+            gd_r = os.path.realpath(gd if os.path.isabs(gd) else os.path.join(root, gd))
+            gcd_r = os.path.realpath(gcd if os.path.isabs(gcd) else os.path.join(root, gcd))
+            if gd_r != gcd_r:
+                main_path = gcd_r
+                if os.path.basename(main_path) == ".git":
+                    main_path = os.path.dirname(main_path)
+                warns.append("警告：当前目录是 Git 子工作树（linked worktree），应切回唯一主仓 %s 开主控会话，不要在 worktree 里另开主控。" % main_path)
+    except Exception:
+        pass
+    # 同 origin 重复克隆预警（读 ~/.config/factory/dispatch/projects，受 FAC_HOME 覆盖）
+    try:
+        cur_url = run(["git", "-C", root, "remote", "get-url", "origin"], cwd=root)[1].strip()
+        cur_norm = _norm_origin_url(cur_url)
+        if cur_norm:
+            base = os.environ.get("FAC_HOME", "").strip() or os.path.join(os.path.expanduser("~"), ".config", "factory")
+            proj_file = os.path.join(base, "dispatch", "projects")
+            if os.path.isfile(proj_file):
+                for line in read_text(proj_file).splitlines():
+                    other = line.strip()
+                    if not other:
+                        continue
+                    if os.path.realpath(other) == os.path.realpath(root):
+                        continue
+                    try:
+                        other_url = run(["git", "-C", other, "remote", "get-url", "origin"], cwd=other)[1].strip()
+                    except Exception:
+                        other_url = ""
+                    if _norm_origin_url(other_url) == cur_norm:
+                        warns.append("警告：同一远端仓库已在 %s 登记，一个项目只需保留唯一主仓和 1 个主控会话，不必重复克隆。" % other)
+    except Exception:
+        pass
+    if not readonly:
+        irc, iso, ise = run(["bash", os.path.join(HERE, "fac"), "init"], cwd=root, timeout=60)
+        if irc == 0:
+            ev.append("已自动跑 fac init（_tmp 忽略、快捷命令）")
+    else:
+        irc = 1
     # _tmp 忽略（fac init 没写成也直接补到 .git/info/exclude）
     irc, _, _ = run(["git", "-C", root, "check-ignore", "-q", "_tmp/"], cwd=root)
-    if irc != 0:
+    if irc != 0 and not readonly:
         gi = os.path.join(root, ".git", "info", "exclude")
         try:
             os.makedirs(os.path.dirname(gi), exist_ok=True)
@@ -564,19 +633,20 @@ def check_p1(root):
             bad.append("_tmp 没被忽略")
             todo.append("把 _tmp/ 写进 .gitignore 或 .git/info/exclude")
     # 队列和泵的状态是本机运行态，不进 Git：不写进忽略，下面叫人敲的 git add .factory 会把它们一起提交
-    for d in (".factory/queue/", ".factory/pump/"):
-        if run(["git", "-C", root, "check-ignore", "-q", d], cwd=root)[0] != 0:
-            gi = os.path.join(root, ".git", "info", "exclude")
-            try:
-                os.makedirs(os.path.dirname(gi), exist_ok=True)
-                old = read_text(gi)
-                with open(gi, "a", encoding="utf-8") as f:
-                    f.write(("" if not old or old.endswith("\n") else "\n") + d + "\n")
-            except OSError:
-                pass
+    if not readonly:
+        for d in (".factory/queue/", ".factory/pump/"):
+            if run(["git", "-C", root, "check-ignore", "-q", d], cwd=root)[0] != 0:
+                gi = os.path.join(root, ".git", "info", "exclude")
+                try:
+                    os.makedirs(os.path.dirname(gi), exist_ok=True)
+                    old = read_text(gi)
+                    with open(gi, "a", encoding="utf-8") as f:
+                        f.write(("" if not old or old.endswith("\n") else "\n") + d + "\n")
+                except OSError:
+                    pass
     # config 草稿
     cp = os.path.join(root, ".factory", "config")
-    if not os.path.isfile(cp) or not read_text(cp).strip():
+    if (not readonly) and (not os.path.isfile(cp) or not read_text(cp).strip()):
         try:
             os.makedirs(os.path.dirname(cp), exist_ok=True)
             with open(cp, "w", encoding="utf-8") as f:
@@ -608,9 +678,12 @@ def check_p1(root):
         elif lrc != 0:
             # 远端还没有主线：本地有提交就自动推一次
             hrc, hso, _ = run(["git", "-C", root, "rev-parse", "--verify", "HEAD"], cwd=root)
-            if hrc == 0:
+            if hrc == 0 and not readonly:
                 prc, pso, pse = run(["git", "-C", root, "push", "-q", "origin", "HEAD:refs/heads/" + base],
                                     cwd=root, timeout=30, env=env)
+            elif hrc == 0 and readonly:
+                prc = 1
+                pse = "只读模式，未推送"
                 if prc == 0:
                     ev.append("已自动把主线推到远端 origin/%s" % base)
                     lrc = 0
@@ -641,12 +714,16 @@ def check_p1(root):
     else:
         ev.append("CI：没有（没有工作流，也没写 FAC_CHECK；要合并得自己配 .factory/land 或 CI）")
     fp = fp_of(ev + bad + [file_fp(cp)])
+    wtxt = "\n".join(warns)
+    if warns:
+        ev = ev + warns
     if bad:
         return {"status": "failed", "evidence": ev + bad, "fingerprint": fp,
                 "detail": "仓库没接好：" + "；".join(bad), "todo": "；".join(todo),
                 "command": "git push -u origin HEAD:%s" % cfg_base(root),
-                "expect": "主线在远端、.factory/config 合法、_tmp 已忽略、有没有 CI 写明"}
-    return {"status": "passed", "evidence": ev, "fingerprint": fp, "summary": "；".join(ev)}
+                "expect": "主线在远端、.factory/config 合法、_tmp 已忽略、有没有 CI 写明",
+                "warning": wtxt}
+    return {"status": "passed", "evidence": ev, "fingerprint": fp, "summary": "；".join(ev), "warning": wtxt}
 
 
 def check_p2(root):
@@ -682,10 +759,23 @@ def user_nod_ok(path):
 
 
 def check_p3(root, small=False):
+    plan_dir = os.path.join(root, ".factory", "plan")
+    _docs = ("define.md", "worth.md", "map.md", "design.md")
+    _all_absent = all(not os.path.isfile(os.path.join(plan_dir, d)) for d in _docs)
+    _skip_records = False
+    _skip_path = os.path.join(plan_dir, "skip.tsv")
+    if os.path.isfile(_skip_path) and read_text(_skip_path).strip():
+        _skip_records = True
+    warn = ""
+    if (not small) and _all_absent and not _skip_records:
+        warn = ("4 步导航：/factory-define → /factory-map → /factory-design（必要性 /factory-worth 可选）；"
+               "跳过用 fac stage skip <步骤> <理由>。"
+               "1 项目 = 1 主控会话：一个完整项目只需在主仓开这 1 个主控会话持续迭代所有需求，"
+               "别手动多开会话或重复 git clone、手建 worktree；并行 worktree 全由工厂自动建、自动合、自动清。")
     goal = os.path.join(root, ".factory", "goal.md")
     if not os.path.isfile(goal):
-        return {"status": "failed", "evidence": ["没有 .factory/goal.md"], "fingerprint": "",
-                "detail": "还没有 .factory/goal.md",
+        return {"status": "failed", "evidence": ["没有 .factory/goal.md"] + ([warn] if warn else []), "fingerprint": "",
+                "detail": "还没有 .factory/goal.md", "warning": warn,
                 "todo": "照 %s 写 .factory/goal.md，把用户点头的原话写进“## 用户点头”；样子见 %s" % (
                     os.path.join(SKILL, "assets", "templates", "goal.md"), os.path.join(SKILL, "assets", "examples", "goal.md")),
                 "command": "fac goal", "expect": "fac goal 通过，且“用户点头”里有用户原话"}
@@ -693,19 +783,19 @@ def check_p3(root, small=False):
     gout = (so + se).strip()
     nod_ok, nod_say = user_nod_ok(goal)
     if rc == 0 and nod_ok:
-        return {"status": "passed", "evidence": ["fac goal 通过", "用户点头：" + nod_say],
-                "fingerprint": file_fp(goal), "summary": "目标写清楚了；用户点头有原话"}
+        return {"status": "passed", "evidence": ["fac goal 通过", "用户点头：" + nod_say] + ([warn] if warn else []),
+                "fingerprint": file_fp(goal), "summary": "目标写清楚了；用户点头有原话", "warning": warn}
     if small:
         txt = read_text(goal)
         head = "\n".join(x for x in txt.splitlines()[:3] if x.strip() and not x.strip().startswith(">"))
         if nod_ok and head.strip() and len(re.sub(r"^#\s*目标[：:]?", "", head).strip()) >= 2:
-            return {"status": "passed", "evidence": ["小活：目标一句话在", "用户点头：" + nod_say],
-                    "fingerprint": file_fp(goal), "summary": "目标一句话；用户点头有原话"}
+            return {"status": "passed", "evidence": ["小活：目标一句话在", "用户点头：" + nod_say] + ([warn] if warn else []),
+                    "fingerprint": file_fp(goal), "summary": "目标一句话；用户点头有原话", "warning": warn}
     why = gout.splitlines()[0] if rc != 0 and gout else ""
     if not nod_ok:
         why = (why + "；" if why else "") + nod_say
-    return {"status": "failed", "evidence": ([gout[:300]] if gout else []) + [nod_say],
-            "fingerprint": file_fp(goal), "detail": "目标还没说清：" + (why or "没过"),
+    return {"status": "failed", "evidence": ([gout[:300]] if gout else []) + [nod_say] + ([warn] if warn else []),
+            "fingerprint": file_fp(goal), "detail": "目标还没说清：" + (why or "没过"), "warning": warn,
             "todo": "照 %s 写全 .factory/goal.md（“用户点头”写用户原话）；样子见 %s" % (skill_file("templates/goal.md"), skill_file("examples/goal.md")),
             "command": "fac goal", "expect": "fac goal 通过，且“用户点头”里有用户原话"}
 
@@ -1455,13 +1545,13 @@ def check_p6(root, run_it=True):
             "command": "fac start", "expect": "最小的真活从写到审、验、CI 走完"}
 
 
-def step_check(root, sid, small=False, run_expensive=True, gate_mode=False):
+def step_check(root, sid, small=False, run_expensive=True, gate_mode=False, readonly=False):
     if sid == "M1":
         return check_m1(root)
     if sid == "M2":
         return check_m2(root, do_probe=run_expensive and not gate_mode, cache_only=gate_mode)
     if sid == "P1":
-        return check_p1(root)
+        return check_p1(root, readonly=readonly)
     if sid == "P2":
         return check_p2(root)
     if sid == "P3":
@@ -1486,7 +1576,7 @@ def fill_step(root, sid, res):
     return st
 
 
-def evaluate(root, tier=None, run_expensive=True, gate_mode=False, save=True):
+def evaluate(root, tier=None, run_expensive=True, gate_mode=False, save=True, readonly=False):
     prev = load_start(root)
     if tier is None:
         tier = prev.get("tier") if prev.get("tier") in ("full", "small") else "full"
@@ -1498,7 +1588,7 @@ def evaluate(root, tier=None, run_expensive=True, gate_mode=False, save=True):
         if first_fail:
             steps.append({"id": sid, "name": STEP_NAMES.get(sid, sid), "status": "pending", "evidence": [], "at": now_iso(), "fingerprint": ""})
             continue
-        res = step_check(root, sid, small=small, run_expensive=run_expensive, gate_mode=gate_mode)
+        res = step_check(root, sid, small=small, run_expensive=run_expensive, gate_mode=gate_mode, readonly=readonly)
         st = fill_step(root, sid, res)
         steps.append(st)
         if st["status"] != "passed":
@@ -1737,6 +1827,34 @@ def ask_auto_issue_mode():
         print("没听懂：%s；写 1/2/3（或 ask/auto/off），直接回车默认 ask" % choice, file=out)
 
 
+def _plan_progress(root):
+    plan_dir = os.path.join(root, ".factory", "plan")
+    steps = ("define", "worth", "map", "design")
+    names = {"define": "定义业务", "worth": "必要性分析", "map": "梳理业务", "design": "方案设计"}
+    skipped = {}
+    sp = os.path.join(plan_dir, "skip.tsv")
+    if os.path.isfile(sp):
+        for line in read_text(sp).splitlines():
+            c = line.split("\t")
+            if len(c) >= 3:
+                skipped[c[1].strip()] = c[2].strip()
+    out = {}
+    lst = []
+    for s in steps:
+        p = os.path.join(plan_dir, s + ".md")
+        if s in skipped:
+            st = "跳过：%s" % skipped[s]
+        elif os.path.isfile(p):
+            st = "已写（%s）" % ("可选" if s == "worth" else "在写/写全")
+        elif s == "worth":
+            st = "可选"
+        else:
+            st = "没做"
+        out[s] = st
+        lst.append({"step": s, "name": names[s], "status": st})
+    return out, lst
+
+
 def main(argv):
     root = os.path.abspath(os.getcwd())
     args = list(argv)
@@ -1786,6 +1904,7 @@ def main(argv):
         return 0
     # 正常 fac start：解析 --json / --小活 / --user / --ack / --tier / --auto-issue
     as_json = False
+    status = False
     small = False
     tier = None
     uq = ""
@@ -1796,6 +1915,8 @@ def main(argv):
         x = a[i]
         if x == "--json":
             as_json = True; i += 1
+        elif x == "--status":
+            status = True; i += 1
         elif x in ("--小活", "--small"):
             small = True; tier = "small"; i += 1
         elif x in ("--全量", "--full"):
@@ -1809,7 +1930,7 @@ def main(argv):
         elif x.startswith("--auto-issue="):
             auto_issue = x.split("=", 1)[1]; i += 1
         elif x in ("-h", "--help"):
-            print("用法：fac start [--json] [--小活] [--user <用户原话>] [--auto-issue ask|auto|off]")
+            print("用法：fac start [--status] [--json] [--小活] [--user <用户原话>] [--auto-issue ask|auto|off]")
             return 0
         else:
             print("不认识的参数：%s。用法：fac start [--json] [--小活] [--user <用户原话>] [--auto-issue ask|auto|off]" % x, file=sys.stderr)
@@ -1840,6 +1961,27 @@ def main(argv):
             else:
                 issue_report.set_mode("ask")
                 print("提示：自动上报工厂 Bug 默认 ask（非交互模式）；可用 --auto-issue ask|auto|off 修改")
+    if status:
+        data, first_fail = evaluate(root, tier=tier, run_expensive=False, gate_mode=True, save=False, readonly=True)
+        plan_map, plan_list = _plan_progress(root)
+        data["plan"] = plan_map
+        data["plan_progress"] = plan_list
+        data["readonly"] = True
+        if as_json:
+            print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            print("开工状态（只读，不写文件）")
+            for st in data.get("steps", []):
+                print("%s %s：%s" % (st.get("id"), st.get("name"), st.get("status")))
+            print("规划四步：")
+            for item in plan_list:
+                print("%s：%s" % (item.get("name"), item.get("status")))
+            if first_fail:
+                print(describe(first_fail))
+            for st in data.get("steps", []):
+                if st.get("warning"):
+                    print("提示：" + st["warning"])
+        return 0
     if uq:
         ok, why = record_user(root, uq)
         if not ok:

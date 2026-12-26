@@ -7,7 +7,7 @@ description: 软件工厂：定义业务、梳理业务、方案设计（可跳�
 
 > 0.14.1 · 2026-12-26 · 通用方法，不含项目
 
-**先让一件活可信，再让很多件活并行**：真用过、留证据。`fac` 即 `scripts/fac`，`/factory` 先跑 `fac start`。
+**先让一件活可信，再让很多件活并行**。`fac` 即 `scripts/fac`，`/factory` 先跑 `fac start`。
 
 | 步骤 | 快捷命令 | 读 |
 |---|---|---|
@@ -18,7 +18,7 @@ description: 软件工厂：定义业务、梳理业务、方案设计（可跳�
 | 4 开发 | `/factory` | 下面流程 |
 | 每版发之前 | `/factory-trial` | `references/trial.md` |
 
-前四行另读 `references/plan/rules.md`；Codex 用 `$factory` 加步骤名。先 `fac health` 查要处理；有活、有空、免拍板就派。
+前四行另读 `references/plan/rules.md`。先 `fac health` 查要处理；有活、有空、免拍板就派。一个项目只开 1 个主控会话持续迭代；并行 worktree 全由工厂自动管。
 
 读：references/start.md|references/feature.md|references/acceptance.md|references/review.md|references/bug-fix.md|references/dispatch.md|references/integrate.md|references/release.md|references/overnight.md|references/learn.md|references/issue.md。
 
