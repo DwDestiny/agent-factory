@@ -17,7 +17,7 @@ Pos:    调度改造第 9 步。场所决定只调 placing.place()，不自己�
         NO、判不了、第 3 轮不过、该合一批、队列空了只通知。任何一件的错不中止整轮。
         检查这一段全归工厂（用户 2026-12-16）：作者交活，泵自己排审查、验收（改了界面加走查）、CI，任务书由作者任务书的判据、功能地图碰到的行、
         改动文件生成，主控事先写好的优先；各道结果只认 out 目录的 result.json（读法在 forms.py）。偶发的没出结论自动重跑最多 2 次，不叫醒、不算一轮；
-        几道都有结果只叫一次（“可以合了”，或“要返工”加一份返工任务书草稿，不自动返工；.factory/config 写 FAC_AUTO_REWORK=on 的照旧自动）；
+        几道都有结果只叫一次（“可以合了”，或“要返工”加一份返工任务书草稿，不自动返工；.factory/config 写 FAC_AUTO_REWORK=on/1/true 的照旧自动）；
         一道判了阻断问题，其余没开工的不再开工。“队列空了”并进那一次的末尾，不单独叫。
         叫醒账的判断只有一处：scripts/wakes.py（记下说的是哪件事的哪个状态，读时按现在真实状态判过没过期；
         同一件活只留最新一条，同一句没读只更新次数和最后时间；主控超过 30 分钟没读就只暂存，读了再按当时状态生成）。
@@ -1042,8 +1042,50 @@ def named_tree(spec):
     return spec.get("worktree") or (spec.get("author_wt") if spec.get("role") == "审查" else "") or ""
 
 
+def _invalid_queue_row(b, error, mtime=0):
+    return {"role": "", "engine": "", "deps": [], "prio": 5, "brief": b, "text": "",
+            "type": "主活", "type_written": False, "territory": [], "territory_raw": "", "territory_written": False,
+            "estimate_minutes": None, "estimate_lines": None, "risk": "未写", "urgent": False, "urgent_reason": "", "batch": "",
+            "resource_written": False, "errors": [error], "mtime": mtime}
+
+
+EMPTY_QUEUE_GRACE_S = 5   # .factory/queue/<活>/ 刚建出来还是空目录时的安全宽限（秒）：给 queue_add 的 makedirs → os.replace、proto_store 写 meta.json 的建目录 → 落盘留窗口
+
+
+def _clean_empty_queue_dir(root, name):
+    """只清 .factory/queue/<名>/ 本身真是空目录的残留：os.rmdir 不递归、不跟软链接、不碰里面的文件。"""
+    if not name or os.path.basename(name) != name:
+        return False
+    qd = queue_dir(root)
+    d = os.path.join(qd, name)
+    if os.path.islink(qd) or os.path.islink(d) or not os.path.isdir(d) or os.path.isfile(os.path.join(d, "brief.md")):
+        return False
+    try:
+        os.rmdir(d)
+        return True
+    except OSError:
+        return False
+
+
+def _empty_queue_past_grace(d):
+    """空队列目录过没过安全宽限（FAC_EMPTY_QUEUE_GRACE_S，缺省 EMPTY_QUEUE_GRACE_S）。
+    宽限写的不是数、mtime 读不到、时钟倒退（mtime 在未来）都当没过：拿不准就不删。"""
+    try:
+        grace = max(0.0, float(os.environ.get("FAC_EMPTY_QUEUE_GRACE_S", EMPTY_QUEUE_GRACE_S)))
+    except (TypeError, ValueError):
+        grace = float(EMPTY_QUEUE_GRACE_S)
+    try:
+        mtime = os.path.getmtime(d)
+    except OSError:
+        return False
+    return 0 <= time.time() - mtime >= grace
+
+
 def scan_queue(root):
-    """队列里所有活：.factory/queue/<活名>/brief.md。"""
+    """队列里所有活：.factory/queue/<活名>/brief.md。没有 brief.md 的目录不算一件活，也不报错：
+    真空壳（空目录）过了安全宽限顺手 rmdir，宽限以内的空目录不动（可能正撞上入队写任务书、proto_store 写 meta.json 的那一瞬）；
+    里面还有文件的（fac proto 带 externalRef 派过的活出队后剩下的 meta.json、作者出队后留下的 accept.md/review.md/walk.md、
+    用户自己的文件）一个不删、静默跳过——报成“缺任务书”会让常驻泵误叫醒退出，不再收作者结果、不排审验。"""
     qd = queue_dir(root)
     out = {}
     try:
@@ -1051,25 +1093,31 @@ def scan_queue(root):
     except OSError:
         return out
     for name in names:
-        b = os.path.join(qd, name, "brief.md")
-        if os.path.isfile(b):
-            try:
-                row = parse_brief(b)
-                row["mtime"] = os.path.getmtime(b)
-                ne = placing.need_errors(b, root)
-                if ne:
-                    row["errors"].extend(ne)   # 直接放进队列的：泵收活时拦下并叫醒主控
-                tree = named_tree(row)   # 排着的时候树被清掉了：挂起这一件说清楚，不当成“工作树建不出”拖住整个项目
-                if tree and not os.path.exists(os.path.join(root, tree, ".git")):
-                    row["errors"].append("头部点名的工作树不在（没有 .git）：{}".format(tree))
-            except Exception as e:
-                # 一件的任务书读不了不许拖垮整步：当“任务书写错”挂起那件，别的活照派
-                row = {"role": "", "engine": "", "deps": [], "prio": 5, "brief": b, "text": "",
-                       "type": "主活", "type_written": False, "territory": [], "territory_raw": "", "territory_written": False,
-                       "estimate_minutes": None, "estimate_lines": None, "risk": "未写", "urgent": False, "urgent_reason": "", "batch": "",
-                       "resource_written": False, "errors": ["任务书读不了（{}）".format(type(e).__name__)], "mtime": 0}
-            row["name"] = name
-            out[name] = row
+        d = os.path.join(qd, name)
+        b = os.path.join(d, "brief.md")
+        if not os.path.isfile(b):
+            if os.path.isdir(d) and not os.path.islink(d):
+                try:
+                    entries = os.listdir(d)
+                except OSError:
+                    entries = None   # 读不了里面有什么：当里面可能有文件，不动
+                if entries == [] and _empty_queue_past_grace(d):
+                    _clean_empty_queue_dir(root, name)
+            continue
+        try:
+            row = parse_brief(b)
+            row["mtime"] = os.path.getmtime(b)
+            ne = placing.need_errors(b, root)
+            if ne:
+                row["errors"].extend(ne)   # 直接放进队列的：泵收活时拦下并叫醒主控
+            tree = named_tree(row)   # 排着的时候树被清掉了：挂起这一件说清楚，不当成“工作树建不出”拖住整个项目
+            if tree and not os.path.exists(os.path.join(root, tree, ".git")):
+                row["errors"].append("头部点名的工作树不在（没有 .git）：{}".format(tree))
+        except Exception as e:
+            # 一件的任务书读不了不许拖垮整步：当“任务书写错”挂起那件，别的活照派
+            row = _invalid_queue_row(b, "任务书读不了（{}）".format(type(e).__name__))
+        row["name"] = name
+        out[name] = row
     return out
 
 
@@ -3306,7 +3354,31 @@ def _measure_and_record_diff(root, st, thing, job, wt, role="作者", skip_zero=
                                        round_no=round_no, max_lines=max_lines, max_files=max_files)
 
 
-def plan_checks(root, st, thing, job, outcome, wt, diff_row=None):
+def _auto_rework_enabled(raw):
+    """FAC_AUTO_REWORK 的开关：on/1/true 开（自动返工 1 轮），off/0/false/空和别的写法关。"""
+    return str(raw or "").strip().lower() in ("on", "1", "true")
+
+
+def _auto_rework_raw(root):
+    """FAC_AUTO_REWORK 实际生效的原值：命令行带来的优先，没带或是空再读项目 .factory/config。"""
+    raw = os.environ.get("FAC_AUTO_REWORK")
+    if raw is None or raw == "":
+        raw = proj_config(root, "FAC_AUTO_REWORK")
+    return str(raw or "").strip()
+
+
+def _auto_rework_is_round(mark, cur_hash):
+    """本次作者提交是不是自动返工派出的那轮：只认任务书指纹和 st.auto_rework 里那份完全一致。
+    指纹读不到时保守按是那轮（绝不第二次自动返工）；指纹不同就是主控改过/新派的，名额可以重新给。"""
+    if not isinstance(mark, dict):
+        return bool(mark)
+    want = str(mark.get("hash") or "")
+    if not want or not cur_hash:
+        return True
+    return want == cur_hash
+
+
+def plan_checks(root, st, thing, job, outcome, wt, diff_row=None, author_brief_hash=""):
     """作者交活，工厂接着排：审查、验收必有；改了界面的加走查；项目有 CI 的加 CI（没有的跳过并写明）。
     主控事先写好的（作者队列目录里的 review.md/accept.md/walk.md、已经排着的同名活）照用；缺的由作者任务书的判据、功能地图碰到的行、改动文件生成。"""
     wt = wt or author_tree(root, thing)
@@ -3325,9 +3397,7 @@ def plan_checks(root, st, thing, job, outcome, wt, diff_row=None):
     if author and author != "主会话" and author not in author_group:
         author_group.append(author)
     check_authors = " ".join(author_group) if author_group else author
-    auto_cfg = os.environ.get("FAC_AUTO_REWORK")
-    if auto_cfg is None or auto_cfg == "":
-        auto_cfg = proj_config(root, "FAC_AUTO_REWORK")
+    auto_cfg = _auto_rework_raw(root)
     old_plan = (st.get("checks") or {}).get(thing)
     ci_job = thing + SUFFIX_OF["CI"]
     ci_path = os.path.join(root, "_tmp", "factory", ci_job, "ci.json")
@@ -3352,8 +3422,10 @@ def plan_checks(root, st, thing, job, outcome, wt, diff_row=None):
             pass
     round_no = accept_round_no(st, thing)
     prev_failed = prev_failed_items(old_plan)
+    auto_round = _auto_rework_is_round((st.get("auto_rework") or {}).get(thing), author_brief_hash)
     plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False, "planned": time.time(),
-            "auto": str(auto_cfg).lower() == "on" and not (st.get("auto_rework") or {}).get(thing),
+            "auto": _auto_rework_enabled(auto_cfg) and not auto_round,
+            "auto_round": auto_round, "auto_cfg": auto_cfg,   # auto_cfg：排检查时生效的原值，自动入队那行日志照它说
             "accept_round": round_no}
     st.setdefault("checks", {})[thing] = plan
     row = diff_row
@@ -3636,7 +3708,7 @@ def idle_tail(root, st, thing):
 
 def conclude(root, st, thing, step_mode):
     """几道都有结果后只叫一次。全过：“可以合了”，改了什么、各道结果、证据在哪、还挂着什么条件、要敲的一条命令。
-    有没过的：“要返工”，几道的问题去重合成一份写好的返工任务书草稿，不自动返工（.factory/config 写 FAC_AUTO_REWORK=on 的照旧自动）。
+    有没过的：“要返工”，几道的问题去重合成一份写好的返工任务书草稿，不自动返工（.factory/config 写 FAC_AUTO_REWORK=on/1/true 的照旧自动）。
     某一道判了阻断问题：其余还没开工的不再开工，直接出结论；在跑的等它跑完。BLOCKED 马上叫人。
     被 --drop 取消的步绝不等于通过；验收缺/非 PASS，或要求走查但走查非 PASS，绝不写 ready.tsv。"""
     plan = (st.get("checks") or {}).get(thing)
@@ -3740,7 +3812,10 @@ def conclude(root, st, thing, step_mode):
     if plan.get("auto") and rounds[thing] < 3:
         st.setdefault("auto_rework", {})[thing] = {"hash": brief_hash(text), "round": rounds[thing]}
         enqueue(root, thing, text)
-        print("收：{} 要返工（{}），FAC_AUTO_REWORK=on：返工任务书已自动入队（第 {} 轮），不叫醒".format(thing, results, rounds[thing]), flush=True)
+        # 照排检查时生效的原值说（on、1、true 各写各的）；旧检查表没记原值的现查一次，查不到（配置已经关了）只说已开启
+        shown = str(plan.get("auto_cfg") or _auto_rework_raw(root) or "").strip()
+        print("收：{} 要返工（{}），FAC_AUTO_REWORK{}：返工任务书已自动入队（第 {} 轮），不叫醒".format(
+            thing, results, "=" + shown if shown else " 已开启", rounds[thing]), flush=True)
         save_state(root, st)
         return True
     extra = "{} 第 3 轮还没过。先审任务书和方案（完成条件够不够、病因对不对、该不该拆），再决定怎么派。".format(thing) if rounds[thing] >= 3 else ""
@@ -4626,10 +4701,13 @@ def clear_dropped_job(root, st, job):
         # 没有可比的取消标记就不动队列：开跑时任务书已出队，队列里这份只能是之后重新入队的
         keep_queue = not markers or _markers_older_than_brief(markers, brief_ns)
     if not keep_queue:
-        try:
-            placing.guard_remove(root, qdir)
-        except Exception:
-            pass
+        if os.path.isfile(os.path.join(qdir, "brief.md")):
+            try:
+                placing.guard_remove(root, qdir)
+            except Exception:
+                pass
+        # 显式取消，没有别人正往里写：没有任务书以后目录真是空的就当场清，不等 scan_queue 的宽限；里面还有文件的一个不动，不递归误删
+        _clean_empty_queue_dir(root, job)
 
 
 def _read_tail_text(path, limit=4000):
@@ -4867,41 +4945,109 @@ def record_author_session(root, st, job, thing, info, outcome, fac_rc):
         return {}
 
 
+CI_ARCHIVE_NAMES = (forms.RESULT_NAME, "ci.log", "check.log", "stdout.txt", "rc", "round")
+
+# 归档结果表里指向本轮日志的路径：只认完整的一个路径段 out-ci/ci.log、out-ci/check.log（斜杠、反斜杠都认），
+# 前后都不能紧挨着路径或文件名字符——out-ci/ci.log.bak、checkout-ci/ci.log 是别的文件，原样保留
+_CI_LOG_REF = re.compile(r"(?<![A-Za-z0-9_\-])out-ci([\\/])(ci\.log|check\.log)(?![A-Za-z0-9_.\-/\\])")
+
+
+def _ci_archive_name(ts, n, name):
+    return "%s-%s" % (ts, name) if n == 0 else "%s-%d-%s" % (ts, n, name)
+
+
+def _rewrite_ci_log_refs(value, archived):
+    """归档结果表里的 out-ci/ci.log、out-ci/check.log 指到同批归档后的真实文件；别的字段原样保留。
+    按路径边界整段匹配，不做子串替换：out-ci/ci.log.bak 这类只是前缀相同的路径不改。"""
+    if isinstance(value, dict):
+        return {k: _rewrite_ci_log_refs(v, archived) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rewrite_ci_log_refs(v, archived) for v in value]
+    if not isinstance(value, str):
+        return value
+
+    def _one(m):
+        base = archived.get(m.group(2))
+        return "out-ci{}old{}{}".format(m.group(1), m.group(1), base) if base else m.group(0)
+    return _CI_LOG_REF.sub(_one, value)
+
+
 def _archive_old_ci(out):
-    """重跑 CI 前把上一轮 out-ci 里非空的 result.json / ci.log / check.log 留到 out-ci/old/<时间戳>-<原名>；
-    同秒冲突加序号、不覆盖已有归档；归档失败只跳过（不阻断重跑），调用方随后照常清理当前路径。"""
+    """重跑 CI 前把上一轮 out-ci 里非空的 result.json / ci.log / check.log / stdout.txt / rc / round 留到 out-ci/old/；
+    同一批用同一个时间戳和冲突序号、不覆盖已有归档；result.json 里指向本轮 ci.log/check.log 的路径改指归档后的真路径。
+    归档失败只跳过（不阻断重跑），调用方随后照常清理当前路径。返回 {"ts","n","files"}，files 是原文件名到归档路径。"""
     old = os.path.join(out, "old")
-    for name in (forms.RESULT_NAME, "ci.log", "check.log"):
+    rows = []
+    for name in CI_ARCHIVE_NAMES:
         src = os.path.join(out, name)
         try:
             if not os.path.isfile(src) or os.path.getsize(src) <= 0:
                 continue
             with open(src, "rb") as f:
-                data = f.read()
-            os.makedirs(old, exist_ok=True)
-            ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+                rows.append((name, f.read()))
+        except Exception:
+            continue
+    if not rows:
+        return {"ts": "", "n": 0, "files": {}}
+    try:
+        os.makedirs(old, exist_ok=True)
+    except Exception:
+        return {"ts": "", "n": 0, "files": {}}
+    ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    temps = []
+    try:
+        for name, data in rows:
             tmp = os.path.join(old, ".tmp-%s-%d-%d" % (name, os.getpid(), time.time_ns()))
             with open(tmp, "wb") as f:
                 f.write(data)
+            temps.append((name, tmp))
+        files = {}
+        n = 0
+        while n <= 10000:
+            made = []
             try:
-                n = 0
-                while True:
-                    base = "%s-%s" % (ts, name) if n == 0 else "%s-%d-%s" % (ts, n, name)
+                for name, tmp in temps:
+                    base = _ci_archive_name(ts, n, name)
                     dst = os.path.join(old, base)
+                    os.link(tmp, dst)
+                    made.append(dst)
+                    files[name] = dst
+                break
+            except FileExistsError:
+                files = {}
+                for dst in made:
                     try:
-                        os.link(tmp, dst)
-                        break
-                    except FileExistsError:
-                        n += 1
-                        if n > 10000:
-                            break
-            finally:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
+                        os.unlink(dst)
+                    except OSError:
+                        pass
+                n += 1
+        else:
+            return {"ts": ts, "n": n, "files": {}}
+    except Exception:
+        return {"ts": ts, "n": 0, "files": {}}
+    finally:
+        for _name, tmp in temps:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    archived_logs = {name: os.path.basename(files[name]) for name in ("ci.log", "check.log") if name in files}
+    res_path = files.get(forms.RESULT_NAME)
+    if res_path and archived_logs:
+        try:
+            data, _err = forms.load_json_file(res_path)
+            if isinstance(data, dict):
+                fixed = _rewrite_ci_log_refs(data, archived_logs)
+                tmp = res_path + ".tmp-%d-%d" % (os.getpid(), time.time_ns())
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(forms.canonical(fixed) + "\n")
+                os.replace(tmp, res_path)
         except Exception:
-            continue
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
+    return {"ts": ts, "n": n, "files": files}
 
 
 def ci_main(root, thing):
@@ -4926,12 +5072,24 @@ def ci_main(root, thing):
     round_id, sha, br, pushed, rid = "", "", "", False, ""
     pref = ci_prefix(root)
     cur_jobs, cur_log, cur_conclusion = [], None, ""
-    _archive_old_ci(out)   # 上一轮的非空表/日志先留到 out-ci/old/，归档失败也不挡这一轮
-    for stale in (forms.RESULT_NAME, "ci.log", "check.log"):
+    archived = _archive_old_ci(out)   # 上一轮的非空表/日志/ stdout / rc / round 先留到 out-ci/old/，归档失败也不挡这一轮
+    for stale in CI_ARCHIVE_NAMES:
         try:
-            os.unlink(os.path.join(out, stale))   # 留档后拿掉上一轮的表/日志，收的时候只认这一次的
+            os.unlink(os.path.join(out, stale))   # 留档后拿掉上一轮的表/日志/输出/退出码/轮次，收的时候只认这一次的
         except OSError:
             pass
+    archived_logs = []
+    for name in ("ci.log", "check.log"):
+        p = (archived.get("files") or {}).get(name, "")
+        if p and os.path.isfile(p):
+            archived_logs.append(os.path.relpath(p, root))
+    placeholder = "CI：本轮运行中，结果尚未写出。\n"
+    if archived_logs:
+        placeholder += "上一轮日志已归档：{}\n".format("、".join(archived_logs))
+    try:
+        forms.atomic_write(os.path.join(out, "stdout.txt"), placeholder)
+    except Exception:
+        pass   # 占位写不上不挡这一轮：它只是中途 --drop 时不留上一轮悬空指针
 
     def save():
         forms.atomic_write(sp, forms.canonical(st) + "\n")
@@ -5429,9 +5587,9 @@ def finalize_one(root, st, job, children, step_mode=False):
         st.setdefault("done_briefs", {})[thing] = info.get("brief_hash", "")
         st.setdefault("verdicts", {}).pop(thing, None)
         remove_ready(root, thing)
-        plan = plan_checks(root, st, thing, job, outcome, author_wt, diff_row=diff_row)
-        if plan.get("auto"):
-            st.setdefault("auto_rework", {}).pop(thing, None)   # 主控自己改了任务书再派的：自动返工的名额重新给
+        plan = plan_checks(root, st, thing, job, outcome, author_wt, diff_row=diff_row, author_brief_hash=info.get("brief_hash", ""))
+        if not plan.get("auto_round"):
+            st.setdefault("auto_rework", {}).pop(thing, None)   # 不是自动返工派出的那轮（主控新派或改过任务书重派）：旧标记清掉，名额重新给
         queued = [s for s, x in plan["steps"].items() if x.get("status", "") == ""]
         if step_mode and author_note:
             append_event(root, st, job, "结果表与散文结论不一", "{}（作者）的结果表与散文结论不一{}。报告在 {}{}".format(job, author_note.lstrip("；"), outcome.get("out", ""), leftover_note(outcome)))
