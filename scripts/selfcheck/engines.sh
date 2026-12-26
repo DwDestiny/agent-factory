@@ -665,3 +665,89 @@ FAKE_MODE=apiquota0 qrun "$QH/o-ratebig" "$P_PLAIN"; k2=$?
 rm -f "$HOME/.config/factory/engines.d/pi.env"; kill "$qupid" 2>/dev/null; wait "$qupid" 2>/dev/null
 [ "$a$b$c$d$e$f$g$h$i2$j$k2$l" = 75075075075075000 ] || { echo "-- 429 冷却 rc=$a$b$c$d$e$f$g$h$i2$j$k2$l --"; tail -3 "$QH"/*.callerr 2>/dev/null; cat "$QH/o-month/cooldown" 2>/dev/null; echo "-- 上游 ports=$(tr '\n' ' ' < "$QH/ports" 2>/dev/null) --"; tail -3 "$QH/up.err" 2>/dev/null; }
 [ "$a$b$c$d$e$f$g$h$i2$j$k2$l" = 75075075075075000 ]; ok "429 长窗口耗尽（启动脚本）：没恢复时刻时按 ENGINE_COOLDOWN_SECONDS 冷却（配 300 就是 300 秒，走转发和直连都一样；没配 3600）并退 75；月度重置在 26 天后的 cooldown 钳到 8 天以内、退 75、原因留原话；工人吞了报错退 0、报告超 2KB 但转发状态是 quota 照样写 cooldown 退 75，转发状态只是 rate 的长报告不拦 $a$b$c$d$e$f$g$h$i2$j$k2$l" $?
+
+# codex 与 agy 的 --probe、--quota 与 compat/timeout 兜底（含不含 timeout 的薄 PATH 与模拟远程 kit 软链调用）
+# （负向核对：codex/agy 未接 --probe、不补 fac-path.sh、缺 compat/timeout 兜底或 --probe 调真 CLI，对应断言红）
+CA="$T/ca_probe"; rm -rf "$CA"; mkdir -p "$CA/tools/demo/bin" "$CA/thinbin" "$CA/callbin" "$CA/wt-codex" "$CA/out-codex"
+printf '#!/bin/sh\necho tool-seen\n' > "$CA/tools/demo/bin/captool"; chmod +x "$CA/tools/demo/bin/captool"
+for c in bash sh sed dirname readlink sleep python3 cat mkdir env git; do
+  p="$(command -v "$c" 2>/dev/null || :)"
+  [ -n "$p" ] && ln -s "$p" "$CA/thinbin/$c"
+done
+for w in codex agy; do
+  printf '#!/usr/bin/env bash\necho %s >> "%s/called"\nprintf "cwd=%%s args=%%s input=%%s\\n" "$(basename "$PWD")" "$*" "$(cat)"\necho diag-err >&2\nexit 7\n' "$w" "$CA" > "$CA/callbin/$w"
+  chmod +x "$CA/callbin/$w"
+done
+python3 - "$H" <<'PYEP' >/dev/null 2>&1
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import places
+assert places.engine_probes(os.path.join(sys.argv[1], "scripts", "engines", "codex"))
+assert places.engine_probes(os.path.join(sys.argv[1], "scripts", "engines", "agy"))
+PYEP
+ca_ep=$?
+ca_bad=""
+for w in codex agy; do
+  qout="$(env -i HOME="$HOME" PATH="$CA/thinbin" bash "$H/scripts/engines/$w" --quota 2>&1)"; qrc=$?
+  [ "$qrc" = 3 ] && [ -z "$qout" ] || ca_bad="${ca_bad}${w}-quota(${qrc}) "
+  rm -f "$CA/called"
+  env -i HOME="$HOME" PATH="$CA/callbin:$CA/thinbin" FAC_TOOLS_DIR="$CA/tools" bash "$H/scripts/engines/$w" --probe 'captool; echo err-out >&2; exit 7' > "$CA/p-$w.out" 2> "$CA/p-$w.err"; prc=$?
+  [ "$prc" = 7 ] && grep -qx 'tool-seen' "$CA/p-$w.out" && grep -qx 'err-out' "$CA/p-$w.err" && [ ! -e "$CA/called" ] || ca_bad="${ca_bad}${w}-probe(${prc}) "
+  env -i HOME="$HOME" PATH="$CA/callbin:$CA/thinbin" bash "$H/scripts/engines/$w" --probe 'captool' >/dev/null 2>&1; nrc=$?
+  [ "$nrc" = 127 ] || ca_bad="${ca_bad}${w}-notool(${nrc}) "
+  env -i HOME="$HOME" PATH="$CA/thinbin" FAC_PROBE_TIMEOUT=1 bash "$H/scripts/engines/$w" --probe 'sleep 5' >/dev/null 2>&1; trc=$?
+  [ "$trc" = 124 ] || ca_bad="${ca_bad}${w}-tmo(${trc}) "
+  # 模拟远程 kit（同目录放 fac-path.sh 和 compat/timeout），经软链接调用且 PATH 不含 timeout
+  mkdir -p "$CA/kit-$w/compat" "$CA/link-$w"
+  cp "$H/scripts/engines/$w" "$CA/kit-$w/engine"; chmod +x "$CA/kit-$w/engine"
+  cp "$H/scripts/engines/fac-path.sh" "$CA/kit-$w/fac-path.sh"
+  cp "$H/scripts/compat/timeout" "$CA/kit-$w/compat/timeout"; chmod +x "$CA/kit-$w/compat/timeout"
+  ln -s "$CA/kit-$w/engine" "$CA/link-$w/$w"
+  env -i HOME="$HOME" PATH="$CA/thinbin" FAC_TOOLS_DIR="$CA/tools" bash "$CA/link-$w/$w" --probe 'captool; exit 5' > "$CA/k-$w.out" 2> "$CA/k-$w.err"; krc=$?
+  [ "$krc" = 5 ] && grep -qx 'tool-seen' "$CA/k-$w.out" && [ ! -s "$CA/k-$w.err" ] || ca_bad="${ca_bad}${w}-kit(${krc}) "
+  env -i HOME="$HOME" PATH="$CA/thinbin" FAC_PROBE_TIMEOUT=1 bash "$CA/link-$w/$w" --probe 'sleep 5' >/dev/null 2>&1; ktrc=$?
+  [ "$ktrc" = 124 ] || ca_bad="${ca_bad}${w}-kittmo(${ktrc}) "
+done
+# codex 正常 4 参数在无 timeout 的薄 PATH 下走 compat/timeout，模型参数与退出码兼容
+printf 'codex-brief\n' > "$CA/brief.md"
+env -i HOME="$HOME" PATH="$CA/callbin:$CA/thinbin" FAC_CODEX_MODEL=m-test bash "$H/scripts/engines/codex" "$CA/wt-codex" "$CA/brief.md" "$CA/out-codex" 20 >/dev/null 2>&1; crc=$?
+[ "$crc" = 7 ] && grep -qF -- 'exec --ephemeral --dangerously-bypass-approvals-and-sandbox --model m-test -' "$CA/out-codex/stdout.txt" && grep -q 'input=codex-brief' "$CA/out-codex/stdout.txt" && grep -qx 'diag-err' "$CA/out-codex/stderr.txt" || ca_bad="${ca_bad}codex-run(${crc}) "
+[ "$ca_ep" = 0 ] && [ -z "$ca_bad" ]; r=$?
+ok "codex 与 agy 支持 --probe（走 fac-path.sh、stdout/stderr/退出码原样透传、超时 124、不调 CLI）、无 timeout 薄 PATH 与远程 kit 软链兜底 compat/timeout、--quota 保持退 3、codex 既有调用兼容${ca_bad:+（${ca_bad}）}" "$r"
+
+# agy 查找 agy-acp.py：独立目录同级放置（模拟远程 kit）正常解析、优先级 FAC_AGY_HELPER > 同目录 > 上级目录、找不到或环境变量失效均报 stderr 并退 2
+# （负向核对：写死 ../agy-acp.py 时独立同级目录红；优先级反了红；找不到未报 stderr 或未退 2 红）
+AG="$T/agy_resolve"; rm -rf "$AG"; mkdir -p "$AG/iso/kit/compat" "$AG/iso/wt-agy" "$AG/iso/out" "$AG/fakebin" "$AG/prio/sub" "$AG/miss/kit"
+cp "$H/scripts/engines/agy" "$AG/iso/kit/engine"; chmod +x "$AG/iso/kit/engine"
+cp "$H/scripts/agy-acp.py" "$AG/iso/kit/agy-acp.py"
+cp "$H/scripts/engines/fac-path.sh" "$AG/iso/kit/fac-path.sh"
+cp "$H/scripts/compat/timeout" "$AG/iso/kit/compat/timeout"; chmod +x "$AG/iso/kit/compat/timeout"
+cp "$H/scripts/fake-agy.py" "$AG/fakebin/agy"; chmod +x "$AG/fakebin/agy"
+printf '任务书正文\n' > "$AG/iso/brief.md"
+ag_bad=""
+# 1. 正向：独立目录同级放置 agy-acp.py（确保上级目录没有 agy-acp.py），在无 timeout 薄 PATH 下完整跑通 ACP
+[ ! -e "$AG/iso/agy-acp.py" ] || ag_bad="${ag_bad}iso-parent-exists "
+env -i HOME="$HOME" PATH="$AG/fakebin:$CA/thinbin" FAC_AGY_MODEL=fixture bash "$AG/iso/kit/engine" "$AG/iso/wt-agy" "$AG/iso/brief.md" "$AG/iso/out" 10 >/dev/null 2>"$AG/iso/call.err"; a1=$?
+[ "$a1" = 0 ] && grep -Fxq 'wt-agy 任务书正文' "$AG/iso/out/stdout.txt" || ag_bad="${ag_bad}iso-kit(${a1}) "
+# 2. 正向：优先级 FAC_AGY_HELPER > 同目录 > 上级目录（含相对路径 FAC_AGY_HELPER）
+cp "$H/scripts/engines/agy" "$AG/prio/sub/engine"; chmod +x "$AG/prio/sub/engine"
+cp "$H/scripts/engines/fac-path.sh" "$AG/prio/sub/fac-path.sh"
+printf 'print("from-same")\n' > "$AG/prio/sub/agy-acp.py"
+printf 'print("from-parent")\n' > "$AG/prio/agy-acp.py"
+printf 'print("from-env")\n' > "$AG/prio/env-helper.py"
+env -i HOME="$HOME" PATH="$CA/thinbin" FAC_PATH_SH="$H/scripts/engines/fac-path.sh" bash "$AG/prio/sub/engine" "$AG/iso/wt-agy" "$AG/iso/brief.md" "$AG/prio/o-same" 10 >/dev/null 2>&1; p1=$?
+[ "$p1" = 0 ] && grep -Fxq 'from-same' "$AG/prio/o-same/stdout.txt" || ag_bad="${ag_bad}prio-same(${p1}) "
+(cd "$AG/prio" && env -i HOME="$HOME" PATH="$CA/thinbin" FAC_PATH_SH="$H/scripts/engines/fac-path.sh" FAC_AGY_HELPER="./env-helper.py" bash "$AG/prio/sub/engine" "$AG/iso/wt-agy" "$AG/iso/brief.md" "$AG/prio/o-env" 10 >/dev/null 2>&1); p2=$?
+[ "$p2" = 0 ] && grep -Fxq 'from-env' "$AG/prio/o-env/stdout.txt" || ag_bad="${ag_bad}prio-env(${p2}) "
+rm -f "$AG/prio/sub/agy-acp.py"
+env -i HOME="$HOME" PATH="$CA/thinbin" FAC_PATH_SH="$H/scripts/engines/fac-path.sh" bash "$AG/prio/sub/engine" "$AG/iso/wt-agy" "$AG/iso/brief.md" "$AG/prio/o-parent" 10 >/dev/null 2>&1; p3=$?
+[ "$p3" = 0 ] && grep -Fxq 'from-parent' "$AG/prio/o-parent/stdout.txt" || ag_bad="${ag_bad}prio-parent(${p3}) "
+# 3. 反向：同级和上级都没有 agy-acp.py 时报 stderr 并退 2；FAC_AGY_HELPER 指向不存在路径时也报 stderr 并退 2（不静默回退）
+cp "$H/scripts/engines/agy" "$AG/miss/kit/engine"; chmod +x "$AG/miss/kit/engine"
+cp "$H/scripts/engines/fac-path.sh" "$AG/miss/kit/fac-path.sh"
+env -i HOME="$HOME" PATH="$CA/thinbin" bash "$AG/miss/kit/engine" "$AG/iso/wt-agy" "$AG/iso/brief.md" "$AG/miss/out" 10 >"$AG/miss/m1.out" 2>"$AG/miss/m1.err"; m1=$?
+[ "$m1" = 2 ] && grep -q '找不到 agy-acp.py' "$AG/miss/m1.err" || ag_bad="${ag_bad}miss(${m1}) "
+env -i HOME="$HOME" PATH="$CA/thinbin" FAC_PATH_SH="$H/scripts/engines/fac-path.sh" FAC_AGY_HELPER="$AG/miss/nope.py" bash "$AG/prio/sub/engine" "$AG/iso/wt-agy" "$AG/iso/brief.md" "$AG/miss/out2" 10 >"$AG/miss/m2.out" 2>"$AG/miss/m2.err"; m2=$?
+[ "$m2" = 2 ] && grep -q 'FAC_AGY_HELPER' "$AG/miss/m2.err" || ag_bad="${ag_bad}badenv(${m2}) "
+[ -z "$ag_bad" ]; r=$?
+ok "agy 路径解析：独立同级目录（模拟远程 kit）跑通 ACP；优先级 FAC_AGY_HELPER > 同目录 > 上级目录；缺失或无效 FAC_AGY_HELPER 报 stderr 并退 2${ag_bad:+（${ag_bad}）}" "$r"

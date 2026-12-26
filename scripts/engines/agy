@@ -1,14 +1,45 @@
 #!/usr/bin/env bash
 # 收费：订阅
 # Antigravity CLI。每件任务单独开一个 ACP 会话，权限请求自动放行（和其他工人一样无人值守），超时交给工厂清理整个进程组。
-set -eu
+# 参数：工作树 任务书 输出目录 限时秒数；--probe <命令> 在这家工人自己的环境里跑一条命令（约定见 README.md「在自己的沙箱里探工具」）。
+# 辅助脚本 agy-acp.py 按优先级查 FAC_AGY_HELPER、同目录（远程 kit / 独立目录）、上一级目录（仓库布局 ../agy-acp.py）。
+set -u
 if [ "${1:-}" = --quota ]; then
   # 这个客户端没有可离线查询的额度接口：查不了按约定退 3，不打印登录态或账号信息
   exit 3
 fi
-helper="$(cd "$(dirname "$0")/.." && pwd)/agy-acp.py"   # 就是 ../agy-acp.py
-cd "$1"
-mkdir -p "$3"
+_self() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
+  case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")" && pwd -P; }
+here="$(_self)"
+fp="${FAC_PATH_SH:-$here/fac-path.sh}"
+if [ -f "$fp" ]; then . "$fp"; fac_path; fi
+tmo=timeout
+if ! command -v timeout >/dev/null 2>&1; then
+  for c in "$(dirname "$fp")/compat/timeout" "$(dirname "$fp")/../compat/timeout"; do [ -x "$c" ] && { tmo="$c"; break; }; done
+fi
+if [ "${1:-}" = --probe ]; then
+  "$tmo" "${FAC_PROBE_TIMEOUT:-20}" bash -c "${2:-:}"; exit $?
+fi
+[ $# -ge 4 ] || { echo "用法：agy <工作树> <任务书> <输出目录> <秒>，或 agy --probe <命令>" >&2; exit 2; }
+helper=""
+if [ -n "${FAC_AGY_HELPER:-}" ]; then
+  if [ ! -f "$FAC_AGY_HELPER" ]; then
+    echo "找不到 FAC_AGY_HELPER 指定的辅助脚本：$FAC_AGY_HELPER" >&2
+    exit 2
+  fi
+  helper="$FAC_AGY_HELPER"
+  case "$helper" in /*) ;; *) helper="$(cd "$(dirname "$helper")" && pwd -P)/${helper##*/}";; esac
+else
+  for h in "$here/agy-acp.py" "$here/../agy-acp.py"; do
+    if [ -f "$h" ]; then helper="$h"; break; fi
+  done
+  if [ -z "$helper" ]; then
+    echo "找不到 agy-acp.py（已查：$here/agy-acp.py、$here/../agy-acp.py；也可用 FAC_AGY_HELPER 指定）" >&2
+    exit 2
+  fi
+fi
+cd "$1" || exit 2
+mkdir -p "$3" || exit 2
 # 工作树的 git 记录在主仓库 .git 里，不在工作树内：加进可写范围，工人才提交得了
 gd="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-exec timeout "$4" python3 "$helper" "$2" ${gd:+"$gd"} > "$3/stdout.txt" 2> "$3/stderr.txt"
+exec "$tmo" "$4" python3 "$helper" "$2" ${gd:+"$gd"} > "$3/stdout.txt" 2> "$3/stderr.txt"

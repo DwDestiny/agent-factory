@@ -999,6 +999,15 @@ rm -rf "$DRH/fac/kit"
 DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k5 FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k5/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit4/zcode" bash "$H/scripts/drivers/remote.sh" push >/dev/null 2>&1
 grep -q "$T/masterkit4" "$T/victim-link-target"; ok "副本里的符号链接不改写：主控机原文件没被写坏" $?
 
+# 20f. 远程推 agy（含软链接变体）自动把上一级 scripts/agy-acp.py 补进 kit 同目录，推别的引擎（zcode）不多拷
+rm -rf "$DRH/fac/kit" "$T/agyvar"; mkdir -p "$T/agyvar"
+ln -s "$H/scripts/engines/agy" "$T/agyvar/agy-pro"
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k6a FAC_ENGINE=agy FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k6a/out-agy" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$H/scripts/engines/agy" bash "$H/scripts/drivers/remote.sh" push > "$T/o" 2>&1; k6a=$?
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k6b FAC_ENGINE=agy-pro FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k6b/out-agy-pro" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/agyvar/agy-pro" bash "$H/scripts/drivers/remote.sh" push > "$T/o2" 2>&1; k6b=$?
+DRIVER_REMOTE_HOME="$DRH" PATH="$PB:$PATH" FAC_PLACE_CONN=fh FAC_JOB=k6c FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$SP/_tmp/wt-dr" FAC_BRIEF="$SP/_tmp/factory/dr1/brief.md" FAC_OUT="$SP/_tmp/factory/k6c/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$SP" FAC_ENGINE_SCRIPT="$T/masterkit4/zcode" bash "$H/scripts/drivers/remote.sh" push > "$T/o3" 2>&1; k6c=$?
+[ "$k6a$k6b$k6c" = 000 ] && [ -f "$DRH/fac/kit/agy/agy-acp.py" ] && [ -x "$DRH/fac/kit/agy/engine" ] && [ -f "$DRH/fac/kit/agy-pro/agy-acp.py" ] && [ ! -e "$DRH/fac/kit/zcode/agy-acp.py" ]; r=$?
+ok "远程推 agy 及其软链变体自动随带 agy-acp.py 进 kit 同目录，其它引擎 kit 不多拷（${k6a}${k6b}${k6c}）" "$r"
+
 # 21. 同名活再派同一处：旧 rc 不挡新一轮（start 幂等只看 pid）；顺带核 run.env 不写空模型串、evidence 取回、destroy 清克隆
 printf '#!/usr/bin/env bash\nmkdir -p "$1/_tmp/evidence"; echo ev > "$1/_tmp/evidence/1.txt"; echo remote-worker-report > "$3/stdout.txt"; cp "$(dirname "$3")/run.env" "$3/run.env.got"\n' > "$EN/zcode"; chmod +x "$EN/zcode"   # run.env 带回本机一份：远程的结果目录跑完会删
 rm -rf "$DRH/fac/out/dr2" "$DRH/fac/work/dr2" "$SP/_tmp/wt-dr/_tmp/evidence"
