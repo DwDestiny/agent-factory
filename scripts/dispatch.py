@@ -851,6 +851,9 @@ def recover_due_held(roots=None, now=None, verbose=False):
             tries = int(fresh.get("recov_tries") or 0) + 1
             placing.update_lease(lf, recov_tries=tries, recov_last=int(now),
                                  recov_next=round(now + placing.held_backoff(tries), 3))
+        # 先在 driver-recover.log 里划一道：fac held-recover 抄的是这份日志的 tail -n 20，当次输出不足 20 行时上一轮的输出还留在里面，
+        # 只读角色判“最近一次拉回”只认这道标记以后的那一段。写不进去不挡恢复
+        placing.mark_held_attempt(root, fresh.get("job"), fresh.get("engine"), tries)
         logp = os.path.join(dispatch_dir(create=True), "recover.log")
         try:
             logfh = open(logp, "a", encoding="utf-8")

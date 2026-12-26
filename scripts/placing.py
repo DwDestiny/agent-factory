@@ -382,10 +382,50 @@ def _tail_lines(text, n=HELD_LOG_SEGMENT_LINES):
     return "\n".join(lines[-n:])
 
 
+HELD_ATTEMPT_MARK = "--- held-recover attempt "   # 调度室每起一次 fac held-recover 以前追加进 driver-recover.log 的尝试标记的开头
+
+
+def _latest_attempt_segment(text):
+    """只留最近一次拉回尝试的那一段：从最后一条尝试标记（HELD_ATTEMPT_MARK，行首几个空格不管：fac held-recover 把它缩进两格抄进 recover.log）
+    起到文本末尾，末尾的「自动再收…」结果行也留着。文本里没有标记（旧日志、单次的 driver-pull.log、老夹具）原样返回。
+    为什么要切：driver-recover.log 是追加写的，fac held-recover 只抄它的 tail -n 20；当次输出不足 20 行时上一轮的输出还留在那 20 行里。"""
+    lines = (text or "").splitlines()
+    start = 0
+    for i, line in enumerate(lines):
+        if line.lstrip(" ").startswith(HELD_ATTEMPT_MARK):
+            start = i
+    return "\n".join(lines[start:]) + ("\n" if lines and text.endswith("\n") else "")
+
+
+def mark_held_attempt(root, job, engine, tries, when=None):
+    """往 <root>/_tmp/factory/<job>/out-<engine>/driver-recover.log 追加一行「--- held-recover attempt <第几次> <UTC 时刻> ---」，
+    把这次尝试和以前各次分开。活名、工人名不安全（带路径、是 . 或 ..）或写不进去都不挡恢复，返回空串；写成了返回这一行的文字。
+    上一行没以换行结尾就先补一个换行，不让标记跟上一轮的最后一行粘在一起（粘上了就不在行首，切片认不出）。"""
+    if not root or not _log_name_safe(job) or not _log_name_safe(engine):
+        return ""
+    path = os.path.join(root, "_tmp", "factory", job, "out-" + engine, "driver-recover.log")
+    line = "{}{} {} ---".format(HELD_ATTEMPT_MARK, tries,
+                                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if when is None else when)))
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        ends_with_nl = True
+        if os.path.getsize(path):
+            with open(path, "rb") as f:
+                f.seek(-1, os.SEEK_END)
+                ends_with_nl = f.read(1) == b"\n"
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(("" if ends_with_nl else "\n") + line + "\n")
+    except (OSError, ValueError):
+        return ""
+    return line
+
+
 def held_pull_log_text(row, root="", recover_log="", latest=False):
     """这条 held 租约的拉回日志。缺省是全部：活目录里的原始/再收日志，加调度室 recover.log 里属于它的各段。
     latest=True 只看最近一次拉回尝试：调度室 recover.log 里有这件的段落就取最后一段（带那一次的结果行）；
-    没有就取活目录里最新改动的那份日志的末尾几行（driver-recover.log 是追加写的，早先那次失败的输出还在上面，不能整份算）。"""
+    没有就取活目录里最新改动的那份日志的末尾几行（driver-recover.log 是追加写的，早先那次失败的输出还在上面，不能整份算）。
+    两处都再按尝试标记切一次（_latest_attempt_segment）：fac held-recover 抄的是 driver-recover.log 的 tail -n 20，当次输出不足 20 行时
+    上一轮的输出还留在里面，不切就会把上一轮的 rsync 23 或超时算到这一次头上。"""
     job, engine = str(row.get("job") or ""), str(row.get("engine") or "")
     paths = held_pull_log_paths(row, root=root, recover_log=recover_log)
     own = [p for p, shared in paths if not shared and os.path.isfile(p)]
@@ -394,8 +434,8 @@ def held_pull_log_text(row, root="", recover_log="", latest=False):
         for path in shared:
             block = _recover_log_for_job(path, job, engine, latest=True)
             if block:
-                return block
-        return _tail_lines(_read_tail_text(max(own, key=os.path.getmtime))) if own else ""
+                return _latest_attempt_segment(block)
+        return _latest_attempt_segment(_tail_lines(_read_tail_text(max(own, key=os.path.getmtime)))) if own else ""
     parts = []
     for path in own + shared:
         text = _recover_log_for_job(path, job, engine) if path in shared else _read_tail_text(path)
