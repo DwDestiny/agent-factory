@@ -113,3 +113,24 @@ killsteps() { local fp; for fp in $(python3 -c 'import json; print(" ".join(str(
 evc() { wc -l < .factory/pump/events.jsonl 2>/dev/null | tr -d ' '; }
 cln() { killsteps; rm -rf .factory/queue .factory/pump "$CF/leases" "$CF/near-limit"; }
 clnef() { rm -rf "$CF/engine-faults"; rm -f "$CF/cooldown/zcode" "$CF/cooldown/devin"; }
+
+# 两片共用的纯辅助函数（定义本身，不含任何 ok 断言）
+evr() { python3 -c 'import json,sys
+n=0
+try:
+    for l in open(".factory/pump/events.jsonl",encoding="utf-8"):
+        try: d=json.loads(l)
+        except ValueError: continue
+        if d.get("job")==sys.argv[1] and d.get("reason")==sys.argv[2]:
+            try: n+=int(d.get("count",1) or 1)
+            except (TypeError,ValueError): n+=1
+except OSError: pass
+print(n)' "$1" "$2"; }
+reap1() { local i; for i in $(seq 1 60); do gone; runstep 0; [ "$(evr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
+reapn() { local i; for i in $(seq 1 120); do gone; runstep 2; [ "$(evr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
+alive() { python3 - "$H" "$$" <<'PYA' > "$CF/dispatch/alive"
+import sys,time
+sys.path.insert(0,sys.argv[1]+"/scripts"); import placing
+print(sys.argv[2], placing.process_start(int(sys.argv[2])), time.time())
+PYA
+}
