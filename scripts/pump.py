@@ -3082,6 +3082,80 @@ def author_summary(root, out, wt):
     return "（没找到作者结果表 result.json 或 stdout.txt；请按下方判据和改动文件核对）"
 
 
+def brief_task_summary(brief, limit=1200):
+    """从作者任务书里只抽取 ## 起因 与 ## 要做（及其别名如 ## 要做（列全））两个小节正文，
+    跳过围栏代码块外的无用空白，走 _redact_author_text 脱敏并截断至 <= limit 字符；
+    作者任务书不含这两个小节时返回空串。"""
+    if not brief:
+        return ""
+    text0 = brief.replace("\r\n", "\n").replace("\r", "\n")
+    lines = text0.split("\n")
+    n = len(lines)
+    target_bases = ("起因", "要做")
+    heads = []
+    in_fence = False
+    for idx, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = re.match(r"^(#{1,6})\s+(.+?)\s*$", s)
+        if not m:
+            continue
+        level = len(m.group(1))
+        title = m.group(2)
+        base = title.split("（")[0].split("(")[0].strip()
+        if base in target_bases:
+            heads.append((idx, level))
+    parts = []
+    for idx, level in heads:
+        body = []
+        fence = False
+        for line in lines[idx + 1:]:
+            s = line.strip()
+            if fence:
+                body.append(line)
+                if s.startswith("```"):
+                    fence = False
+                continue
+            if s.startswith("```"):
+                fence = True
+                body.append(line)
+                continue
+            hm = re.match(r"^(#{1,6})\s+\S", s)
+            if hm and len(hm.group(1)) <= level:
+                break
+            body.append(line)
+        while body and not body[0].strip():
+            body.pop(0)
+        while body and not body[-1].strip():
+            body.pop()
+        cleaned = []
+        fence = False
+        for l in body:
+            s = l.strip()
+            if s.startswith("```"):
+                fence = not fence
+                cleaned.append(l)
+                continue
+            if fence:
+                cleaned.append(l)
+            else:
+                if s == "":
+                    continue
+                cleaned.append(l)
+        if not cleaned:
+            continue
+        parts.append(lines[idx].strip() + "\n" + "\n".join(cleaned))
+    out = "\n\n".join(parts)
+    out = _redact_author_text(out)
+    if len(out) > limit:
+        out = out[:limit]
+    return out
+
+
 def _check_resource(step, ui=False):
     """自动生成的下游检查任务书按角色/界面给轻量默认资源档，不照抄作者任务书的重档。"""
     if step == "审查":
@@ -3127,7 +3201,7 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
         auth_min = (brief_minutes(brief) if brief else None) or 30
         tmo_val = "{} 分钟".format(min(180, max(auth_min, accept_min_tmo(root))))
     lines += ["时限：" + tmo_val, "", "# {}：{}".format(step, thing),
-              "验的是 {} 这一轮的改动，在 {} 上（分支 factory/{}）。作者报告在 {}。作者自己交的 PASS 只说明可以送检，不抵这一道。".format(
+              "验的是 {} 这一轮的改动，在 {} 上（分支 factory/{}）。作者报告在 {}。远程沙箱读不到主控机路径，以当前工作树与下方自动摘录为准，不要把主控机路径缺失当阻塞。作者自己交的 PASS 只说明可以送检，不抵这一道。".format(
                   thing, os.path.relpath(wt, root), thing, out or "（没有 out 目录）"), "", "## 判据"]
     crit_lines = _criteria_section(brief) if brief else []
     if crit_lines:
@@ -3135,6 +3209,9 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
     else:
         lines += ["- {} [{}] {} → {}".format(c["id"], c["kind"], c["how"], c["expect"]) for c in crits] or [
             "- A1 [人看] 照作者任务书要做的事，在 {} 上逐条用一遍 → 任务书写的每条期望都看到了".format(os.path.relpath(wt, root))]
+    _task_summary = brief_task_summary(brief) if brief else ""
+    if _task_summary:
+        lines += ["", "## 作者任务摘要（自动摘录，供远程沙箱直读）", _task_summary]
     if step in ("审查", "验收", "走查"):
         lines += ["", "## 作者交付摘要（自动摘录，供远程沙箱直读）", author_summary(root, out, wt)]
     incr_accept = bool(step == "验收" and acc and acc.get("mode") == "incremental")
@@ -3685,8 +3762,55 @@ def write_rework(root, st, thing, plan):
         lines.append("- {}：{}{}（证据 {}）".format(v["step"], v["row"], both, v["ev"] or "见下面的证据在哪"))
     files = plan.get("files") or []
     lines += ["", "## 上一轮改了什么"] + (["- " + f for f in files[:60]] or ["- 没取到"])
-    lines += ["", "## 证据在哪"] + ["- {}：{}".format(s, plan["steps"][s].get("evidence") or plan["steps"][s].get("out"))
+    lines += ["", "## 证据在哪（主控机归档路径，远程沙箱以本返工书内嵌问题单与摘要为准）"] + ["- {}：{}".format(s, plan["steps"][s].get("evidence") or plan["steps"][s].get("out"))
                                    for s in CHECK_STEPS if s in plan["steps"] and (plan["steps"][s].get("out") or plan["steps"][s].get("evidence"))]
+    # 原任务要求摘要
+    _orig_summary = brief_task_summary(brief) if brief else ""
+    if _orig_summary:
+        lines += ["", "## 原任务要求摘要（自动摘录，供远程沙箱直读）", _orig_summary]
+    # 审验结论摘要
+    _fail_bits = []
+    _fail_total = 0
+    for step in CHECK_STEPS:
+        x = (plan.get("steps") or {}).get(step) or {}
+        if x.get("status") not in ("FAIL", "BLOCKED"):
+            continue
+        ev = x.get("evidence") or x.get("out") or ""
+        outd = _abs_out(root, ev) if ev else ""
+        cand_paths = []
+        if ev and os.path.isfile(ev):
+            cand_paths.append(ev)
+        if outd and os.path.isdir(outd):
+            cand_paths.append(os.path.join(outd, "stdout.txt"))
+            cand_paths.append(os.path.join(outd, "evidence", "verdict"))
+            cand_paths.append(os.path.join(outd, "verdict"))
+        if ev and os.path.isdir(ev):
+            cand_paths.append(os.path.join(ev, "stdout.txt"))
+            cand_paths.append(os.path.join(ev, "verdict"))
+        text = ""
+        for cp in cand_paths:
+            if cp and os.path.isfile(cp):
+                try:
+                    raw = read_text(cp)
+                except Exception:
+                    raw = ""
+                if raw.strip():
+                    text = raw
+                    break
+        if not text.strip():
+            continue
+        snippet = " ".join(_redact_author_text(text).split())
+        if len(snippet) > 400:
+            snippet = snippet[-400:]
+        if _fail_total + len(snippet) + len(step) + 10 > 1200:
+            remain = 1200 - _fail_total
+            if remain <= 0:
+                break
+            snippet = snippet[-remain:] if remain < len(snippet) else snippet
+        _fail_bits.append("### {}\n{}".format(step, snippet))
+        _fail_total += len(snippet) + len(step) + 10
+    if _fail_bits:
+        lines += ["", "## 审验结论摘要（自动摘录，供远程沙箱直读）", "\n\n".join(_fail_bits)]
     crits = [l.strip() for l in brief.splitlines() if forms.CRITERION_RE.match(l.strip())]
     if crits:
         lines += ["", "## 判据"] + crits
@@ -4093,10 +4217,11 @@ def ci_fetch_log(root, rid, timeout=60):
 
 def _ci_strip_gha_prefix(line):
     """兼容 GitHub Actions 带 <job>\t<step>\t<ISO时间> 前缀的日志行，返回消息正文。"""
-    m = re.match(r'^[^\t]+\t[^\t]+\t\S+\s+(.*)$', line or "")
-    return m.group(1) if m else (line or "")
+    m = _GHA_PREFIX_RE.match(line or "")
+    return m.group(2) if m else (line or "")
 
 
+_GHA_PREFIX_RE = re.compile(r'^([^\t]+)\t[^\t]+\t\S+\s+(.*)$')   # GitHub Actions 带 <job>\t<step>\t<ISO时间> 前缀的日志行，group1=作业名 group2=消息正文
 _CI_PASS_LINE = re.compile(r'^\s*过\s')   # 自检通过行：正文以「过 」开头，描述里带 ##[error]/Traceback/异常名等字样也不算失败
 _CI_DUMP_HEAD = re.compile(r'^\s*-- ac .+ --\s*$')   # 自检转储块头（-- ac <模式> --），下面跟的是没跑完那段的原样输出
 _CI_FAIL_MARK = re.compile(r'没过[ ：:]')   # 自检失败的三种写法：没过 <描述>、没过：<详情>、没过:<详情>
@@ -4131,7 +4256,7 @@ def _ci_is_failure_line(line):
 
 def _ci_job_of(line):
     """带 GitHub Actions <job>\t<step>\t<时间> 前缀的行按作业名分桶，没有前缀的行归同一桶。"""
-    m = re.match(r'^([^\t]+)\t[^\t]+\t\S+\s+', line or "")
+    m = _GHA_PREFIX_RE.match(line or "")
     return m.group(1) if m else ""
 
 

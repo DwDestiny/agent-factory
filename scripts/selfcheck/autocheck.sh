@@ -257,11 +257,11 @@ def test_summary():
         write(wt, f, f)
     sh("git", "add", "-A", cwd=wt)
     sh(*GIT, "commit", "-qm", "many", cwd=wt)
+    secret = "ghp_" + "A" * 36
     write(r, "_tmp/factory/s1/brief.md",
-          "角色：作者\n资源：cpu=0.5 mem=1\n时限：25 分钟\n# 任务：s1\n## 判据\n"
+          "角色：作者\n资源：cpu=0.5 mem=1\n时限：25 分钟\n# 任务：s1\n## 起因\n起因MARK " + secret + "\n## 要做\n要做MARK\n## 判据\n"
           "- A1 [测试] 跑一下 → 过\n- 判据补充：原样保留的一整行\n## 其余\n不相关正文\n")
     out = os.path.join(r, "_tmp", "factory", "s1", "out-enga")
-    secret = "ghp_" + "A" * 36
     write(out, "result.json", json.dumps({"v": 1, "job": "s1", "step": "build", "round": "", "commit": "x", "status": "PASS",
                                           "items": [{"id": "A1", "status": "PASS", "got": "跑通"}],
                                           "findings": [], "why": "摘要原因MARK " + secret, "notes": "备注MARK", "source": "form", "valid": True},
@@ -279,6 +279,13 @@ def test_summary():
         chk("A1 [测试] 跑一下 → 过" in b and "- 判据补充：原样保留的一整行" in b and "不相关正文" not in b,
             "{}任务书没有原样完整内嵌作者 ## 判据 节".format(step))
         chk(all("- " + n in b for n in names), "{}任务书改动文件清单不完整（65 个文件有漏）".format(step))
+        chk("## 作者任务摘要（自动摘录，供远程沙箱直读）" in b, "{}任务书缺作者任务摘要小节".format(step))
+        tmarker = "## 作者任务摘要（自动摘录，供远程沙箱直读）\n"
+        tseg = b.split(tmarker, 1)[1].split("\n## 作者交付摘要", 1)[0]
+        chk("起因MARK" in tseg and "要做MARK" in tseg, "{}任务摘要没带起因/要做：{}".format(step, tseg[:200]))
+        chk("不相关正文" not in tseg, "{}任务摘要把 ## 其余 带进去了".format(step))
+        chk(secret not in tseg and "[已脱敏]" in tseg, "{}任务摘要泄漏密钥或没脱敏".format(step))
+        chk("远程沙箱读不到主控机路径" in b, "{}任务书首段缺远程沙箱提示".format(step))
     # 没有 result.json：退到 stdout.txt 尾部去敏紧凑摘录，上限 1200 字符
     clear_queue(r)
     write(r, "_tmp/factory/s2/brief.md", "角色：作者\n资源：cpu=0.5 mem=1\n# 任务：s2\n## 判据\n- A1 [测试] 跑一下 → 过\n")
@@ -291,6 +298,30 @@ def test_summary():
         "没有 result.json 时没从 stdout.txt 尾部摘录并脱敏")
     seg = b2.split(marker, 1)[1].split("\n## ", 1)[0].strip("\n")
     chk(len(seg) <= 1200, "作者交付摘要超过 1200 字符：{}".format(len(seg)))
+    # write_rework 内嵌原任务摘要与失败审验摘要（脱敏、上限控制）
+    clear_queue(r)
+    write(r, "_tmp/factory/s3/brief.md", "角色：作者\n资源：cpu=0.5 mem=1\n时限：25 分钟\n# 任务：s3\n## 起因\n原起因MARK " + secret + "\n## 要做\n原要做MARK\n## 判据\n- A1 [测试] 跑一下 → 过\n## 其余\n不相关正文\n")
+    out3r = os.path.join(r, "_tmp", "factory", "s3", "out-enga")
+    write(out3r, "stdout.txt", "失败输出MARK " + secret + "\n")
+    evdir = os.path.join(r, "_tmp", "factory", "s3", "ev")
+    write(evdir, "verdict", "审验结论MARK " + secret + "\n")
+    plan = {"author_job": "s3", "files": [], "steps": {
+        "审查": {"status": "FAIL", "findings": [], "problems": ["问题MARK"], "out": out3r, "evidence": evdir}}}
+    rtext, rpath = pump.write_rework(r, {"rounds": {"s3": 1}, "checks": {}}, "s3", plan)
+    chk("主控机归档路径，远程沙箱以本返工书内嵌问题单与摘要为准" in rtext, "write_rework 证据在哪没标远程沙箱提示")
+    om = "## 原任务要求摘要（自动摘录，供远程沙箱直读）\n"
+    chk(om in rtext, "write_rework 缺原任务要求摘要小节")
+    oseg = rtext.split(om, 1)[1].split("\n## 审验结论摘要", 1)[0]
+    chk("原起因MARK" in oseg and "原要做MARK" in oseg, "原任务摘要没带起因/要做")
+    chk("不相关正文" not in oseg, "原任务摘要把 ## 其余 带进去了")
+    chk(secret not in oseg and "[已脱敏]" in oseg, "原任务摘要泄漏密钥或没脱敏")
+    chk(len(oseg) <= 1200, "原任务摘要超 1200：{}".format(len(oseg)))
+    am = "## 审验结论摘要（自动摘录，供远程沙箱直读）\n"
+    chk(am in rtext, "write_rework 缺审验结论摘要小节")
+    aseg = rtext.split(am, 1)[1].split("\n## ", 1)[0]
+    chk("失败输出MARK" in aseg or "审验结论MARK" in aseg, "审验结论摘要没带 stdout/verdict 内容")
+    chk(secret not in aseg and "[已脱敏]" in aseg, "审验结论摘要泄漏密钥或没脱敏")
+    chk(len(aseg) <= 1200, "审验结论摘要超 1200：{}".format(len(aseg)))
 
 
 def test_criteria_heading():
@@ -574,6 +605,14 @@ def test_ci_fail_excerpt():
     pump.ci_write_failure_log(out3, "FAIL", "boom", "103", [], "failure", "assertion failed")
     log3 = open(os.path.join(out3, "ci.log"), encoding="utf-8").read()
     chk("最后 100 行核心日志：" in log3 and "assertion failed" in log3, "短日志应回退末 100 行：{}".format(log3))
+    # 独立 -- ac iso -- 转储块头，与其它失败行间隔 > 5 行：撤掉 _CI_DUMP_HEAD 规则必红
+    out4 = os.path.join(r, "_tmp", "factory", "cife4-ci", "out-ci")
+    os.makedirs(out4, exist_ok=True)
+    iso_lines = ["-- ac iso --"] + ["noise {}".format(i) for i in range(10)] + ["  没过 其它失败"]
+    pump.ci_write_failure_log(out4, "FAIL", "boom", "104", ["check 1"], "failure", "\n".join(iso_lines))
+    log4 = read(r, "_tmp/factory/cife4-ci/out-ci/ci.log")
+    ex4 = log4.split("关键失败行摘录：", 1)[1].lstrip("\n").split("\n\n", 1)[0] if "关键失败行摘录：" in log4 else None
+    chk(ex4 is not None and "-- ac iso --" in ex4, "独立 -- ac iso -- 转储块头应进入摘录：{}".format(log4))
 
 
 def test_ci_fail_markers():
@@ -1276,8 +1315,8 @@ ok "模板标题 ## 判据（逐条编号；验法：测试/人看）及补充�
 ok "自动生成的验收任务书时限保底 ≥45 分钟（作者 25 分钟→45、审查照旧 25；FAC_ACCEPT_MIN_TMO 环境变量 60 与项目 .factory/config 50 都能覆盖，作者 90→90，上限 180）" $f
 ok "FAC_INCR_CI 与 FAC_INCR_ACCEPT 解耦：FAC_INCR_CI=off 只让 CI 全量、单件验收照走增量，FAC_INCR_ACCEPT=off 只让验收全量、CI 照走增量；项目 .factory/config 写 FAC_INCR_CI/FAC_INCR_ACCEPT/FAC_ACCEPT_MIN_TMO/FAC_TEST_ACCOUNT 都生效且登记在 PROJECT_KEYS" $g
 ok "CI FAIL 留证：out-ci/ci.log 落盘非空含失败作业名、退出状态和末尾日志，result.json 与 why/notes 附 ci.log 路径，临时检查分支清理干净" $h
-ok "CI 失败日志关键摘录：埋入 250 行之前的没过/##[error]/Traceback 等仍保留、总行数<=160、0 failed/0 errors 不误收、空/短日志回退末 100 行" $he
-ok "CI 失败行识别与分桶：离结尾 250 行的 -- ac <模式> -- 转储块头、没过：<详情>、ValueError 等末行异常进摘录；53 行短日志整份保留、不比旧版少看；=== 10 failed, 30 passed === 进而 FAIL: 0 failed、##[error] 0 errors 不进；通过行带 ##[error]/异常字样不误判；GHA <job> 前缀靠剥前缀认出过/没过；3 作业各 30 条失败超预算按作业轮转都留代表行并写明「另有 N 行失败摘录省略」" $hem
+ok "CI 失败日志关键摘录：埋入 250 行之前的没过/GHA error 标记/Traceback 等仍保留、总行数<=160、0 failed/0 errors 不误收、空/短日志回退末 100 行" $he
+ok "CI 失败行识别与分桶：离结尾 250 行的 -- ac <模式> -- 转储块头、没过：<详情>、ValueError 等末行异常进摘录；53 行短日志整份保留、不比旧版少看；=== 10 failed, 30 passed === 进而 FAIL: 0 failed、GHA error 标记 0 errors 不进；通过行带 GHA error 标记/异常字样不误判；GHA <job> 前缀靠剥前缀认出过/没过；3 作业各 30 条失败超预算按作业轮转都留代表行并写明「另有 N 行失败摘录省略」" $hem
 ok "CI 早停释放槽位：审查先判 FAIL 早停 SKIP 时同步调用 gh run cancel <run_id>，不重跑" $i
 ok "作者 envfail 拉回失败护栏：不派下游审查/验收，任务书放回队列并记明拉回失败原因待恢复" $j
 ok "本地增量 CI / FAC_CHECK 失败不写空 ci.log、why/notes 不指向它，只留 check.log" $j2
