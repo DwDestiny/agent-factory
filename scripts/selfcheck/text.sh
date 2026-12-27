@@ -41,6 +41,37 @@ qt="$(python3 "$H/scripts/portability.py" "$DQ" --only scripts/q_out.sh 2>&1)"; 
 rm -rf "$DQ"
 [ "$re1" = 1 ] && has "$qe" "[heredoc-cmdsub-quote]" && has "$qe" "重定向到临时文件" && [ "$re2" = 1 ] && has "$qo" "[heredoc-cmdsub-quote]" && [ "$re3" = 1 ] && has "$qb" "[heredoc-cmdsub-quote]" && [ "$re4" = 0 ] && [ -z "$qg" ] && [ "$re5" = 0 ] && [ -z "$qt" ]; r=$?
 ok "portability heredoc-cmdsub-quote 正反（PR #211 复发门禁）：双引号包着的命令替换里嵌 here-doc，正文写 \\' 转义单引号（sed \\'s/^/  /\\'）、未配对单引号、\${{ 三样必红并给出改法；here-doc 移出命令替换、重定向到临时文件再读回必绿，正常配对单引号放行（负向：撤掉这条规则这三处必漏过，见 A3 撤修核对）" $r
+# <<< here-string 正反核对：<<< 不是 <<TAG here-doc。独立行后面真有 heredoc-cmdsub-quote/rparen 必须照报；命令替换里写 <<< 后接普通 case 不得误报
+HS="$(mktemp -d)"; mkdir -p "$HS/scripts"
+python3 - "$HS" <<'PYHS'
+import os, sys
+d = sys.argv[1]
+w = lambda name, s: open(os.path.join(d, "scripts", name), "w", encoding="utf-8").write(s)
+w("hs_q.sh", r"""#!/usr/bin/env bash
+grep -q x <<< "foo"
+o="$(python3 - <<'PY'
+sed \'s/^/  /\' < in.txt
+PY
+)"
+""")
+w("hs_r.sh", r"""#!/usr/bin/env bash
+grep -q x <<<foo
+x=$(bash <<'E'
+case x in a) echo 1;; esac
+E
+)
+""")
+w("hs_good.sh", r"""#!/usr/bin/env bash
+x="$(grep -q x <<< "foo")"
+case x in a) echo 1;; esac
+""")
+PYHS
+hq="$(python3 "$H/scripts/portability.py" "$HS" --only scripts/hs_q.sh 2>&1)"; rh1=$?
+hr="$(python3 "$H/scripts/portability.py" "$HS" --only scripts/hs_r.sh 2>&1)"; rh2=$?
+hg="$(python3 "$H/scripts/portability.py" "$HS" --only scripts/hs_good.sh 2>&1)"; rh3=$?
+rm -rf "$HS"
+[ "$rh1" = 1 ] && has "$hq" "[heredoc-cmdsub-quote]" && [ "$rh2" = 1 ] && has "$hr" "[heredoc-cmdsub-rparen]" && [ "$rh3" = 0 ] && [ -z "$hg" ]; r=$?
+ok "portability <<< here-string 正反：独立行 grep -q x <<< \"foo\" 或 <<<foo 不吞后续行，后面的 heredoc-cmdsub-quote/rparen 真违规照红；命令替换里 x=\"$(grep -q x <<< \"foo\")\" 后接普通 case 0 误报（负向：撤掉 <<< 排除这三处必红，见 A3 撤修核对）" $r
 # sed-inline-iac 正反核对
 SI="$(mktemp -d)"; mkdir -p "$SI/scripts"
 python3 - "$SI" <<'PYSI'

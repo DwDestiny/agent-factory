@@ -186,7 +186,7 @@ def comment_at(l):
     return None
 
 
-HEREDOC = re.compile(r"<<(-?)\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)")   # here-doc 的开头：<<TAG、<<-TAG、<<'TAG'（标签本身在引号里也一样认）
+HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)")   # here-doc 的开头：<<TAG、<<-TAG、<<'TAG'（标签本身在引号里也一样认）；<<< 是 here-string，不算
 SHIM = re.compile(r'(^|;\s*)command -v timeout\s*>\s*/dev/null\s+2>&1\s*\|\|\s*(export\s+)?PATH="[^"]*/compat:\$PATH"')   # 认的只有这一种固定写法（export 写在前面、或者后面另起一句 export PATH 都行）
 
 def shimmed(text, path=None):
@@ -364,7 +364,7 @@ def _paren_depth_step(code, st):
             depth += 1; frames.append((depth, q)); q = None; i += 2; continue
         if q is not None:
             i += 1; continue
-        if c == "<" and i + 1 < n and code[i + 1] == "<":
+        if c == "<" and i + 1 < n and code[i + 1] == "<" and (i == 0 or code[i - 1] != "<") and (i + 2 >= n or code[i + 2] != "<"):
             m = HEREDOC.match(code, i)
             if m and hd is None:
                 hd = (m.group(1), m.group(2), depth)
