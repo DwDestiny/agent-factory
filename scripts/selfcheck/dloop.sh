@@ -2289,6 +2289,68 @@ E
 r_s1=$?
 [ "$r_off0" = 0 ] && [ "$r_off1" = 0 ] && [ "$r_off2" = 0 ] && [ "$r_off3" = 0 ] && [ "$r_p0" = 0 ] && [ "$r_p1" = 0 ] && [ "$r_l0" = 0 ] && [ "$r_l1" = 0 ] && [ "$r_l2" = 0 ] && [ "$r_a0" = 0 ] && [ "$r_a1" = 0 ] && [ "$r_a2" = 0 ] && [ "$r_a3" = 0 ] && [ "$r_s0" = 0 ] && [ "$r_s1" = 0 ]; ok "F5 拉起：显式 off / pause / 已有活实例持锁时绝不拉起；异常退出且无锁时 --fix 单实例拉起一次并记 healed（--no-fix 不拉）；systemd 用户服务启用时走 dispatch.py on" $?; [ $? = 0 ] || { cat "$T/f5_off.err" "$T/f5_pause.err" "$T/f5_lock.err" "$T/f5_alive.err" "$T/f5_nofix.err" "$T/f5_sys.err" 2>/dev/null; }
 
+# --- F6：_security_burst_count 边界：不扫 gate-*.log/ui-gate*.log，blocked.tsv 不核第 3 列作业名；真实脱敏闸门与 security-gate.log 照常计数
+# 负向核对（撤修必红/恢复必绿）：文件名通配加回 gate → SEC_A 的 20 行 gate 日志被计入，count!=0 且报 security_burst；
+# blocked.tsv 改回按整行匹配 → SEC_A 的 4 行验收记录因第 3 列作业名含 security/denied 被计入，count!=0 且报 security_burst
+SEC_H="$T/sec_home"; SEC_A="$T/sec_fp"; SEC_B="$T/sec_tp"
+rm -rf "$SEC_H" "$SEC_A" "$SEC_B"
+mkdir -p "$SEC_H/dispatch" "$SEC_H/patrol" "$SEC_A/_tmp/factory" "$SEC_A/.factory/pump" "$SEC_B/_tmp/factory" "$SEC_B/.factory/pump"
+printf '%s\n%s\n' "$SEC_A" "$SEC_B" > "$SEC_H/dispatch/projects"
+printf '999999 x 1\n' > "$SEC_H/dispatch/alive"
+: > "$SEC_H/dispatch/off"
+python3 - "$SEC_A" "$SEC_B" <<'E'
+import os, sys, time
+a, b = sys.argv[1:3]
+now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+words = ("权限", "安全", "范围", "security", "denied", "secret")
+body = "".join("普通测试输出：%s 相关断言\n" % words[i % len(words)] for i in range(10))
+for fn in ("gate-factory-demo.log", "ui-gate-demo.log"):
+    p = os.path.join(a, "_tmp", "factory", fn)
+    open(p, "w", encoding="utf-8").write(body)
+    os.utime(p, (now, now))
+p = os.path.join(a, "_tmp", "factory", "blocked.tsv")
+with open(p, "w", encoding="utf-8") as f:
+    for i in range(4):
+        f.write("%s\t验收\tfix-security-denied-scope\n" % iso(now - 10 - i))
+os.utime(p, (now, now))
+p = os.path.join(b, "_tmp", "factory", "blocked.tsv")
+with open(p, "w", encoding="utf-8") as f:
+    for i in range(3):
+        f.write("%s\t脱敏\tjob-a\n" % iso(now - 10 - i))
+os.utime(p, (now, now))
+p = os.path.join(b, "_tmp", "factory", "security-gate.log")
+with open(p, "w", encoding="utf-8") as f:
+    for i in range(3):
+        f.write("%s 安全拦截：越界访问被拒绝\n" % iso(now - 10 - i))
+os.utime(p, (now, now))
+E
+python3 - "$H/scripts" "$SEC_A" "$SEC_B" > "$T/sec_count.out" 2> "$T/sec_count.err" <<'E'
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import patrol
+now = time.time()
+ca = patrol._security_burst_count(sys.argv[2], now)
+cb = patrol._security_burst_count(sys.argv[3], now)
+assert ca == 0, ca
+assert cb >= 3, cb
+print(ca, cb)
+E
+r1=$?
+env -u FAC_ENGINES FAC_HOME="$SEC_H" FAC_PATROL_DESKTOP_NOTIFY=off FAC_NOTIFY_CMD= \
+  python3 "$H/scripts/patrol.py" --once --json > "$T/sec_patrol.json" 2> "$T/sec_patrol.err"; r2=$?
+python3 - "$T/sec_patrol.json" "$SEC_A" "$SEC_B" <<'E'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+def has_burst(root):
+    name = os.path.basename(root.rstrip(os.sep))
+    return any(a.get("kind") == "security_burst" and a.get("project") == name for a in d.get("alerts") or [])
+assert not has_burst(sys.argv[2]), d.get("alerts")
+assert has_burst(sys.argv[3]), d.get("alerts")
+E
+r3=$?
+[ "$r1" = 0 ] && [ "$r2" = 0 ] && [ "$r3" = 0 ]; ok "F6 安全拦截边界：gate-*.log/ui-gate*.log 与 blocked.tsv 第3列作业名含安全词不误报（count=0、无 security_burst）；真实 脱敏 闸门行与 security-gate.log 照常计数并报 security_burst" $?; [ $? = 0 ] || { cat "$T/sec_count.err" "$T/sec_patrol.err" 2>/dev/null; }
+
 # ---------------------------------------------------------------------------
 # E5 升级自动增量唤醒 + fac adopt 规范补齐 + dispatch status 历史刷屏收口
 # ---------------------------------------------------------------------------
