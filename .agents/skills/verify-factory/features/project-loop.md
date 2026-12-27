@@ -26,7 +26,7 @@ cd "$VF_PROJECT"
 # 项目自带拆活 skill：放一份超过 4 KB 的会告警；fac split 仍打印要点
 mkdir -p .agents/skills/split-demo
 printf '# 拆活\n%s\n' "$(head -c 5000 /dev/zero | tr '\0' x)" > .agents/skills/split-demo/SKILL.md
-HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off \
+HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
   bash "$FACTORY_ROOT/scripts/fac" split > "$VF_EV/split.txt" 2>&1
 grep -q '4 KB' "$VF_EV/split.txt"
 # 入队前 hard check：写一份不合格的作者任务书，fac add 退 2 并点名原因，队列里不留
@@ -40,7 +40,7 @@ cat > _tmp/factory/bad/brief.md <<'EOF'
 ## 判据
 - A1 验证通过
 EOF
-HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off \
+HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
   bash "$FACTORY_ROOT/scripts/fac" add bad > "$VF_EV/addbad.txt" 2>&1
 # 应退出 2，输出里说明判据缺箭头/与项目 brief-check.sh 的拒绝原因一致
 ```

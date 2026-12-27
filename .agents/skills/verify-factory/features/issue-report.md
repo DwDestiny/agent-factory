@@ -20,13 +20,12 @@
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
 FAC_HOME="$VF_PROJECT/_tmp/ir-home" bash "$FACTORY_ROOT/fac" issue-report list --json > "$VF_EV/ir-list.json"
-bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only start > "$VF_EV/start.log" 2>&1
 ```
 
 ## 看到什么算过
 
 - `ir-list.json` 含 `mode == "ask"`、`daily_cap == 3`、`pending`、`sent_24h`、`drafts`；
-- `start.log` 全绿（覆盖工厂归因边界、用户同名脚本排除、脱敏与失败关闭复扫、指纹去重/日限 3 条/并发锁、三档授权与预填 URL 回退）。
+- `start` 节的整节自检回归交 CI 或定向改动时单跑（`./fac selfcheck --only start`），覆盖工厂归因边界、用户同名脚本排除、脱敏与失败关闭复扫、指纹去重/日限 3 条/并发锁、三档授权与预填 URL 回退。
 
 ## 容易看错
 

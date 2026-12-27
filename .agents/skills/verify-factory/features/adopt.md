@@ -19,17 +19,12 @@
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
 bash "$FACTORY_ROOT/fac" adopt --json > "$VF_EV/adopt.json"
-bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only flow > "$VF_EV/flow.log" 2>&1
-bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only eff_cache > "$VF_EV/eff.log" 2>&1
-bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only ci > "$VF_EV/ci.log" 2>&1
-bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only dloop > "$VF_EV/dloop.log" 2>&1
 ```
 
 ## 看到什么算过
 
 - `adopt.json` 含 `cur_version`、`audit`、`missing`、`prev_version`、`synced_version`、`changelog`、`reread`、`root` 字段且 JSON 合法；
-- `flow.log`、`eff.log`、`dloop.log` 全部通过（含 `E1` 拆活硬闸与冲突预警、`E2/E4` 实改体量失败关闭与交活落盘、`E5` 升级唤醒/`fac adopt --done` 过期/`patrol` 非阻塞/`check_lines` 历史项过滤）；
-- `ci.log` 覆盖 `E3` 合批防抖重跑与 `FAC_BATCH_FLAKE_*`（`FAC_BATCH_FLAKE_RERUN`/`FAC_BATCH_FLAKE_MAX` 边界）并全部通过。
+- `flow`/`eff_cache`/`dloop`/`ci` 节的整节自检回归交 CI 或定向改动时单跑（`./fac selfcheck --only flow|eff_cache|ci|dloop`），覆盖 `E1` 拆活硬闸与冲突预警、`E2/E4` 实改体量失败关闭与交活落盘、`E3` 合批防抖重跑与 `FAC_BATCH_FLAKE_*`（`FAC_BATCH_FLAKE_RERUN`/`FAC_BATCH_FLAKE_MAX` 边界）、`E5` 升级唤醒/`fac adopt --done` 过期/`patrol` 非阻塞/`check_lines` 历史项过滤。
 
 ## 容易看错
 
