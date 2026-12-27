@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ALLOW = "portability.allow"
-SKIP = {".git", "_tmp", "node_modules", "__pycache__", "images"}
+SKIP = {".git", "_tmp", "_ref", "node_modules", "__pycache__", "images"}
 FENCE = {"bash", "sh", "shell", "zsh"}
 MF, RA, TC = "map" + "file", "read" + "array", "ta" + "c"   # 词拆开拼：这份脚本自己也跳过不扫，拆开是双保险；负向核对要插的那一行也从这里取
 C = r"[^\x00-\x7f]"   # 一个非 ASCII 字符：bash 3.2 和 BSD 工具都按字节认

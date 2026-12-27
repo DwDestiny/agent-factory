@@ -109,7 +109,7 @@ files = [f for f in run('git', 'ls-files', '-z').stdout.split('\0') if f and os.
 if not files and not (arch_detail or as_json): sys.exit('不是 git 仓库，或里面没有文件')
 if not files:
     for dp, dns, fns in os.walk(root):
-        dns[:] = [d for d in dns if d not in ('.git', '_tmp', 'node_modules', '__pycache__', 'images')]
+        dns[:] = [d for d in dns if d not in ('.git', '_tmp', '_ref', 'node_modules', '__pycache__', 'images')]
         for fn in fns:
             rel = os.path.relpath(os.path.join(dp, fn), root).replace(os.sep, '/')
             if not ARCH_SKIP.search(rel): files.append(rel)
