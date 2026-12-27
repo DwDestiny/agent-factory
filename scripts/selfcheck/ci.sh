@@ -219,18 +219,25 @@ for s in used idle named; do mkdir -p "$HOME/.claude/skills/sk-$s"; printf -- '-
 python3 -c 'import sys; p=sys.argv[1]; ls=open(p).readlines(); ls.insert(3,"disable-model-invocation: true\n"); open(p,"w").writelines(ls)' "$HOME/.claude/skills/sk-named/SKILL.md"; touch_rel -5184000 "$HOME"/.claude/skills/sk-*/SKILL.md
 bash "$F" skills > "$T/o"; grep -q $'^用过\t.*sk-used' "$T/o" && grep -q $'^可删\t.*sk-idle' "$T/o" && grep -q $'^不占\t0\t.*sk-named' "$T/o"; ok "skills 分得清用过、没用过、不占地方" $?
 bash "$F" health > "$T/o"; [ $? = 1 ] && has "$(cat "$T/o")" 巡园结果没读; ok "health 报没读的巡园" $?
-# 这三处照旧固定睡 3 秒、替身工人睡 6 秒（试过改成等登记上：三条全红）：看门的要这件活起了一会儿、输出不再变，才把它算“没动静”；
-# 刚登记上就去看，头两遍之间它的输出还在长。等的是活安静下来，不是等登记
-FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
+# 等登记上、再稳一小段（2 秒）让启动输出安静下来，再跑 watch；替身工人睡 14 秒，留足慢机余量
+wait_run_settled() {
+  local i=0
+  while [ ! -f _tmp/factory/running/j1-engb ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+  sleep 2
+}
+FAKE_SLEEP=14 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 &
+wait_run_settled
 FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1; [ $? = 1 ] && has "$(cat "$T/o")" 没动静; ok "watch 抓到没动静的活" $?; wait
 FAC_WATCH_POLL=1 bash "$F" watch 1 1 >/dev/null 2>&1; ok "没活时 watch 正常退出" $?
 # 干完才写报告的工人：步数在涨就不算没动静
 mkdir -p "$HOME/.config/factory/ext"; printf '#!/bin/sh\npython3 -c "import time; print(time.time_ns(), int(time.time()))"\n' > "$HOME/.config/factory/ext/pulse-engb"; chmod +x "$HOME/.config/factory/ext/pulse-engb"
-FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
+FAKE_SLEEP=14 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 &
+wait_run_settled
 bash "$F" health | grep -q 'j1.*走了'; a=$?; FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1 && ! has "$(cat "$T/o")" 没动静; ok "步数在涨，watch 不误报" $(( $? + a )); wait; rm "$HOME/.config/factory/ext/pulse-engb"
 # 卡住的工人：只有时间在变、步数不涨，要报出来
 printf '#!/bin/sh\ndate +"5 %%s"\n' > "$HOME/.config/factory/ext/pulse-engb"; chmod +x "$HOME/.config/factory/ext/pulse-engb"
-FAKE_SLEEP=6 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 & sleep 3
+FAKE_SLEEP=14 bash "$F" run engb j1 "$X" 60 作者 >/dev/null 2>&1 &
+wait_run_settled
 FAC_WATCH_POLL=1 bash "$F" watch 0 1 > "$T/o" 2>&1; [ $? = 1 ] && has "$(cat "$T/o")" 没动静; ok "只是重试、步数不涨，watch 报得出" $?; wait
 # 只读的活被掐断：记下的要留得住
 printf '#!/usr/bin/env bash\nn="$1/_tmp/notes/cutoff-engn/note.sh"; bash "$n" 第一条 >/dev/null; echo 0 > "$(dirname "$n")/limit"; bash "$n" 第二条 > "$3/said"; python3 -c "import os,sys,time; t=time.time()-330; os.utime(sys.argv[1],(t,t))" "${n%%/note.sh}/notes.md"; sleep 2; exit 124\n' > "$EN/engn"; chmod +x "$EN/engn"; printf '#!/bin/sh\necho 5 $(($(date +%%s)-330))\n' > "$HOME/.config/factory/ext/pulse-engn"; chmod +x "$HOME/.config/factory/ext/pulse-engn"

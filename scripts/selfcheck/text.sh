@@ -380,7 +380,7 @@ done
 root_ok() {
   local h="$1" p miss="" tracked=""
   for p in "$h"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|CONTRIBUTING.md|SECURITY.md|CODE_OF_CONDUCT.md|CITATION.cff|package.json|fac|scripts|references|assets|agents|site|_tmp|_ref|.factory) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
-  tracked="$(git -C "$h" ls-files -- _ref 2>/dev/null)" || tracked="git 查询失败"
+  if [ -e "$h/.git" ]; then tracked="$(git -C "$h" ls-files -- _ref 2>/dev/null)" || tracked="git 查询失败"; fi
   if [ -n "$miss" ] || [ -n "$tracked" ]; then printf '%s%s' "$miss" "${tracked:+_ref 被 Git 跟踪：$tracked }"; return 1; fi
   return 0
 }
@@ -420,9 +420,13 @@ PYREF
   root_ok "$d" >/dev/null 2>&1; r_track=$?
   python3 "$H/scripts/repo-check.py" "$d" >/dev/null 2>&1; r_repo_track=$?
   rm -rf "$d/.git"
+  root_ok "$d" >/dev/null 2>&1; r_root_nf=$?
+  : > "$d/stray2.txt"
+  root_ok "$d" >/dev/null 2>&1; r_stray_nf=$?
+  rm -f "$d/stray2.txt"
   python3 "$H/scripts/repo-check.py" "$d" --json >/dev/null 2>&1; r_nf=$?
   rm -rf "$d" "$bd"
-  if [ "$r_setup" = 0 ] && [ "$r_root" = 0 ] && [ "$r_orph" = 0 ] && [ "$r_port" = 0 ] && [ "$r_bnd" = 0 ] && [ "$r_repo" = 0 ] && [ "$r_stray" != 0 ] && [ "$r_track" != 0 ] && [ "$r_repo_track" != 0 ] && [ "$r_nf" = 0 ]; then r=0; fi
+  if [ "$r_setup" = 0 ] && [ "$r_root" = 0 ] && [ "$r_orph" = 0 ] && [ "$r_port" = 0 ] && [ "$r_bnd" = 0 ] && [ "$r_repo" = 0 ] && [ "$r_stray" != 0 ] && [ "$r_track" != 0 ] && [ "$r_repo_track" != 0 ] && [ "$r_nf" = 0 ] && [ "$r_root_nf" = 0 ] && [ "$r_stray_nf" != 0 ]; then r=0; fi
   [ "$r" = 0 ] || echo "临时仓 _ref 核对：setup=$r_setup root=$r_root orphans=$r_orph portability=$r_port boundary=$r_bnd repo=$r_repo stray=$r_stray tracked=$r_track repo_tracked=$r_repo_track fallback=$r_nf"
   ok "临时仓 _ref 正反核对：未跟踪 _ref（含不跨平台样例 .sh 与 must-walk.json）时根目录白名单、orphans/portability/boundary/repo-check 全放行；根目录杂文件或 _ref 入索引时对应校验必红，非 git 回退也不扫 _ref" $r
 }
