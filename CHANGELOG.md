@@ -10,7 +10,7 @@
   - `scripts/drivers/remote.sh` 与 `scripts/places.py` 补齐 SSH ControlMaster 本机复用套接字故障自愈：受控清理死套接字，仅在 `rc=255` 且命中本机 mux 报错时最多重试 1 次，非 mux 错误绝不重跑；`stage_failure_verdict` 对此类故障返回不冷却，豁免远端场所 600 秒误冷却；
   - `scripts/engines/opencode-run.py` 与 `scripts/quota.py` 将免费额度（如 OpenCode）改为按 UTC 当日阶梯冷却（`1h → 3h → 6h → 12h`，上限 24 小时）并把阶梯计数迁至 `$FAC_HOME/free-streak/`（显式排除 `*.free-streak`/`*.solo-trial` 防幽灵工人）；解冻后首件无论迟到多久都走无时限同步原子占位单飞，并发后续活改派健康异家；
   - `scripts/fac` 与 `scripts/pump.py` 在等额度期间按 `FAC_QUOTA_ALT_CHECK_S`（默认 60 秒）定时重探异家恢复，一旦可用立即清理登记、零惩罚交回泵改派（单件 `quota_switch` 最多 1 次防乒乓）；验收路径早退 `75` 不写 `INCONCLUSIVE` 台账；
-  - `scripts/dispatch.py` 与 `scripts/placing.py` 为 `fac held-recover` 引入按轮分隔标记（`HELD_ATTEMPT_MARK`），按单轮尝试切出最近一次拉回输出，准确结案无头僵尸保留租约，不再被旧拉回日志拖死。
+  - `scripts/dispatch.py` 与 `scripts/placing.py` 为 `scripts/fac held-recover` 引入按轮分隔标记（`HELD_ATTEMPT_MARK`），按单轮尝试切出最近一次拉回输出，准确结案无头僵尸保留租约，不再被旧拉回日志拖死。
 - **审验回执、CI 归档与全量自检稳定化（PR `#208`、`#209`、`#212`、`#214`、`#216`）**：
   - `scripts/forms.py` 与 `scripts/audit.py` 收口 0 字节/空白输出强制 `BLOCKED`、审查步骤含 `[阻断]`/`[中]` 禁交 `PASS` 的审验互核、`form check` 同树同命令复用（引用 `_tmp/` 路径时不盲目复用）及过程打分抽样去噪（跳过 `rc=73/75/76/124`、配额耗尽与双空轮次）；
   - `scripts/hook.py` 对合批持锁窗口改用非阻塞共享锁探测（`LOCK_SH | LOCK_NB`），仅在锁被独占时判定合批中，`EACCES`/软链接/不可读一律 fail-closed，避免 `fac land` 等待期 Stop 钩子误拦并同步「合批中」状态；
