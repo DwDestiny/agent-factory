@@ -2,6 +2,26 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.15.0-beta.2 · 2026-12-27
+
+> 测试版：远程通道与配额调度韧性、审验回执与 CI 归档稳定化、跨平台门禁与巡园基建加固，以及主桶零信息损失瘦身。
+
+- **远程通道与配额调度韧性（PR `#208`、`#210`、`#212`、`#216`）**：
+  - `scripts/drivers/remote.sh` 与 `scripts/places.py` 补齐 SSH ControlMaster 本机复用套接字故障自愈：受控清理死套接字，仅在 `rc=255` 且命中本机 mux 报错时最多重试 1 次，非 mux 错误绝不重跑；`stage_failure_verdict` 对此类故障返回不冷却，豁免远端场所 600 秒误冷却；
+  - `scripts/engines/opencode-run.py` 与 `scripts/quota.py` 将免费额度（如 OpenCode）改为按 UTC 当日阶梯冷却（`1h → 3h → 6h → 12h`，上限 24 小时）并把阶梯计数迁至 `$FAC_HOME/free-streak/`（显式排除 `*.free-streak`/`*.solo-trial` 防幽灵工人）；解冻后首件无论迟到多久都走无时限同步原子占位单飞，并发后续活改派健康异家；
+  - `scripts/fac` 与 `scripts/pump.py` 在等额度期间按 `FAC_QUOTA_ALT_CHECK_S`（默认 60 秒）定时重探异家恢复，一旦可用立即清理登记、零惩罚交回泵改派（单件 `quota_switch` 最多 1 次防乒乓）；验收路径早退 `75` 不写 `INCONCLUSIVE` 台账；
+  - `scripts/dispatch.py` 与 `scripts/placing.py` 为 `fac held-recover` 引入按轮分隔标记（`HELD_ATTEMPT_MARK`），按单轮尝试切出最近一次拉回输出，准确结案无头僵尸保留租约，不再被旧拉回日志拖死。
+- **审验回执、CI 归档与全量自检稳定化（PR `#208`、`#209`、`#212`、`#214`、`#216`）**：
+  - `scripts/forms.py` 与 `scripts/audit.py` 收口 0 字节/空白输出强制 `BLOCKED`、审查步骤含 `[阻断]`/`[中]` 禁交 `PASS` 的审验互核、`form check` 同树同命令复用（引用 `_tmp/` 路径时不盲目复用）及过程打分抽样去噪（跳过 `rc=73/75/76/124`、配额耗尽与双空轮次）；
+  - `scripts/hook.py` 对合批持锁窗口改用非阻塞共享锁探测（`LOCK_SH | LOCK_NB`），仅在锁被独占时判定合批中，`EACCES`/软链接/不可读一律 fail-closed，避免 `fac land` 等待期 Stop 钩子误拦并同步「合批中」状态；
+  - `scripts/fulltest.py` 写入只读参考副本前通过本地 `info/exclude` 保持零脏树，远端无 `_tmp/factory` 沙箱时自动回退核对同提交参考副本；
+  - `scripts/pump.py` 与自检分片收口 6 件原子 CI 归档及按路径边界重写 `out-ci/ci.log`/`check.log` 指针（不误改 `.bak`）、修复 `FAC_AUTO_REWORK` 解析与收活重置逻辑、对超过宽限的空队列目录安全清理（含 `meta.json` 等非空目录静默跳过），并将 `pump.sh` 拆为两片（`pump.sh` + `pump_b.sh`）提速双平台 CI；
+  - `.agents/skills/verify-factory/ctl` 新增只读 `check-skip` 交叉核对跳过项与本次改动文件（缺 verdict/非 git/无效基准 fail-closed），并同步对齐 7 页验证功能地图口径。
+- **跨平台门禁、巡园基建与主桶瘦身（PR `#209`、`#210`、`#217`）**：
+  - `scripts/portability.py` 新增 `heredoc-cmdsub-quote` 规则，拦截 `$( ... <<TAG ... )` 中会触发 macOS bash 3.2 报错的 `\'`、奇数单引号与 `${{`，并在 heredoc 与括号深度扫描中严格排除 `<<<` here-string 防吞行与误报；
+  - 落地零泄露本机脱敏线上证据脚本 `.factory/evidence.sh`（含全机跨项目最久保留占用与本项目占用统计）、强化 `.factory/brief-check.sh` 入队检查与提醒规则（共享目录写入方/旁支文件、慢自检节预警、`DEFAULT_SPLIT_MAX_LINES` 核对等），并修齐 `scripts/orphans.py` 缺参数退 2、`fac ci`/`fac repo`/`fac swept`/`fac health` 边界与 `scripts/report.py` 冷却兜底过滤（排除 `*.solo-trial` 与 `*.free-streak`）；
+  - 主桶与 `trial` 副桶零信息损失瘦身（主桶 `37,976 B → 36,872 B`，释放 `1,104 B`，余量扩至 `1,128 B`；`trial` 副桶降至 `3,012 B`），同步更新 `.agents/skills/split-factory/SKILL.md`。
+
 ## 0.15.0-beta.1 · 2026-12-26
 
 > 测试版：可选代码知识图谱集成、拆活硬闸与健康度守卫、开放控制协议 Phase 2 传输、GitHub 私有中转仓与新手引导、官网与巡厂门禁加固。感谢社区贡献者 [@Pidan0](https://github.com/Pidan0)（PR `#189`、`#190`、`#191`、`#192` 与 PR `#71` GitHub 中转设计）。
