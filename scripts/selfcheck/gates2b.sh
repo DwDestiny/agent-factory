@@ -221,6 +221,58 @@ bash "$F" land _tmp/wt-sk1 标题 "$T/body" > "$T/o" 2>&1; a2=$?; has "$(cat "$T
 [ $r = 0 ] || { echo "--地图行汇总 $ra/$rb/$a/$c1/$a2/$c2--"; cat "$T/o"; cat _tmp/factory/holds/factory-sk1 2>&1; }
 ok "没走到的地图行写着“与本改动无关”的合成一条，其余照旧逐条挂；改动碰到地图那一行里列着的文件的不并进汇总、点名；汇总那条没兑现合并照拦" $r
 git worktree remove --force _tmp/wt-sk1 2>/dev/null; git branch -qD factory/sk1 2>/dev/null; rm -rf _tmp/factory/sk1 _tmp/factory/holds/factory-sk1
+# ctl check-skip（验收人写“与本改动无关”前的只读交叉核对）走命令行入口实跑：对行名、查文件、基准怎么取都收拢在 scripts/skip_check.py，scripts/fac 的 hold_skips 也调这一份（新99）。
+# 独立临时 git 仓：验收 skill 的功能地图（链接行、带冒号顿号的标题）、子页正文点名脚本、自己那份 scripts/skip_check.py；origin/main 落后 HEAD 一个提交（只改了 seed.txt），改动用未提交的工作区改动和未跟踪文件
+SK="$T/skipcs"; CTL="$H/.agents/skills/verify-factory/ctl"; rm -rf "$SK"
+( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; git init -q --bare "$SK/o.git" && git clone -q "$SK/o.git" "$SK/wt" 2>/dev/null && cd "$SK/wt" && git config user.name t && git config user.email t@example.invalid \
+  && git checkout -q -b main && printf '_tmp/\n' > .gitignore && mkdir -p .factory .agents/skills/verify-factory/features scripts sub \
+  && printf 'FAC_UI=no\nFAC_BASE=main\n' > .factory/config \
+  && printf '# 功能地图\n- [fac fulltest：完整测试四维核验、分档与硬闸](cli-health.md)\n- [支付](pay.md)\n' > .agents/skills/verify-factory/features/README.md \
+  && printf '## 怎么操作\n跑 scripts/fulltest.py check\n' > .agents/skills/verify-factory/features/cli-health.md \
+  && printf '## 怎么操作\n走一遍 scripts/pay.py\n' > .agents/skills/verify-factory/features/pay.md \
+  && echo x > seed.txt && echo x > scripts/pay.py && echo x > scripts/fulltest.py && cp "$H/scripts/skip_check.py" scripts/ \
+  && git add -A && git commit -qm init && echo y >> seed.txt && git commit -qam seed && git update-ref refs/remotes/origin/main HEAD^ ); sk0=$?
+csk() {   # csk <verdict 正文（printf %b 的写法）> [基准]：实跑 ctl check-skip，退出码记在 csk_rc，两个流合在 csk_out
+  printf '%b' "$1" > "$SK/v.txt"; shift
+  env -u FAC_BASE bash "$CTL" check-skip "$SK/wt" "$SK/v.txt" "$@" > "$SK/o.txt" 2> "$SK/e.txt"; csk_rc=$?
+  csk_out="$(cat "$SK/o.txt" "$SK/e.txt")"; return 0; }
+csk 'VERIFIED\n跳过的地图行：无\n'; a=$csk_rc; has "$csk_out" '跳过的地图行为无/空，退出 0'; b=$?
+csk 'VERIFIED\n跳过的地图行：\n\n体检：0\n'; c=$csk_rc; has "$csk_out" '跳过的地图行为无/空，退出 0'; d=$?
+csk $'VERIFIED\n跳过的地图行：\n- 支付：与本改动无关\n- fac fulltest：完整测试四维核验、分档与硬闸：与本改动无关\n'; e=$csk_rc
+has "$csk_out" '跳过行与本次改动文件无交叠，退出 0' && has "$csk_out" '范围 origin/main...HEAD，改动 1 个文件'; f=$?
+echo y >> "$SK/wt/scripts/pay.py"   # 未提交的工作区改动
+csk $'VERIFIED\n跳过的地图行：\n- scripts/pay.py：与本改动无关\n'; g=$csk_rc; has "$csk_out" '本次改动碰到了 scripts/pay.py' && has "$csk_out" '行内引用 scripts/pay.py'; h=$?
+csk $'VERIFIED\n跳过的地图行：\n- scripts/*.py：与本改动无关\n'; i=$csk_rc; has "$csk_out" '本次改动碰到了 scripts/pay.py'; j=$?
+echo u > "$SK/wt/sub/only.txt"   # 未跟踪
+csk $'VERIFIED\n跳过的地图行：\n- only.txt：与本改动无关\n'; k=$csk_rc; has "$csk_out" '本次改动碰到了 sub/only.txt'; l=$?
+echo y >> "$SK/wt/scripts/fulltest.py"   # 未提交的工作区改动，地图页说明正文里点名的脚本
+csk $'VERIFIED\n跳过的地图行：\n- fac fulltest：完整测试四维核验、分档与硬闸：与本改动无关\n'; m=$csk_rc
+has "$csk_out" '功能地图 .agents/skills/verify-factory/features/cli-health.md' && has "$csk_out" '涉及本次改动文件 scripts/fulltest.py' && has "$csk_out" '发现跳过行命中本次改动文件'; nn=$?
+[ $sk0 = 0 ] && [ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 1 ] && [ $h = 0 ] && [ $i = 1 ] && [ $j = 0 ] && [ $k = 1 ] && [ $l = 0 ] && [ $m = 1 ] && [ $nn = 0 ]; ok "ctl check-skip 走命令行入口：跳过的地图行为无/空、无关地图行没碰本次改动文件退 0（范围 origin/main...HEAD）；改动碰到跳过行里的相对路径、通配符、裸文件名（未跟踪的 sub/only.txt 也算）退 1 并点名文件；碰到跳过行指向的地图页说明正文里点名的脚本（未提交的工作区改动）退 1 并点名地图页和文件" $?
+rm -f "$SK/v.txt"; bash "$CTL" check-skip "$SK/wt" "$SK/v.txt" > "$SK/o.txt" 2>&1; o=$?; has "$(cat "$SK/o.txt")" 'verdict 文件不在'; p=$?
+mkdir -p "$SK/nogit/scripts"; cp "$H/scripts/skip_check.py" "$SK/nogit/scripts/"; printf 'VERIFIED\n' > "$SK/v2.txt"
+bash "$CTL" check-skip "$SK/nogit" "$SK/v2.txt" > "$SK/e.txt" 2>&1; q=$?; has "$(cat "$SK/e.txt")" '不是 git 工作树'; r=$?
+git init -q "$SK/noscript" 2>/dev/null; bash "$CTL" check-skip "$SK/noscript" "$SK/v2.txt" > "$SK/e.txt" 2>&1; s2=$?; has "$(cat "$SK/e.txt")" '缺规则脚本'; s3=$?
+[ $o = 1 ] && [ $p = 0 ] && [ $q = 1 ] && [ $r = 0 ] && [ $s2 = 1 ] && [ $s3 = 0 ]; ok "ctl check-skip 失败关闭：verdict 文件不在、不是 git 工作树、缺 scripts/skip_check.py 都退 1 并说明缺什么" $?
+# 负向核对（撤修必红）：临时仓里那份 scripts/skip_check.py 拆掉命中判定（bounded 永远说没写到），地图页说明那条 check-skip 从退 1 变退 0、hold 给 hold_skips 的协议从 single…hit 变 pool，两条同时红；拷回来两条恢复。
+# 经 fac accept 的 hold_skips 那条（上面“合成一条”那一句）同样拆法实跑过一遍同红、恢复同绿，证据在当次任务的 _tmp/evidence/
+git -C "$SK/wt" commit -qam 改动; printf '%s\n' 'fac fulltest：完整测试四维核验、分档与硬闸：与本改动无关' > "$SK/rel"
+hrow=$'VERIFIED\n跳过的地图行：\n- fac fulltest：完整测试四维核验、分档与硬闸：与本改动无关\n'
+python3 "$SK/wt/scripts/skip_check.py" hold "$SK/wt" HEAD main "$SK/rel" > "$SK/hold.txt"; has "$(cat "$SK/hold.txt")" $'\037hit\037scripts/fulltest.py'; z0=$?
+cp "$SK/wt/scripts/skip_check.py" "$SK/sc.bak"
+python3 - "$SK/wt/scripts/skip_check.py" <<'PYBRK'
+import sys
+p = sys.argv[1]; s = open(p, encoding="utf-8").read()
+old = "    return re.search("; assert s.count(old) == 1
+open(p, "w", encoding="utf-8").write(s.replace(old, "    return False and re.search("))
+PYBRK
+csk "$hrow"; t=$csk_rc; has "$csk_out" '跳过行与本次改动文件无交叠，退出 0'; u=$?
+python3 "$SK/wt/scripts/skip_check.py" hold "$SK/wt" HEAD main "$SK/rel" > "$SK/hold.txt"; ! has "$(cat "$SK/hold.txt")" $'\037hit\037' && has "$(cat "$SK/hold.txt")" $'pool\037'; v2=$?
+cp "$SK/sc.bak" "$SK/wt/scripts/skip_check.py"
+csk "$hrow"; w=$csk_rc; has "$csk_out" '涉及本次改动文件 scripts/fulltest.py'; x2=$?
+python3 "$SK/wt/scripts/skip_check.py" hold "$SK/wt" HEAD main "$SK/rel" > "$SK/hold.txt"; has "$(cat "$SK/hold.txt")" $'\037hit\037scripts/fulltest.py'; y2=$?
+[ $z0 = 0 ] && [ $t = 0 ] && [ $u = 0 ] && [ $v2 = 0 ] && [ $w = 1 ] && [ $x2 = 0 ] && [ $y2 = 0 ]; ok "撤掉 scripts/skip_check.py 的命中判定：ctl check-skip 的地图页说明那条从退 1 变退 0、hold 给 hold_skips 的协议从 single…hit 变 pool（两条同时红）；拷回来都恢复" $?
+rm -rf "$SK"
 # verdict 找两处：写进被验收的工作树 _tmp/evidence 也收得到，搬进证据目录并说一声（负向核对：pick_verdict 不看被验收的工作树，红）
 FAKE_EVD="$X/_tmp/evidence" acc VERIFIED enga; p="$(cut -f6 _tmp/factory/a1/accept.tsv)"; has "$(cat "$T/o")" '已搬进证据目录'; q=$?; [ "$(cut -f7 _tmp/factory/a1/accept.tsv)" -ge 1 ] && [ "$p" = VERIFIED ] && [ "$q" = 0 ]; ok "verdict 写在被验收的工作树 _tmp/evidence：搬进证据目录、说一声，照收" $?
 # 上一轮留在被验收的工作树里的 verdict（旧令牌），这一轮验收人没写 verdict：不能拿它顶（负向核对：同查令牌那一段）

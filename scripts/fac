@@ -640,7 +640,7 @@ vskip() { LC_ALL=C awk -v p='跳过的地图行：' 'index($0,p)==1{s=1; v=subst
 # “验收人判定无关的地图行（N 行）：甲、乙、丙”，开回执前主幕僚兑现这一条就行；没写原因的、写走不到的，照旧逐条挂。
 # 防滥用：这份改动碰到的文件，在功能地图那一行（验收 skill 的地图 README 那一行和它指向的 features 说明）里列着，却写成无关的，不并进汇总，
 # 单独挂并点名“改动碰到了 <文件>”。地图读不到、改动看不清、地图里对不上这一行的，也照旧逐条挂，别放过。
-# 对行名、查文件在下面一段 python 里；数不对、python 没跑成，写着无关的也全部逐条挂，一行不丢
+# 对行名、查文件在 scripts/skip_check.py（验收 skill 的 ctl check-skip 也用它）；数不对、python 没跑成，写着无关的也全部逐条挂，一行不丢
 hold_skips() {
   local k="$1" w="$2" sha="$3" l t kind name row tag detail pool="" pn=0 nhit=0 nnomap=0 nnc="" ju="、"
   t="$(mktemp -d "${TMPDIR:-/tmp}/fac-skips.XXXXXX")" || { sed 's/^/没走到的功能地图行：/' | hold_lines "$k" merge; return 0; }
@@ -649,62 +649,7 @@ hold_skips() {
       (*) printf '没走到的功能地图行：%s\n' "$l";; esac
   done > "$t/out"
   if [ -s "$t/rel" ]; then
-    python3 - "$w" "$sha" "$BASE" "$t/rel" > "$t/res" 2>/dev/null <<'PYSKIP'
-import os, re, subprocess, sys
-wt, sha, base, relf = sys.argv[1:5]
-rows = [x.strip() for x in open(relf, encoding="utf-8").read().split("\n") if x.strip()]
-REL = re.compile(r"^(.+?)[：:]\s*与本改动无关[。．.！!～~\s]*$")   # 行名：原因。原因就是“与本改动无关”这一个写法（句末带个句号也算），带着别的话的不算
-SEP = "｜|：:×（("
-def cut(s): return re.split("[" + SEP + "]", s, 1)[0].strip()   # 行名里的功能名：第一个分隔符以前
-def git(*a):
-    p = subprocess.run(["git", "-C", wt] + list(a), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    return p.returncode, p.stdout.decode("utf-8", "replace")
-def bounded(text, p):   # text 里写到 p 这个路径：前后不能再接路径里的字符（a 不算写在 scripts/fac 里）
-    i = text.find(p)
-    while i >= 0:
-        b = text[i - 1] if i > 0 else "\n"; a = text[i + len(p)] if i + len(p) < len(text) else "\n"
-        if not re.match(r"[A-Za-z0-9_./-]", b) and not re.match(r"[A-Za-z0-9_./-]", a): return True
-        i = text.find(p, i + 1)
-    return False
-def emit(*f): print("\x1f".join(f))
-rc, out = git("diff", "--name-only", "-z", "origin/%s...%s" % (base, sha))
-files = [x for x in out.split("\0") if x] if rc == 0 else None   # None：改动看不清
-# 功能地图：每个验收 skill 的 features/README.md，从被验的那个提交里读（地图跟着改动一起改）。摊成一项一项：功能名、它指向的说明文件、README 那一行
-rc, out = git("ls-tree", "-r", "--name-only", sha, "--", ".agents/skills", ".claude/skills")
-readmes = [x for x in out.split("\n") if x.endswith("/features/README.md")] if rc == 0 else []
-ents = []; docs = {}
-def doc(path):
-    if path not in docs:
-        rc, tx = git("show", "%s:%s" % (sha, path)); docs[path] = tx if rc == 0 else ""
-    return docs[path]
-for r in readmes:
-    d = os.path.dirname(r); rc, text = git("show", "%s:%s" % (sha, r))
-    if rc != 0: continue
-    for line in text.split("\n"):
-        links = re.findall(r"\[([^\]]+)\]\(([^)\s]+)\)", line)
-        plain = [os.path.normpath(os.path.join(d, x)) for x in re.findall(r"[\w./-]+\.md\b", line)]   # 没写成链接、直接写了路径的说明
-        for name, target in links:
-            if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target) or target.startswith("#"): continue
-            ents.append((name.strip(), [os.path.normpath(os.path.join(d, target.split("#")[0]))] + plain, line))
-        if not links:
-            nm = re.sub(r"^[\s|*\-+•\d.]+", "", line).strip().rstrip("|").strip()
-            if nm and not line.lstrip().startswith("#"): ents.append((nm, plain, line))
-for row in rows:
-    m = REL.match(row); name = m.group(1).strip() if m else row; feat = cut(name)
-    # 对行名：和地图里的功能名一样；或者去掉分隔符后面的部分一样（下单｜小程序入口、下单：小程序入口 都对到“下单”）；或者整行原样写在那一行、它指向的说明里
-    cands = [e for e in ents if e[0] == name or (feat and cut(e[0]) == feat) or name in e[2] or any(name in doc(p) for p in e[1])]
-    if files is None: emit("single", name, row, "nofiles", ""); continue
-    if not readmes: emit("single", name, row, "nomap", ""); continue
-    if not cands: emit("single", name, row, "nc", ""); continue
-    text = "\n".join(e[2] + "\n" + "\n".join(doc(p) for p in e[1]) for e in cands)
-    hits = []
-    for f in files:
-        parts = f.split("/")
-        ds = [f] + ["/".join(parts[:i]) + "/" for i in range(2, len(parts))]   # 文件本身；地图写了它上两级起的目录（带斜杠）也算列着
-        if any(bounded(text, x) for x in ds): hits.append(f)
-    if hits: emit("single", name, row, "hit", "、".join(hits[:5]) + ("等 %d 个" % len(hits) if len(hits) > 5 else ""))
-    else: emit("pool", name, "", "", "")
-PYSKIP
+    python3 "$HERE/skip_check.py" hold "$w" "$sha" "$BASE" "$t/rel" > "$t/res" 2>/dev/null   # 对行名、查文件都在 scripts/skip_check.py（验收 skill 的 ctl check-skip 也用这一份）
     [ "$?" = 0 ] && [ "$(wc -l < "$t/res" | tr -d ' ')" = "$(wc -l < "$t/rel" | tr -d ' ')" ] || : > "$t/res"   # 没跑成、行数对不上：当作没有汇总，逐条挂
     [ -s "$t/res" ] || while IFS= read -r row; do printf 'single\037\037%s\037nc\037\n' "$row"; done < "$t/rel" > "$t/res"
     while IFS=$'\x1f' read -r kind name row tag detail; do    # 分隔符用单元分隔符：Tab 是空白，空字段两头的 Tab 会被 read 并成一个
