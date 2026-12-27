@@ -1294,6 +1294,25 @@ bc_brief "references/a.md" 30 "./fac selfcheck --only gates_hard" "" w1; x="$(bc
 bc_brief "references/a.md" 30 "./fac selfcheck --only gates_hard" "" w2; x="$(bc_run "$BCS" w2)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_w2.err" ]; } || bc_bad=1
 [ "$bc_bad" = 0 ] || { echo "--brief-check 新闸哪条红了--"; for f in "$T"/bc_*.out; do [ -s "$f" ] && { echo "# $f"; cut -c1-200 "$f"; }; done; echo "# w1.err"; cat "$T/bc_w1.err"; }
 ok "v015b2-garden-gates：brief-check 新92 必拦 portability.py a.sh b.sh / 文件当根 / 裸 orphans·boundary·repo-check / 裸 partition.py，必放 . --only 与管道喂表；新78 必拦过紧时限、45 分钟和不写时限放行；新68 必拦发版活 CHANGELOG 幽灵路径、既有路径和地盘内新建放行；新26 主桶余 408 B 只往 stderr 提醒不拦，余量够时不提醒" "$bc_bad"
+
+# 33b. v015b2-garden-hardening：brief-check 新96/新27/新92 只提醒不拦——共享目录消费方、慢自检节、拆活行数旧上限
+bc2_bad=0
+BCL="$BC/limit450"; mkdir -p "$BCL/.factory" "$BCL/scripts/selfcheck"
+cp "$H/.factory/brief-check.sh" "$BCL/.factory/"; cp "$H/scripts/selfcheck/common.sh" "$BCL/scripts/selfcheck/"
+printf 'DEFAULT_SPLIT_MAX_LINES = 450\n' > "$BCL/scripts/flow.py"
+BCN="$BC/nocommon"; mkdir -p "$BCN/.factory"; cp "$H/.factory/brief-check.sh" "$BCN/.factory/"
+bc_brief "scripts/pump.py" 55 "echo ok" "改造共享队列写入。" n1; x="$(bc_run "$BCS" n1)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n1.out" ] && has "$(cat "$T/bc_n1.err")" '写共享目录的核心脚本 scripts/pump.py' && has "$(cat "$T/bc_n1.err")" '谁还扫/消费方/读取方'; } || bc2_bad=1
+bc_brief "scripts/pump.py" 55 "echo ok" "改造共享队列写入，先列谁还扫和消费方。" n2; x="$(bc_run "$BCS" n2)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n2.out" ] && [ ! -s "$T/bc_n2.err" ]; } || bc2_bad=1
+bc_brief "scripts/report.py" 55 "echo ok" "新增 cooldown/freea.solo-trial 旁支文件。" n3; x="$(bc_run "$BCS" n3)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n3.out" ] && has "$(cat "$T/bc_n3.err")" '非标准旁支文件 cooldown/freea.solo-trial' && has "$(cat "$T/bc_n3.err")" '扫描方'; } || bc2_bad=1
+bc_brief "scripts/report.py" 55 "echo ok" "新增 cooldown/freea.solo-trial 旁支文件，扫描方要排除。" n4; x="$(bc_run "$BCS" n4)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n4.out" ] && [ ! -s "$T/bc_n4.err" ]; } || bc2_bad=1
+bc_brief "scripts/fac" 55 "./fac selfcheck --only pstep" "普通改动。" n5; x="$(bc_run "$BCS" n5)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n5.out" ] && has "$(cat "$T/bc_n5.err")" '自检节 pstep 分片表估时 315 秒（>=240）' && has "$(cat "$T/bc_n5.err")" '整节只跑 1 遍'; } || bc2_bad=1
+bc_brief "scripts/fac" 55 "echo ok" "拆活硬闸仍按 ≤800 行写。" n6; x="$(bc_run "$BCS" n6)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n6.out" ] && has "$(cat "$T/bc_n6.err")" '拆活硬闸上限写成 800 行' && has "$(cat "$T/bc_n6.err")" 'DEFAULT_SPLIT_MAX_LINES 是 600'; } || bc2_bad=1
+bc_brief "scripts/fac" 55 "echo ok" "拆活硬闸按 ≤600 行写。" n7; x="$(bc_run "$BCS" n7)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n7.out" ] && [ ! -s "$T/bc_n7.err" ]; } || bc2_bad=1
+bc_brief "scripts/fac" 55 "echo ok" "拆活硬闸按 ≤600 行写。" n8; x="$(bc_run "$BCL" n8)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n8.out" ] && has "$(cat "$T/bc_n8.err")" '拆活硬闸上限写成 600 行' && has "$(cat "$T/bc_n8.err")" 'DEFAULT_SPLIT_MAX_LINES 是 450'; } || bc2_bad=1
+bc_brief "scripts/fac" 55 "echo ok" "拆活硬闸按 ≤450 行写。" n9; x="$(bc_run "$BCL" n9)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n9.out" ] && [ ! -s "$T/bc_n9.err" ]; } || bc2_bad=1
+bc_brief "scripts/fac" 55 "echo ok" "普通改动。" n10; x="$(bc_run "$BCN" n10)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n10.out" ] && ! has "$(cat "$T/bc_n10.err")" 'NameError' && ! has "$(cat "$T/bc_n10.err")" 'Traceback'; } || bc2_bad=1
+[ "$bc2_bad" = 0 ] || { echo "--brief-check 新96/新27/新92 哪条红了--"; for f in "$T"/bc_n*.out "$T"/bc_n*.err; do [ -s "$f" ] && { echo "# $f"; cut -c1-220 "$f"; }; done; }
+ok "v015b2-garden-hardening：brief-check 新96 地盘触及 scripts/pump.py 未写消费方、新增 cooldown/*.solo-trial 未写扫描方都只往 stderr 提醒不拦，写清谁还扫/扫描方/排除后不提醒；新27 判据点名估时 315 秒的 pstep 提醒先单跑新用例且整节只跑 1 遍；新92 拆活硬闸误写 ≤800 行提醒真实 DEFAULT_SPLIT_MAX_LINES=600，写 600 不提醒；flow.py 写成 450 的夹具里写 600 提醒真实常量 450、写 450 不提醒；无 common.sh 且任务书带时限退 0 不抛 NameError/Traceback" "$bc2_bad"
 rm -rf "$BC"
 
 # 34. v015b2-garden-gates：fac ci . 不再拼 _tmp/.，报“主检出不支持”并提示 fac ci check 退 2；fac repo 多余目录参数退 2 并指路，--help/--json 等选项照旧透传
@@ -1395,3 +1414,38 @@ printf '{"held":"别的项目","project":"other","job":"jx","pid":%s,"held_ts":%
 [ "$r" = 0 ] || { echo "--evidence 最久/idle a=$a--"; grep -n '保留着的占用' "$T/ev2.out" | cut -c1-200; }
 ok "v015b2-garden-gates 返工：.factory/evidence.sh 保留占用里“最久的一条”取 held_ts 最早的（24 小时前那条，不是 1 分钟前的）；idle 的登记不算“主人还活着”、单列“只剩目录待收 idle 1 条”，主人已死的也不算，别的项目的只进“本机全部项目”" "$r"
 rm -rf "$HOME/.config/factory/leases" "$EV2"
+
+# 39. v015b2-garden-hardening：.factory/evidence.sh 分 track 本项目/全机最久 held_ts——本项目无 held 时，别的项目 5 小时前的那条也要进“本机全部项目”的最久；
+#     本项目另有 1 小时前 held 时，全机最久仍是他项目 5 小时，同时单列本项目最久 60 分钟。负向核对见 A3 撤修：只在 project==本项目分支里更新 oldest_all，这条就红
+EV3="$T/ev3"; mkdir -p "$EV3/scripts" "$EV3/.factory" "$HOME/.config/factory/leases"; cp "$H/.factory/evidence.sh" "$EV3/.factory/"
+NOW3="$(date +%s)"
+printf '{"held":"别的项目","project":"other","job":"xo","pid":%s,"held_ts":%s}\n' "$$" "$((NOW3 - 18000))" > "$HOME/.config/factory/leases/l-other-old"
+( cd / && FAC_PROJECT_ROOT="$EV3" TMPDIR="$T" bash "$EV3/.factory/evidence.sh" > "$T/ev3a.out" 2>&1 ); a=$?
+printf '{"held":"本项目","project":"ev3","job":"xp","pid":%s,"held_ts":%s}\n' "$$" "$((NOW3 - 3600))" > "$HOME/.config/factory/leases/l-proj-new"
+( cd / && FAC_PROJECT_ROOT="$EV3" TMPDIR="$T" bash "$EV3/.factory/evidence.sh" > "$T/ev3b.out" 2>&1 ); b=$?
+[ "$a" = 0 ] && has "$(cat "$T/ev3a.out")" '保留着的占用：本项目 0 条（登记的主人还活着的 0 条）；本机全部项目 1 条，最久的一条保留了 5 小时' \
+  && [ "$b" = 0 ] && has "$(cat "$T/ev3b.out")" '保留着的占用：本项目 1 条（登记的主人还活着的 1 条）；本机全部项目 2 条，最久的一条保留了 5 小时（本项目最久 60 分钟）'; r=$?
+[ "$r" = 0 ] || { echo "--evidence 跨项目最久 a=$a b=$b--"; grep -n '保留着的占用' "$T/ev3a.out" "$T/ev3b.out" | cut -c1-220; }
+ok "v015b2-garden-hardening：.factory/evidence.sh 本项目无 held、他项目有 5 小时前 held 时，“本机全部项目”的最久照报 5 小时；本项目再有 1 小时前 held 时全机最久仍取他项目 5 小时，并单列本项目最久 60 分钟" "$r"
+rm -rf "$HOME/.config/factory/leases" "$EV3"
+
+# 40. v015b2-garden-hardening：scripts/report.py 在 quota_mod is None 的兜底路径也照 quota.cooldown_engines 同口径过滤——
+#     freea.solo-trial / opencode.free-streak / 日志 / 隐藏文件 / 软链接都不是工人，真工人 freea 照常列出。
+#     负向核对见 A3 撤修：去掉 .solo-trial/.free-streak 兜底过滤，got 多出两台幽灵工人，这条就红
+RCD="$T/report-cooldown"; mkdir -p "$RCD/cooldown"
+touch "$RCD/cooldown/freea" "$RCD/cooldown/freea.solo-trial" "$RCD/cooldown/opencode.free-streak" "$RCD/cooldown/recovered.log" "$RCD/cooldown/x.log" "$RCD/cooldown/.hidden" "$RCD/cooldown/y.tmp"
+ln -s "$RCD/cooldown/freea" "$RCD/cooldown/linkeng"
+FAC_HOME="$RCD" python3 - "$H" > "$T/reportcd.out" 2>&1 <<'PYR'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import report
+report.quota_mod = None   # 模拟老夹具没拷 quota.py 的兜底路径
+got = report._cooldown_engines()
+assert got == ["freea"], got
+print("cooldown fallback: " + ",".join(got))
+PYR
+a=$?
+[ "$a" = 0 ] && has "$(cat "$T/reportcd.out")" 'cooldown fallback: freea' && ! has "$(cat "$T/reportcd.out")" 'solo-trial' && ! has "$(cat "$T/reportcd.out")" 'free-streak' && ! has "$(cat "$T/reportcd.out")" 'linkeng'; r=$?
+[ "$r" = 0 ] || { echo "--report cooldown fallback a=$a--"; cat "$T/reportcd.out"; }
+ok "v015b2-garden-hardening：report.py quota_mod=None 兜底扫 cooldown/ 时 freea.solo-trial 与 opencode.free-streak 不被列为工人，日志/隐藏/.tmp/软链接也不算，真工人 freea 照常列出" "$r"
+rm -rf "$RCD"

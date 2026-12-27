@@ -87,7 +87,8 @@ bucket("开工前几步的文字（references/plan + assets/templates/plan）", 
 # 3. 保留着的占用（leases/ 里 held 有值的登记）：只数数量和保留了多久，不打场所名、连接名、路径
 leases = os.path.join(cfg, "leases")
 held_all = held_proj = held_live = held_idle = 0
-oldest = 0   # 本项目保留得最久的那条的 held_ts：取最早的（取最晚的就成“最近的一条”了）
+oldest_all = 0    # 本机全部项目保留得最久的那条的 held_ts：取最早的（取最晚的就成“最近的一条”了）
+oldest_proj = 0   # 本项目自己的最久 held_ts，汇总时单列，别的项目更老也不盖掉它
 for path in glob.glob(os.path.join(leases, "*")):
     name = os.path.basename(path)
     if name.startswith(".") or name == "queue" or name.endswith(".tmp") or not os.path.isfile(path):
@@ -99,6 +100,10 @@ for path in glob.glob(os.path.join(leases, "*")):
     if not isinstance(row, dict) or not row.get("held"):
         continue
     held_all += 1
+    ts = row.get("held_ts")
+    ts_ok = isinstance(ts, (int, float)) and ts > 0
+    if ts_ok:
+        oldest_all = ts if not oldest_all else min(oldest_all, ts)
     if row.get("project") == os.path.basename(root):
         held_proj += 1
         if row.get("idle"):   # 工人早停干净、只剩远程目录：主人不算活着，单列一个数
@@ -110,16 +115,16 @@ for path in glob.glob(os.path.join(leases, "*")):
             except (OSError, ValueError, TypeError):
                 live = False
             held_live += 1 if live else 0
-        ts = row.get("held_ts")
-        if isinstance(ts, (int, float)) and ts > 0:
-            oldest = ts if not oldest else min(oldest, ts)
+        if ts_ok:
+            oldest_proj = ts if not oldest_proj else min(oldest_proj, ts)
 if not os.path.isdir(leases):
     say("保留着的占用：本机没有 leases 目录（这台机器没派过活），无数据")
 elif not held_all:
     say("保留着的占用：0 条（本机 leases/ 里没有带 held 的登记）")
 else:
-    extra = "，最久的一条保留了 " + age(oldest) if oldest else ""
-    say("保留着的占用：本项目 %d 条（登记的主人还活着的 %d 条%s）；本机全部项目 %d 条%s" % (held_proj, held_live, "，只剩目录待收 idle %d 条" % held_idle if held_idle else "", held_all, extra))
+    extra = "，最久的一条保留了 " + age(oldest_all) if oldest_all else ""
+    proj_extra = "（本项目最久 " + age(oldest_proj) + "）" if oldest_proj else ""
+    say("保留着的占用：本项目 %d 条（登记的主人还活着的 %d 条%s）；本机全部项目 %d 条%s%s" % (held_proj, held_live, "，只剩目录待收 idle %d 条" % held_idle if held_idle else "", held_all, extra, proj_extra))
 # 4. _tmp/factory/ 最近几件活：活名、状态、多久以前动过；队列和等额度只数个数
 fd = os.path.join(root, "_tmp", "factory")
 running = os.path.join(fd, "running")

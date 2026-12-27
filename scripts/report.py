@@ -1121,7 +1121,7 @@ def _engine_names(projects, acc_raw_by_project, now):
 
 
 def _cooldown_engines():
-    """cooldown/ 里的工人名：recovered.log、隐藏文件和 .tmp 临时文件不算（和 quota.is_cooldown_file 同一口径）。"""
+    """cooldown/ 里的工人名：recovered.log、隐藏文件、.tmp/.log、*.solo-trial、*.free-streak 和软链接都不算（和 quota.cooldown_engines 同一口径）。"""
     if quota_mod is not None:
         return quota_mod.cooldown_engines()
     d = os.path.join(fac_home(), "cooldown")
@@ -1131,9 +1131,11 @@ def _cooldown_engines():
         return []
     out = []
     for n in sorted(names):
-        if n == "recovered.log" or n.startswith(".") or ".tmp" in n or n.endswith(".log"):
+        if (n == "recovered.log" or n.startswith(".") or ".tmp" in n or n.endswith(".log")
+                or n.endswith(".solo-trial") or n.endswith(".free-streak")):
             continue
-        if os.path.isfile(os.path.join(d, n)):
+        p = os.path.join(d, n)
+        if os.path.isfile(p) and not os.path.islink(p):
             out.append(n)
     return out
 
