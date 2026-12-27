@@ -1339,6 +1339,150 @@ legacy_m2_cache "$FAC_ENGINES"
 
 cln; rm -rf "$CF/dispatch"; printf 'FAC_UI=no\n' > .factory/config
 
+# ps24. quota_wait 等到一半异家恢复（跨家验收：作者 engc，先派 enga，engb 一开始也在冷却）：
+#       登记写盘后清掉 engb 的冷却，quota_wait 自己清登记退 75、打明“恢复期间有别家能接（engb）”；
+#       泵不占环境失败/额度次数、不叫醒，把活回队后立刻改派 engb 跑通；“只有那家能做”绝不提前切；
+#       同一件已经白换过一次再退 75 就落回额度路计次，第 4 次挂起，绝不乒乓死循环。
+#      （负向核对：① 撤掉 quota_wait 循环里的复查，登记留着、fac-rc 一直不写，a/b 红；② accept 把 75 收成 INCONCLUSIVE，rc1 不是 75、泵记环境失败，e/f 红；
+#       ③ finalize_one 照旧被 outcome.quota 挡住，fin 里没有“交回来换人”、env/quota 账出现，f/g 红；④ quota_only_that 不看任务书，反例登记被清，b/c 红；⑤ 不限次数白换，quota_switch 超过 1、额度尽第 4 次没有，rrp 红）
+cp "$EN/enga" "$T/enga.generic"; cp "$EN/engb" "$T/engb.generic"
+cat > "$EN/enga" <<'EQW'
+#!/usr/bin/env bash
+[ "${1:-}" = --quota ] && exit 3
+out="$3"
+printf '%s %s\n' "$(( $(date +%s) + 600 ))" "测试额度" > "$out/cooldown"
+printf '额度没了\n' > "$out/stderr.txt"
+echo 1 > "$out/rc"
+exit 1
+EQW
+cat > "$EN/engc" <<'EQC'
+#!/usr/bin/env bash
+[ "${1:-}" = --quota ] && exit 3
+printf '报告\n' > "$3/stdout.txt"; echo 0 > "$3/rc"; exit 0
+EQC
+chmod +x "$EN/enga" "$EN/engc"
+oldpfq="$FAC_ENGINES"; export FAC_ENGINES="enga engb engc" FAKE_VERDICT=VERIFIED FAC_QUOTA_POLL=0.2 FAC_QUOTA_JITTER=0 FAC_QUOTA_ALT_CHECK_S=0
+legacy_m2_cache "$FAC_ENGINES"
+regqe() { [ -e "_tmp/factory/quota-wait/$1@$2" ]; }
+qwclean() { rm -f _tmp/factory/tally.jsonl "$CF/cooldown/enga" "$CF/cooldown/engb" "$CF/cooldown/engc" "$CF/near-limit/enga" "$CF/near-limit/engb" "$CF/near-limit/engc"; rm -rf _tmp/factory/quota-wait _tmp/factory/pqwf-验收 _tmp/factory/pqwo-验收 _tmp/factory/pqpp _tmp/wt-acc-pqwf-验收 _tmp/wt-acc-pqwo-验收; }
+
+# ① 正例（跨家验收）：engb 恢复后，等 enga 的 quota_wait 不再干睡，泵免费交回并改派 engb 跑通
+qwclean
+mkdir -p "$CF/cooldown"; printf '%s %s\n' "$(( $(date +%s) + 600 ))" "测试额度" > "$CF/cooldown/engb"
+qjob pqwf-验收 验收 enga 0.5 $'需要：无界面\n作者工作树：_tmp/wt-x\n改动作者：engc'
+runstep 1
+waitfor 'regqe pqwf-验收 enga' 100; a=$?
+rm -f "$CF/cooldown/engb"
+waitfor '[ -s .factory/pump/pqwf-验收.fac-rc ]' 100; b=$?
+rc1="$(cat .factory/pump/pqwf-验收.fac-rc 2>/dev/null)"
+[ ! -e _tmp/factory/quota-wait/pqwf-验收@enga ]; c=$?
+grep -qF 'pqwf-验收：等 enga 恢复期间有别家能接（engb），交回泵换人' .factory/pump/pqwf-验收.log 2>/dev/null; d=$?
+[ "$rc1" = 75 ]; e=$?
+gone
+runstep 0; cp "$T/step.out" "$T/qw-fin"
+grep -q '等 enga 恢复期间有别家能接，fac run 交回来换人' "$T/qw-fin"; f=$?
+python3 -c 'import json,os,sys; s=json.load(open(".factory/pump/state.json")); sys.exit(0 if "pqwf-验收" not in s.get("env_retries",{}) and "pqwf-验收" not in s.get("quota_times",{}) and "pqwf-验收" not in s.get("quota_hold",{}) and int((s.get("quota_switch") or {}).get("pqwf-验收") or 0)==1 and os.path.isfile(".factory/queue/pqwf-验收/brief.md") else 1)'; g=$?
+! grep -q '"reason": "额度尽"' .factory/pump/events.jsonl 2>/dev/null; h=$?
+runstep 1; cp "$T/step.out" "$T/qw-disp"
+grep -q '^派：pqwf-验收（engb' "$T/qw-disp"; i=$?
+waitfor '[ -s .factory/pump/pqwf-验收.fac-rc ]' 150; j=$?
+rc2="$(cat .factory/pump/pqwf-验收.fac-rc 2>/dev/null)"
+[ "$rc2" = 0 ] && [ "$(cat _tmp/factory/pqwf-验收/out-engb/rc 2>/dev/null)" = 0 ]; k=$?
+grep -q '== 验收 pqwf-验收：VERIFIED（engb 验 engc' .factory/pump/pqwf-验收.log 2>/dev/null; l=$?
+gone; runstep 0
+[ "$a$b$c$d$e$f$g$h$i$j$k$l" = 000000000000 ]; rr1=$?
+[ $rr1 = 0 ] || { echo "--ps24① a=$a b=$b c=$c d=$d e=$e f=$f g=$g h=$h i=$i j=$j k=$k l=$l rc1=$rc1 rc2=$rc2--"; cat "$T/qw-fin" "$T/qw-disp" 2>/dev/null; tail -80 .factory/pump/pqwf-验收.log 2>/dev/null; cat .factory/pump/state.json 2>/dev/null; cat .factory/pump/events.jsonl 2>/dev/null; }
+ok "泵一步·跨家验收等额度中途异家恢复：quota_wait 清登记退75，泵零惩罚回队并立即改派 engb 跑通" $rr1
+killsteps; cln; qwclean
+
+# ② 反例：任务书点名“只有那家能做”，engb 恢复了也照旧等 enga，不提前切人
+mkdir -p "$CF/cooldown"; printf '%s %s\n' "$(( $(date +%s) + 600 ))" "测试额度" > "$CF/cooldown/engb"
+mkdir -p .factory/queue/pqwo-验收
+cat > .factory/queue/pqwo-验收/brief.md <<'EOB'
+角色：验收
+引擎：enga 只有那家能做
+资源：cpu=0.5 mem=1
+需要：无界面
+作者工作树：_tmp/wt-x
+改动作者：engc
+# 任务
+## 照样要能用的
+没有收紧
+EOB
+runstep 1
+waitfor 'regqe pqwo-验收 enga' 100; a=$?
+rm -f "$CF/cooldown/engb"
+holdbad=0
+for _i in $(seq 1 30); do
+  if ! regqe pqwo-验收 enga || [ -s .factory/pump/pqwo-验收.fac-rc ]; then holdbad=1; break; fi
+  sleep 0.1
+done
+regqe pqwo-验收 enga; b=$?
+[ ! -s .factory/pump/pqwo-验收.fac-rc ]; c=$?
+! grep -qF 'pqwo-验收：等 enga 恢复期间有别家能接' .factory/pump/pqwo-验收.log 2>/dev/null; d=$?
+[ "$holdbad" = 0 ]; e=$?
+[ "$a$b$c$d$e" = 00000 ]; rr2=$?
+[ $rr2 = 0 ] || { echo "--ps24② a=$a b=$b c=$c d=$d e=$e holdbad=$holdbad--"; tail -60 .factory/pump/pqwo-验收.log 2>/dev/null; ls -l _tmp/factory/quota-wait 2>/dev/null; cat .factory/pump/state.json 2>/dev/null; }
+ok "泵一步·只有那家能做：异家恢复也不提前切，登记保留继续等原引擎" $rr2
+killsteps; cln; qwclean
+
+# ③ 反例（防乒乓）：quota_switch 已经记过 1 次，再收到同样的退 75 不走免费白换；落回额度路计次，第 4 次挂起叫醒
+pqpp="$(python3 - "$H" "$PWD" <<'PYPP'
+import contextlib, io, json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import pump
+root = sys.argv[2]
+job = "pqpp"
+brief = "角色：调研\n引擎：enga 自检\n资源：cpu=0.1 mem=0.1\n# 查\n"
+fd = os.path.join(root, "_tmp", "factory", job)
+out = os.path.join(fd, "out-enga")
+os.makedirs(out, exist_ok=True)
+open(os.path.join(fd, "brief.md"), "w", encoding="utf-8").write(brief)
+open(os.path.join(out, "cooldown"), "w", encoding="utf-8").write(str(int(time.time() + 600)) + " 测试额度\n")
+open(os.path.join(out, "rc"), "w", encoding="utf-8").write("1\n")
+pd = pump.pump_dir(root)
+os.makedirs(pd, exist_ok=True)
+open(os.path.join(pd, job + ".log"), "w", encoding="utf-8").write(job + "：等 enga 恢复期间有别家能接（engb），交回泵换人\n")
+open(os.path.join(pd, job + ".fac-rc"), "w", encoding="utf-8").write("75\n")
+st = pump.load_state(root)
+st.setdefault("quota_switch", {})[job] = 1
+for _ in range(pump.QUOTA_TIMES):
+    now = time.time()
+    os.utime(os.path.join(out, "cooldown"), (now, now))
+    os.utime(os.path.join(out, "rc"), (now, now))
+    st["inflight"][job] = {"pid": 0, "engine": "enga", "role": "调研", "started": now, "worktree": "", "log_offset": 0,
+                           "brief_hash": pump.brief_hash(brief), "author": ""}
+    with contextlib.redirect_stdout(io.StringIO()):
+        try:
+            pump.finalize_one(root, st, job, {}, step_mode=True)
+        except pump.Wake:
+            pass   # finalize 直接单测没有外层 --step 兜 Wake；事件和状态已在 emit 里落盘
+rows = []
+try:
+    rows = [json.loads(x) for x in open(os.path.join(pump.pump_dir(root), "events.jsonl"), encoding="utf-8") if x.strip()]
+except OSError:
+    pass
+reasons = [x.get("reason", "") for x in rows if x.get("job") == job]
+ok = (int((st.get("quota_switch") or {}).get(job) or 0) == 1
+      and not (st.get("env_retries") or {}).get(job)
+      and any(x.startswith("额度尽第 4 次") for x in reasons)
+      and not any(x.startswith("环境失败") for x in reasons)
+      and os.path.isfile(os.path.join(pump.queue_dir(root), job, "brief.md")))
+print("ok" if ok else "bad sw=%s env=%s reasons=%s" % ((st.get("quota_switch") or {}).get(job), (st.get("env_retries") or {}).get(job), reasons))
+PYPP
+)"
+[ "$pqpp" = ok ]; rrp=$?
+[ $rrp = 0 ] || { echo "--ps24③ $pqpp--"; cat .factory/pump/events.jsonl 2>/dev/null; cat .factory/pump/state.json 2>/dev/null; }
+ok "泵一步·quota_wait 退75防乒乓：同一件只免费白换一次，再退落回额度路计次，第4次挂起不死循环" $rrp
+cln; qwclean
+
+unset FAKE_VERDICT FAC_QUOTA_POLL FAC_QUOTA_JITTER FAC_QUOTA_ALT_CHECK_S
+cp "$T/enga.generic" "$EN/enga"; cp "$T/engb.generic" "$EN/engb"; chmod +x "$EN/enga" "$EN/engb"; rm -f "$EN/engc"
+export FAC_ENGINES="$oldpfq"
+legacy_m2_cache "$FAC_ENGINES"
+
+cln; rm -rf "$CF/dispatch"; printf 'FAC_UI=no\n' > .factory/config
+
 # ps23. 免费的做砸一次（不是工人自己的毛病）：下一次同一件活自动换订阅的；工人故障不算做砸升级
 #      （负向核对：mark_free_failure 不记/choose_engine 不升订阅，下面红）
 cln; rm -f _tmp/factory/tally.jsonl "$CF/free-failed" 2>/dev/null; rm -rf _tmp/factory/pfreej _tmp/wt-pfreej _tmp/factory/paccnv _tmp/wt-paccnv "$EN/pfree"

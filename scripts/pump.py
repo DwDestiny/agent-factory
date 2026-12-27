@@ -5441,14 +5441,19 @@ def finalize_one(root, st, job, children, step_mode=False):
         print("收：{} 竞争后放不下，回队等位（不占重派名额）".format(job), flush=True)
         return
     switches = st.setdefault("quota_switch", {})
-    if fac_rc == 75 and "有别家能接" in log and not outcome.get("quota") and int(switches.get(job) or 0) < 1:
-        # fac run 一开工就看见这家在歇、有别家能接：它不原地等，退 75 把活交回来（跑起来以后才用完的走下面“额度尽”那条）。
-        # 回队，下一轮选人看见冷却自己挑别家：不占环境失败名额，也不把只是在歇的免费工人记成做砸。
-        # 同一件只这样白换一次：泵和 fac run 对“别家”的看法要是凑不到一起，再退 75 就照环境失败收（那条有次数上限），不会来回打转
+    mid_quota_switch = fac_rc == 75 and "恢复期间有别家能接" in log
+    if fac_rc == 75 and "有别家能接" in log and (not outcome.get("quota") or mid_quota_switch) and int(switches.get(job) or 0) < 1:
+        # fac run 一开工就看见这家在歇、有别家能接，或 quota_wait 等到一半发现别家恢复：它不原地等，退 75 把活交回来。
+        # 回队，下一轮选人看见冷却自己挑别家：不占环境失败名额，不把只是在歇的免费工人记成做砸，也不推高额度次数触发挂起。
+        # 同一件只这样白换一次：泵和 fac run 对“别家”的看法要是凑不到一起，再退 75 就落回下面按实际结果收（额度路/环境失败都有次数上限），不会来回打转
         switches[job] = int(switches.get(job) or 0) + 1
+        (st.get("quota_hold") or {}).pop(job, None)   # 中途换人的那件可能带着上一轮/这一轮的额度挂起账：既已交回换人，别留着挡住下一轮
         save_state(root, st)   # 记下换过一次：泵重启以后也认，不会又白换
         requeue_job(root, job)
-        print("收：{} 的 {} 在歇，fac run 没等、交回来换人，任务书已放回队列".format(job, info.get("engine", "")), flush=True)
+        if mid_quota_switch:
+            print("收：{} 等 {} 恢复期间有别家能接，fac run 交回来换人，任务书已放回队列".format(job, info.get("engine", "")), flush=True)
+        else:
+            print("收：{} 的 {} 在歇，fac run 没等、交回来换人，任务书已放回队列".format(job, info.get("engine", "")), flush=True)
         return
     if outcome.get("quota"):
         # 额度用完不当失败：fac run 自己等恢复（quota_wait）；真退出来了就回队只通知，不挂起、不停轮
