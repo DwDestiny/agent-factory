@@ -25,6 +25,37 @@ text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 errs = []
 warns = []
 
+def _territory_buckets(territory):
+    touches_main = False
+    touches_plan = False
+    for raw in territory.split():
+        tok = raw.strip("\"'`“”‘’（）()[]<>，,、;；")
+        while tok.startswith("./"):
+            tok = tok[2:]
+        if not tok:
+            continue
+        base = tok.rstrip("/")
+        if base in ("references", "assets/templates") or tok in ("references/*", "references/**", "assets/templates/*", "assets/templates/**"):
+            touches_main = True
+            touches_plan = True
+            continue
+        is_plan = False
+        for root in ("references", "assets/templates"):
+            if tok == root + "/plan" or tok.startswith(root + "/plan/") or fnmatch.fnmatchcase(tok, root + "/plan*"):
+                is_plan = True
+                break
+        if is_plan:
+            touches_plan = True
+            continue
+        if tok == "SKILL.md":
+            touches_main = True
+            continue
+        for root in ("references", "assets/templates"):
+            if tok == root or tok.startswith(root + "/"):
+                touches_main = True
+                break
+    return touches_main, touches_plan
+
 # 解析头部 地盘：
 territory = ""
 limit_min = None   # 头部 时限：<N> 分钟（新78 用）
@@ -113,7 +144,8 @@ if crit_body:
         errs.append("判据中不得以「作者报告」为验收入口：请改成直接跑命令或查代码/证据")
     if re.search(r"git\s+diff\b[^\n]*origin/[A-Za-z0-9._/-]+", crit_body):
         errs.append("判据中避免写 `git diff origin/<分支>`（远程裸仓常无该追踪分支）；请改写 `<起点提交>..HEAD` 或 `git log`")
-    if re.search(r"(?:^|\s)(?:SKILL\.md|references/|assets/templates/)", territory):
+    touches_main, _touches_plan = _territory_buckets(territory)
+    if touches_main:
         if "gates_hard" not in crit_body and "gates_hard" not in text:
             errs.append("地盘触及主桶文字（SKILL.md / references/ / assets/templates/）：请在判据里明确跑 `--only gates_hard` 核对 38,000 字节预算")
     # 新35：判据里 selfcheck --only <节名/编号> 必须是真实分片表里的节（作者活与返工活都走这里）
@@ -309,7 +341,8 @@ if crit_body:
         ghost_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts/[A-Za-z0-9_/*?\[\]-]+\.(?:sh|py)|\.agents/skills/[A-Za-z0-9_./*?\[\]-]+))")
         check_paths(spans, ghost_re, "发版活正文（反引号里）点名的仓库路径不存在")
     # 新26：地盘动主桶而主桶余量不足 500 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据
-    if re.search(r"(?:^|\s)(?:SKILL\.md|references/(?!plan/)|assets/templates/(?!plan/))", territory):
+    touches_main, _touches_plan = _territory_buckets(territory)
+    if touches_main:
         bskip = re.compile(r"/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$")
         bfiles = []
         for sub in ("references", "assets/templates"):
@@ -321,7 +354,8 @@ if crit_body:
         if left < 500:
             warns.append("主桶文字（SKILL.md + references/ + assets/templates/）现在 %d / 38000 字节，只剩 %d B，这份任务书的地盘又动了它：先删后加、别调额度，改完跑 --only gates_hard" % (total, max(0, left)))
     # 新26（plan 桶）：地盘动 plan 桶而 plan 桶余量不足 500 B：只提醒不拦。算法和 text.sh 同一份数据
-    if re.search(r"(?:^|\s)(?:references/plan(?:/|$)|assets/templates/plan(?:/|$))", territory):
+    _touches_main, touches_plan = _territory_buckets(territory)
+    if touches_plan:
         pfiles = []
         for sub in ("references/plan", "assets/templates/plan"):
             d = os.path.join(root, sub)
@@ -330,7 +364,7 @@ if crit_body:
         ptotal = sum(os.path.getsize(x) for x in pfiles if os.path.isfile(x))
         pleft = 16000 - ptotal
         if pleft < 500:
-            warns.append("brief-check 提醒：plan 桶文字（references/plan/ + assets/templates/plan/）现在 %d / 16000 字节，只剩 %d B，这份任务书的地盘又动了它：先删后加、别调额度，改完跑 --only text" % (ptotal, max(0, pleft)))
+            warns.append("plan 桶文字（references/plan/ + assets/templates/plan/）现在 %d / 16000 字节，只剩 %d B，这份任务书的地盘又动了它：先删后加、别调额度，改完跑 --only text" % (ptotal, max(0, pleft)))
     # 新92：判据里调本仓脚本，命令行要和真实 CLI 对得上。只认 python3/python 直接带起的调用；脚本后面紧跟的不是选项、不是路径样子、
     # 也不是分隔符的，当是在说这个脚本、不是在调它，不管。只拦已知的几种错写，别的一律放。
     TERM = "&|;；→<>`\"'"
