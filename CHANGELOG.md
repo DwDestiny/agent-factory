@@ -17,7 +17,7 @@
 - **双平台 CI 提速、自检去抖与验证地图对齐（PR `#220`、`#221`、`#222`、`#223`）**：
   - 将慢分片 `scripts/selfcheck/pstep.sh`（76 项断言）拆为 `scripts/selfcheck/pstep.sh`（24 项）与 `scripts/selfcheck/pstep_b.sh`（52 项，公共无断言夹具抽入 `scripts/selfcheck/pstep_lib.sh` 并在 `scripts/selfcheck/partition.py` 列入 `INTERNAL`、`scripts/selfcheck/common.sh` 登记第 41 片），显著压缩 macOS CI 单片耗时；`scripts/selfcheck/cli_health.sh` 与 `scripts/selfcheck/pstep_b.sh` 改为动态读取 `common.sh` 估时，消除字面估时硬编码脆断；
   - 修复 `scripts/selfcheck/ci.sh` 三处 `watch` 用例在慢机 macOS 上的竞态抖动，以及 `scripts/selfcheck/text.sh` `root_ok()` 在非 git 目录（如源码压缩包）误报只读参考目录已跟踪的问题；
-  - 同步修正 `.agents/skills/verify-factory/features/` 下 10 份功能地图的夹具操作与口径细节（含 `fulltest` r11 与巡园 #43/#44 发现项）。
+  - 同步修正 `.agents/skills/verify-factory/features/` 下 12 份功能地图的夹具操作与口径细节（含 `fulltest` r11 与巡园 #43/#44 发现项）。
 
 ## 0.15.0-beta.2 · 2026-12-27
 
