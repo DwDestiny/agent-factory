@@ -201,10 +201,10 @@ nearlimit() { local t="" w="" now win; now=$(date +%s); win="${FAC_NEAR_LIMIT_S:
   t="$(read_uint "$CFG/near-limit/$1")" || return 1
   [ "$t" -le $((now + 300)) ] && [ $((now - t)) -lt "$win" ] && { echo "最近一次限流，额度快用完，先让别家"; return 0; }
   return 1; }
-# 额度用完的活不丢：工作树里的进度留着，等到恢复的时刻自己接着派。等得太久（缺省超过 6 小时）或连着 5 次都没跑完才停下。
+# 额度用完的活不丢：工作树里的进度留着，等到恢复的时刻自己接着派；等的时候定期看别家恢复没有，能接就交回泵换人（点名只有那家能做的不换）。等得太久（缺省超过 6 小时）或连着 5 次都没跑完才停下。
 # 登记 <工厂目录>/quota-wait/<活>@<引擎>：不想等就换一家派同名活，登记被删掉，这边自己退出。health 列着谁在等、哪件没人等了
 quota_wait() {
-  local t w qf why now; qf="$FD/quota-wait/$job@$eng"; why="$(cooling "$eng")"; now=$(date +%s)
+  local t w qf why now alt altchk altnext; qf="$FD/quota-wait/$job@$eng"; why="$(cooling "$eng")"; now=$(date +%s)
   t="$(read_uint "$CFG/cooldown/$eng")" || t="$now"   # 写坏了当没有：不等，不拿文件的字进算术
   if [ $((t-now)) -gt $(( ${FAC_QUOTA_WAIT_H:-6}*3600 )) ] || [ "${FAC_RESUME:-0}" -ge 5 ]; then
     echo "没派出去：$eng 额度用完，${why}。$([ "${FAC_RESUME:-0}" -ge 5 ] && echo "已经接着派过 5 次" || echo "等不到那么久")，换一家：fac next $role" >&2; exit 75; fi
@@ -215,10 +215,21 @@ quota_wait() {
   mkdir -p "$FD/quota-wait"; printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$t" "$$" "$eng" "$job" "$wt" "$tmo" "$role" "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import placing; print(placing.process_start(int(sys.argv[2])))' "$HERE" "$$" 2>/dev/null)" > "$qf"
   echo "${job}：$eng 额度用完，${why}，到点自动接着跑，进度留在工作树里。等不及就换一家派同名活，这边会自己退出" >&2
   t=$((t + ${FAC_QUOTA_JITTER:-$((20 + RANDOM % 100))}))   # 错开几十秒，别一到点全挤上去又被限流
+  altchk="${FAC_QUOTA_ALT_CHECK_S:-60}"; case "$altchk" in ''|*[!0-9]*) altchk=60;; esac; altchk=$((10#$altchk))
+  altnext=$(( $(date +%s) + altchk ))
   while [ "$(date +%s)" -lt "$t" ]; do
     fac_sleep "${FAC_QUOTA_POLL:-15}"
     [ -z "$stop_signal" ] || { [ "$(cut -f2 "$qf" 2>/dev/null)" != "$$" ] || rm -f "$qf"; echo "${job}：不等了，进度留在工作树里" >&2; exit "$(signal_rc "$stop_signal")"; }
     [ "$(cut -f2 "$qf" 2>/dev/null)" = "$$" ] || { echo "${job}：已经换别家接手，这边不等了" >&2; exit 75; }
+    if ! quota_only_that && [ "$(date +%s)" -ge "$altnext" ]; then
+      altnext=$(( $(date +%s) + altchk ))
+      alt="$(quota_alt || :)"
+      if [ -n "$alt" ]; then
+        [ "$(cut -f2 "$qf" 2>/dev/null)" != "$$" ] || rm -f "$qf"
+        echo "${job}：等 ${eng} 恢复期间有别家能接（${alt}），交回泵换人" >&2
+        exit 75
+      fi
+    fi
   done
   rm -f "$qf"; FAC_RESUME=$(( ${FAC_RESUME:-0} + 1 )) fac_irun "$eng" "$job" "$wt" "$tmo" "$role"
 }
@@ -2968,6 +2979,14 @@ print("\x1f".join(str(s.get(k) or "") for k in ("name","type","conn","driver","c
 PYSEL
 )
   o="$FD/$job/out-$eng"; tok="$(cat "$FD/$job/round" 2>/dev/null)"
+  # 工人已经把冷却写进输出目录，fac run 在额度路上退 75（等恢复期间换别家、被新任务书顶掉、等不到恢复）：验收不能把它收成没结论，
+  # 不记台账、不算一轮没过，照 75 交回泵；泵按日志分清是换家、被顶还是额度尽
+  if [ "$rc" = 75 ] && [ -s "$o/cooldown" ]; then
+    echo "== 验收 $job 额度没跑完（退出 75），不记台账、不算一轮，原因在上面"
+    rmdir "$ev" 2>/dev/null
+    safe_worktree_rm "$w" --force >/dev/null 2>&1 && git -C "$ROOT" branch -qD "acc/$job" 2>/dev/null
+    exit 75
+  fi
   # 没派出去就被拦下的（77 材料读不到；75 额度换家退回且未开工；2 闸门、用法）：不记台账、不算一轮没过，照原退出码交出去——泵按它认“改了任务书再来”或换家，不当环境失败/超时判没结论
   if { [ "$rc" = 77 ] && { [ -z "$pl" ] || [ -e "$o/not-sent" ]; }; } || { [ "$rc" = 75 ] && [ -z "$tok" ]; } || { [ "$rc" = 2 ] && { [ -z "$tok" ] || [ -z "$pl" ]; }; }; then
     echo "== 验收 $job 没派出去（退出 ${rc}），不算一轮，原因在上面"; rmdir "$ev" 2>/dev/null
