@@ -1821,7 +1821,7 @@ E
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui.md" testjob 作者) > "$T/n35/ui.out" 2>&1; a=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-rework.md" testjob 返工) > "$T/n35/rw.out" 2>&1; b=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-rework-ok.md" testjob 返工) > "$T/n35/rwok.out" 2>&1; c=$?
-(cd "$H" && bash .factory/brief-check.sh "$T/n35/ok.md" testjob 作者) > "$T/n35/ok.out" 2>&1; d=$?
+(cd "$H" && bash .factory/brief-check.sh "$T/n35/ok.md" testjob 作者) > "$T/n35/ok.out" 2> "$T/n35/ok.err"; d=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/comma.md" testjob 作者) > "$T/n35/comma.out" 2>&1; e=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-dq.md" testjob 返工) > "$T/n35/dq.out" 2>&1; f=$?
 (cd "$H" && bash .factory/brief-check.sh "$T/n35/ui-sq.md" testjob 返工) > "$T/n35/sq.out" 2>&1; g=$?
@@ -1833,6 +1833,7 @@ E
   && [ "$b" = 2 ] && has "$(cat "$T/n35/rw.out")" 'uimeasure' \
   && [ "$c" = 0 ] && ! has "$(cat "$T/n35/rwok.out")" 'brief-check' \
   && [ "$d" = 0 ] && ! has "$(cat "$T/n35/ok.out")" 'brief-check' \
+  && has "$(cat "$T/n35/ok.err")" 'brief-check 提醒：' && has "$(cat "$T/n35/ok.err")" '315 秒' \
   && [ "$e" = 2 ] && has "$(cat "$T/n35/comma.out")" '不能逗号拼多节' && has "$(cat "$T/n35/comma.out")" '--only forms && ./fac selfcheck --only pstep' \
   && [ "$f" = 2 ] && has "$(cat "$T/n35/dq.out")" 'uimeasure' \
   && [ "$g" = 2 ] && has "$(cat "$T/n35/sq.out")" 'uimeasure' \
@@ -1840,7 +1841,7 @@ E
   && [ "$i" = 2 ] && has "$(cat "$T/n35/cnbad.out")" '完全不存在的节' \
   && [ "$j" = 0 ] && ! has "$(cat "$T/n35/cnok.out")" 'brief-check' \
   && [ "$k" = 2 ] && has "$(cat "$T/n35/comma2.out")" '--only forms && ./fac selfcheck --only ui'
-r=$?; [ $r = 0 ] || { echo "--n35 a=$a b=$b c=$c d=$d e=$e f=$f g=$g h=$h i=$i j=$j k=$k--"; cat "$T/n35/ui.out" "$T/n35/rw.out" "$T/n35/rwok.out" "$T/n35/ok.out" "$T/n35/comma.out" "$T/n35/dq.out" "$T/n35/sq.out" "$T/n35/bt.out" "$T/n35/cnbad.out" "$T/n35/cnok.out" "$T/n35/comma2.out" 2>/dev/null; }
+r=$?; [ $r = 0 ] || { echo "--n35 a=$a b=$b c=$c d=$d e=$e f=$f g=$g h=$h i=$i j=$j k=$k--"; cat "$T/n35/ui.out" "$T/n35/rw.out" "$T/n35/rwok.out" "$T/n35/ok.out" "$T/n35/ok.err" "$T/n35/comma.out" "$T/n35/dq.out" "$T/n35/sq.out" "$T/n35/bt.out" "$T/n35/cnbad.out" "$T/n35/cnok.out" "$T/n35/comma2.out" 2>/dev/null; }
 ok "入队硬检查·新35：判据 --only 带引号/反引号/中文不存在节均退 2 并提示合法节名，--only uimeasure/文字 退 0；逗号拼多节按单节名退 2 并提示拆成两条命令；作者与返工任务书均覆盖" $r
 
 # pse0b. 试跑僵尸锁：超过宽限期（FAC_ENGINE_TRIAL_GRACE_S，缺省 60s）后核 leases/ 与 running/（尊重 FAC_HOME）里
