@@ -1292,7 +1292,7 @@ bc_brief "CHANGELOG.md scripts/new.py" 55 "echo ok" "\`scripts/new.py\` 是本�
 bc_brief "scripts/fac" 55 "echo ok" "说明里写 \`scripts/nope-ghost.py\`。" c4; x="$(bc_run "$BCS" c4)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_c4.out" ]; } || bc_bad=1
 bc_brief "references/a.md" 30 "./fac selfcheck --only gates_hard" "" w1; x="$(bc_run "$BCR" w1)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_w1.out" ] && has "$(cat "$T/bc_w1.err")" 'brief-check 提醒：主桶文字' && has "$(cat "$T/bc_w1.err")" '只剩 408 B'; } || bc_bad=1
 bc_brief "references/a.md" 30 "./fac selfcheck --only gates_hard" "" w2; x="$(bc_run "$BCS" w2)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_w2.err" ]; } || bc_bad=1
-[ "$bc_bad" = 0 ] || { echo "--brief-check 新闸哪条红了--"; for f in "$T"/bc_*.out; do [ -s "$f" ] && { echo "# $f"; cut -c1-200 "$f"; }; done; echo "# w1.err"; cat "$T/bc_w1.err"; }
+[ "$bc_bad" = 0 ] || { echo "--brief-check 新闸哪条红了--"; for f in "$T"/bc_*.out; do [ -s "$f" ] && { echo "# $f"; python3 -c "import sys; print(open(sys.argv[1],encoding='utf-8',errors='replace').read()[:200])" "$f"; }; done; echo "# w1.err"; cat "$T/bc_w1.err"; }
 ok "v015b2-garden-gates：brief-check 新92 必拦 portability.py a.sh b.sh / 文件当根 / 裸 orphans·boundary·repo-check / 裸 partition.py，必放 . --only 与管道喂表；新78 必拦过紧时限、45 分钟和不写时限放行；新68 必拦发版活 CHANGELOG 幽灵路径、既有路径和地盘内新建放行；新26 主桶余 408 B 只往 stderr 提醒不拦，余量够时不提醒" "$bc_bad"
 
 # 33b. v015b2-garden-hardening：brief-check 新96/新27/新92 只提醒不拦——共享目录消费方、慢自检节、拆活行数旧上限
@@ -1456,7 +1456,7 @@ for p in "$BCPB" "$BCPS" "$BCPX"; do
   mkdir -p "$p/.factory" "$p/scripts/selfcheck" "$p/references/plan" "$p/assets/templates/plan"
   cp "$H/.factory/brief-check.sh" "$p/.factory/"; cp "$H/scripts/selfcheck/common.sh" "$p/scripts/selfcheck/"
   for f in orphans.py boundary.py repo-check.py portability.py; do : > "$p/scripts/$f"; done
-  : > "$p/scripts/selfcheck/partition.py"; : > "$p/scripts/fac"; : > "$p/CHANGELOG.md"; printf 'x\n' > "$p/SKILL.md"
+  : > "$p/scripts/selfcheck/partition.py"; : > "$p/scripts/fac"; : > "$p/CHANGELOG.md"; python3 -c 'import sys; open(sys.argv[1], "w").write("x" * 37700)' "$p/SKILL.md"
 done
 python3 -c 'import sys; open(sys.argv[1], "w").write("字" * 5200)' "$BCPB/references/plan/big.md"
 python3 -c 'import sys; open(sys.argv[1], "w").write("字" * 5200)' "$BCPX/references/plan/big.md"
@@ -1478,6 +1478,13 @@ bc_run() { FAC_PROJECT_ROOT="$1" bash "$1/.factory/brief-check.sh" "$BC/$2.md" x
 bcp_bad=0
 bc_brief "references/plan/x.md" 30 "./fac selfcheck --only gates_hard" "" pp; x="$(bc_run "$BCPB" pp)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_pp.out" ] && has "$(cat "$T/bc_pp.err")" 'brief-check 提醒：plan 桶文字' && ! has "$(cat "$T/bc_pp.err")" '主桶文字'; } || bcp_bad=1
 bc_brief "references/plan/x.md" 30 "./fac selfcheck --only gates_hard" "" pn; x="$(bc_run "$BCPS" pn)"; { [ "$x" = 0 ] && ! has "$(cat "$T/bc_pn.err")" 'plan 桶文字'; } || bcp_bad=1
+# 无尾斜杠 / 通配写法同样只碰 plan 桶，主桶 37700 B 不误报
+bc_brief "references/plan assets/templates/plan*" 30 "./fac selfcheck --only gates_hard" "" pw; x="$(bc_run "$BCPB" pw)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_pw.out" ] && has "$(cat "$T/bc_pw.err")" 'brief-check 提醒：plan 桶文字' && ! has "$(cat "$T/bc_pw.err")" '主桶文字'; } || bcp_bad=1
+# 只碰 plan 桶且判据不含 gates_hard：不误拦主桶 38000 字节
+bc_brief "references/plan/" 30 "./fac selfcheck --only text" "" pt; x="$(bc_run "$BCPB" pt)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_pt.out" ] && ! has "$(cat "$T/bc_pt.err")" '主桶文字'; } || bcp_bad=1
+# 触及 SKILL.md：照常要求 gates_hard 并触发主桶 < 500 B 提醒
+bc_brief "SKILL.md" 30 "./fac selfcheck --only gates_hard" "" ps; x="$(bc_run "$BCPB" ps)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_ps.out" ] && has "$(cat "$T/bc_ps.err")" 'brief-check 提醒：主桶文字' && has "$(cat "$T/bc_ps.err")" '只剩'; } || bcp_bad=1
+bc_brief "SKILL.md" 30 "./fac selfcheck --only text" "" pblk; x="$(bc_run "$BCPB" pblk)"; { [ "$x" = 2 ] && has "$(cat "$T/bc_pblk.out")" '地盘触及主桶文字'; } || bcp_bad=1
 # 撤修必红：去掉 plan 分支后，big 仓不再打 plan 提醒
 printf '角色：作者\n工作树：_tmp/wt-x\n地盘：references/plan/x.md\n预估：10 分 20 行\n需要：无界面\n时限：30 分钟\n\n# 任务\n\n\n\n## 判据\n- A1 [测试] ./fac selfcheck --only gates_hard → 退出 0\n' > "$BC/mutcase.md"
 x="$(FAC_PROJECT_ROOT="$BCPX" bash "$BCPX/.factory/brief-check.sh" "$BC/mutcase.md" x 作者 > "$T/bc_mut.out" 2> "$T/bc_mut.err"; echo $?)"
