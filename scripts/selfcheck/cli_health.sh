@@ -1421,3 +1421,24 @@ printf '{"held":"本项目","project":"ev3","job":"xp","pid":%s,"held_ts":%s}\n'
 [ "$r" = 0 ] || { echo "--evidence 跨项目最久 a=$a b=$b--"; grep -n '保留着的占用' "$T/ev3a.out" "$T/ev3b.out" | cut -c1-220; }
 ok "v015b2-garden-hardening：.factory/evidence.sh 本项目无 held、他项目有 5 小时前 held 时，“本机全部项目”的最久照报 5 小时；本项目再有 1 小时前 held 时全机最久仍取他项目 5 小时，并单列本项目最久 60 分钟" "$r"
 rm -rf "$HOME/.config/factory/leases" "$EV3"
+
+# 40. v015b2-garden-hardening：scripts/report.py 在 quota_mod is None 的兜底路径也照 quota.cooldown_engines 同口径过滤——
+#     freea.solo-trial / opencode.free-streak / 日志 / 隐藏文件 / 软链接都不是工人，真工人 freea 照常列出。
+#     负向核对见 A3 撤修：去掉 .solo-trial/.free-streak 兜底过滤，got 多出两台幽灵工人，这条就红
+RCD="$T/report-cooldown"; mkdir -p "$RCD/cooldown"
+touch "$RCD/cooldown/freea" "$RCD/cooldown/freea.solo-trial" "$RCD/cooldown/opencode.free-streak" "$RCD/cooldown/recovered.log" "$RCD/cooldown/x.log" "$RCD/cooldown/.hidden" "$RCD/cooldown/y.tmp"
+ln -s "$RCD/cooldown/freea" "$RCD/cooldown/linkeng"
+FAC_HOME="$RCD" python3 - "$H" > "$T/reportcd.out" 2>&1 <<'PYR'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import report
+report.quota_mod = None   # 模拟老夹具没拷 quota.py 的兜底路径
+got = report._cooldown_engines()
+assert got == ["freea"], got
+print("cooldown fallback: " + ",".join(got))
+PYR
+a=$?
+[ "$a" = 0 ] && has "$(cat "$T/reportcd.out")" 'cooldown fallback: freea' && ! has "$(cat "$T/reportcd.out")" 'solo-trial' && ! has "$(cat "$T/reportcd.out")" 'free-streak' && ! has "$(cat "$T/reportcd.out")" 'linkeng'; r=$?
+[ "$r" = 0 ] || { echo "--report cooldown fallback a=$a--"; cat "$T/reportcd.out"; }
+ok "v015b2-garden-hardening：report.py quota_mod=None 兜底扫 cooldown/ 时 freea.solo-trial 与 opencode.free-streak 不被列为工人，日志/隐藏/.tmp/软链接也不算，真工人 freea 照常列出" "$r"
+rm -rf "$RCD"
