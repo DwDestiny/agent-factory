@@ -13,7 +13,7 @@
 - **验证单源化、常设规则口径与桶余量治理（PR `#220`、`#221`）**：
   - 新增纯标准库单一真源 `scripts/skip_check.py`，统一承接 `scripts/fac` 的 `hold_skips()` 与 `.agents/skills/verify-factory/ctl` 的 `check-skip`，消除双份跳过项核对漂移并在 `scripts/selfcheck/gates2b.sh` 补齐正反向回归；
   - 统一 `assets/templates/header.md`、`scripts/engines/safety-header.md`、`assets/craft/test.md` 与 `assets/templates/brief-author.md` 的测试范围口径（工人按任务书判据跑对应范围 1 遍，全量回归留给 CI）；
-  - 零信息损失精简 `references/plan/*.md` 与 `assets/templates/plan/*.md`（`plan` 桶 `15,959 B → 14,784 B`，释放 `1,216 B` 余量），并在 `.factory/brief-check.sh` 抽离 `_territory_buckets()` 统一主桶与 `plan` 桶分类、新增 `plan` 桶 `<500 B` 余量预警、在 `scripts/selfcheck/cli_health.sh` 补齐主桶非空转实测夹具。
+  - 零信息损失精简 `references/plan/*.md` 与 `assets/templates/plan/*.md`（`plan` 桶 `15,959 B → 14,784 B`，净缩减 `1,175 B`，距 `16,000 B` 上限余量 `1,216 B`），并在 `.factory/brief-check.sh` 抽离 `_territory_buckets()` 统一主桶与 `plan` 桶分类、新增 `plan` 桶 `<500 B` 余量预警、在 `scripts/selfcheck/cli_health.sh` 补齐主桶非空转实测夹具。
 - **双平台 CI 提速、自检去抖与验证地图对齐（PR `#220`、`#221`、`#222`、`#223`）**：
   - 将慢分片 `scripts/selfcheck/pstep.sh`（76 项断言）拆为 `scripts/selfcheck/pstep.sh`（24 项）与 `scripts/selfcheck/pstep_b.sh`（52 项，公共无断言夹具抽入 `scripts/selfcheck/pstep_lib.sh` 并在 `scripts/selfcheck/partition.py` 列入 `INTERNAL`、`scripts/selfcheck/common.sh` 登记第 41 片），显著压缩 macOS CI 单片耗时；`scripts/selfcheck/cli_health.sh` 与 `scripts/selfcheck/pstep_b.sh` 改为动态读取 `common.sh` 估时，消除字面估时硬编码脆断；
   - 修复 `scripts/selfcheck/ci.sh` 三处 `watch` 用例在慢机 macOS 上的竞态抖动，以及 `scripts/selfcheck/text.sh` `root_ok()` 在非 git 目录（如源码压缩包）误报只读参考目录已跟踪的问题；
