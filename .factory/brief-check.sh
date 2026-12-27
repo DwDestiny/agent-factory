@@ -309,7 +309,7 @@ if crit_body:
         ghost_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts/[A-Za-z0-9_/*?\[\]-]+\.(?:sh|py)|\.agents/skills/[A-Za-z0-9_./*?\[\]-]+))")
         check_paths(spans, ghost_re, "发版活正文（反引号里）点名的仓库路径不存在")
     # 新26：地盘动主桶而主桶余量不足 500 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据
-    if re.search(r"(?:^|\s)(?:SKILL\.md|references/|assets/templates/)", territory):
+    if re.search(r"(?:^|\s)(?:SKILL\.md|references/(?!plan/)|assets/templates/(?!plan/))", territory):
         bskip = re.compile(r"/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$")
         bfiles = []
         for sub in ("references", "assets/templates"):
@@ -320,6 +320,17 @@ if crit_body:
         left = 38000 - total
         if left < 500:
             warns.append("主桶文字（SKILL.md + references/ + assets/templates/）现在 %d / 38000 字节，只剩 %d B，这份任务书的地盘又动了它：先删后加、别调额度，改完跑 --only gates_hard" % (total, max(0, left)))
+    # 新26（plan 桶）：地盘动 plan 桶而 plan 桶余量不足 500 B：只提醒不拦。算法和 text.sh 同一份数据
+    if re.search(r"(?:^|\s)(?:references/plan(?:/|$)|assets/templates/plan(?:/|$))", territory):
+        pfiles = []
+        for sub in ("references/plan", "assets/templates/plan"):
+            d = os.path.join(root, sub)
+            if os.path.isdir(d):
+                pfiles += [os.path.join(d, fn) for fn in os.listdir(d) if fn.endswith(".md")]
+        ptotal = sum(os.path.getsize(x) for x in pfiles if os.path.isfile(x))
+        pleft = 16000 - ptotal
+        if pleft < 500:
+            warns.append("brief-check 提醒：plan 桶文字（references/plan/ + assets/templates/plan/）现在 %d / 16000 字节，只剩 %d B，这份任务书的地盘又动了它：先删后加、别调额度，改完跑 --only text" % (ptotal, max(0, pleft)))
     # 新92：判据里调本仓脚本，命令行要和真实 CLI 对得上。只认 python3/python 直接带起的调用；脚本后面紧跟的不是选项、不是路径样子、
     # 也不是分隔符的，当是在说这个脚本、不是在调它，不管。只拦已知的几种错写，别的一律放。
     TERM = "&|;；→<>`\"'"
