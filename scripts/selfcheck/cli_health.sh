@@ -1294,6 +1294,18 @@ bc_brief "references/a.md" 30 "./fac selfcheck --only gates_hard" "" w1; x="$(bc
 bc_brief "references/a.md" 30 "./fac selfcheck --only gates_hard" "" w2; x="$(bc_run "$BCS" w2)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_w2.err" ]; } || bc_bad=1
 [ "$bc_bad" = 0 ] || { echo "--brief-check 新闸哪条红了--"; for f in "$T"/bc_*.out; do [ -s "$f" ] && { echo "# $f"; cut -c1-200 "$f"; }; done; echo "# w1.err"; cat "$T/bc_w1.err"; }
 ok "v015b2-garden-gates：brief-check 新92 必拦 portability.py a.sh b.sh / 文件当根 / 裸 orphans·boundary·repo-check / 裸 partition.py，必放 . --only 与管道喂表；新78 必拦过紧时限、45 分钟和不写时限放行；新68 必拦发版活 CHANGELOG 幽灵路径、既有路径和地盘内新建放行；新26 主桶余 408 B 只往 stderr 提醒不拦，余量够时不提醒" "$bc_bad"
+
+# 33b. v015b2-garden-hardening：brief-check 新96/新27/新92 只提醒不拦——共享目录消费方、慢自检节、拆活行数旧上限
+bc2_bad=0
+bc_brief "scripts/pump.py" 55 "echo ok" "改造共享队列写入。" n1; x="$(bc_run "$BCS" n1)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n1.out" ] && has "$(cat "$T/bc_n1.err")" '写共享目录的核心脚本 scripts/pump.py' && has "$(cat "$T/bc_n1.err")" '谁还扫/消费方/读取方'; } || bc2_bad=1
+bc_brief "scripts/pump.py" 55 "echo ok" "改造共享队列写入，先列谁还扫和消费方。" n2; x="$(bc_run "$BCS" n2)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n2.out" ] && [ ! -s "$T/bc_n2.err" ]; } || bc2_bad=1
+bc_brief "scripts/report.py" 55 "echo ok" "新增 cooldown/freea.solo-trial 旁支文件。" n3; x="$(bc_run "$BCS" n3)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n3.out" ] && has "$(cat "$T/bc_n3.err")" '非标准旁支文件 cooldown/freea.solo-trial' && has "$(cat "$T/bc_n3.err")" '扫描方'; } || bc2_bad=1
+bc_brief "scripts/report.py" 55 "echo ok" "新增 cooldown/freea.solo-trial 旁支文件，扫描方要排除。" n4; x="$(bc_run "$BCS" n4)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n4.out" ] && [ ! -s "$T/bc_n4.err" ]; } || bc2_bad=1
+bc_brief "scripts/fac" 55 "./fac selfcheck --only pstep" "普通改动。" n5; x="$(bc_run "$BCS" n5)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n5.out" ] && has "$(cat "$T/bc_n5.err")" '自检节 pstep 分片表估时 315 秒（>=240）' && has "$(cat "$T/bc_n5.err")" '整节只跑 1 遍'; } || bc2_bad=1
+bc_brief "scripts/fac" 55 "echo ok" "拆活硬闸仍按 ≤800 行写。" n6; x="$(bc_run "$BCS" n6)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n6.out" ] && has "$(cat "$T/bc_n6.err")" '拆活硬闸上限写成 800 行' && has "$(cat "$T/bc_n6.err")" 'DEFAULT_SPLIT_MAX_LINES 是 600'; } || bc2_bad=1
+bc_brief "scripts/fac" 55 "echo ok" "拆活硬闸按 ≤600 行写。" n7; x="$(bc_run "$BCS" n7)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n7.out" ] && [ ! -s "$T/bc_n7.err" ]; } || bc2_bad=1
+[ "$bc2_bad" = 0 ] || { echo "--brief-check 新96/新27/新92 哪条红了--"; for f in "$T"/bc_n*.out "$T"/bc_n*.err; do [ -s "$f" ] && { echo "# $f"; cut -c1-220 "$f"; }; done; }
+ok "v015b2-garden-hardening：brief-check 新96 地盘触及 scripts/pump.py 未写消费方、新增 cooldown/*.solo-trial 未写扫描方都只往 stderr 提醒不拦，写清谁还扫/扫描方/排除后不提醒；新27 判据点名估时 315 秒的 pstep 提醒先单跑新用例且整节只跑 1 遍；新92 拆活硬闸误写 ≤800 行提醒真实 DEFAULT_SPLIT_MAX_LINES=600，写 600 不提醒" "$bc2_bad"
 rm -rf "$BC"
 
 # 34. v015b2-garden-gates：fac ci . 不再拼 _tmp/.，报“主检出不支持”并提示 fac ci check 退 2；fac repo 多余目录参数退 2 并指路，--help/--json 等选项照旧透传

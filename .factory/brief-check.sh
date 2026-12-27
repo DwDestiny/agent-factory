@@ -23,6 +23,7 @@ import difflib, fnmatch, os, re, subprocess, sys
 
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 errs = []
+warns = []
 
 # 解析头部 地盘：
 territory = ""
@@ -229,6 +230,22 @@ if crit_body:
                 sug = [sec["stem"] for sec in sections[:5]]
             errs.append("判据里 `selfcheck --only {}` 不在真实自检节表里（--only 只能写编号、节文件名或节名）；相近的合法节名：{}".format(
                 tok, "、".join(sug[:5])))
+        # 新27：判据点名的节估时 >=240 秒容易撞 worker 时限/300 秒片：只提醒不拦。写法照验收规矩——先单跑新用例，整节只跑 1 遍；长期慢就拆片
+        def only_section(tok):
+            sec = exact.get(tok)
+            if sec:
+                return sec
+            cand = [x for x in sections if x["name"].startswith(tok)]
+            return cand[0] if len(cand) == 1 else None
+        for val in only_tokens(crit_body):
+            tok = val.strip()
+            if not tok or re.search(r"[,，]", tok):
+                continue
+            sec = only_section(tok)
+            if sec and sec["est"] >= 240:
+                msg = "判据点名的自检节 %s 分片表估时 %d 秒（>=240）：先单跑新用例，整节只跑 1 遍；仍超预算就考虑拆片" % (sec["name"], sec["est"])
+                if msg not in warns:
+                    warns.append(msg)
     # 新56：判据里显式引用的本仓 scripts/、.agents/skills/、references/ 具体文件路径必须真实存在
     # （不限扩展名，无扩展名脚本也查；./ 前缀规范化后同查；目录、通配符/花括号路径跳过）；
     # 作者活本轮要新建的文件可以用 地盘： 声明豁免（支持目录前缀与 fnmatch 通配，含 /*、/**）。
@@ -288,7 +305,6 @@ if crit_body:
         ghost_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts/[A-Za-z0-9_/*?\[\]-]+\.(?:sh|py)|\.agents/skills/[A-Za-z0-9_./*?\[\]-]+))")
         check_paths(spans, ghost_re, "发版活正文（反引号里）点名的仓库路径不存在")
     # 新26：地盘动主桶而主桶余量不足 500 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据
-    warns = []
     if re.search(r"(?:^|\s)(?:SKILL\.md|references/|assets/templates/)", territory):
         bskip = re.compile(r"/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$")
         bfiles = []
@@ -359,18 +375,74 @@ if crit_body:
             tok = val.strip()
             if not tok or re.search(r"[,，]", tok):
                 continue
-            sec = exact.get(tok)
-            if not sec:
-                cand = [x for x in sections if x["name"].startswith(tok)]
-                sec = cand[0] if len(cand) == 1 else None
+            sec = only_section(tok)
             if not sec or sec["est"] <= 120 or limit_min * 60 >= 2 * sec["est"]:
                 continue
             need = int(round(2 * sec["est"] / 60.0))
             msg = "时限 %g 分钟不够跑判据点名的自检节 %s（分片表估时 %d 秒，至少留 2 倍 ≈ %d 分钟）：放宽 时限：，或把这条换成只跑相关方法/单测（不整节跑）" % (limit_min, sec["name"], sec["est"], need)
             if msg not in errs:
                 errs.append(msg)
-    for w in warns:
-        print("brief-check 提醒：" + w, file=sys.stderr)
+# 新96：地盘触及写共享目录的核心脚本，正文却没写消费方/兼容口径；或明确要在 queue/cooldown 落非标准旁支文件却没写扫描方/排除口径——只提醒不拦
+shared_writers = ("scripts/pump.py", "scripts/quota.py", "scripts/fulltest.py", "scripts/engines/", "scripts/proto_store.py")
+def territory_tokens():
+    out = []
+    for tok in re.split(r"\s+", territory.strip()):
+        tok = tok.strip("\"'`“”‘’（）()[]<>，,、;；")
+        if tok:
+            out.append(tok.rstrip("/") if tok != "scripts/engines/" else tok)
+    return out
+def touches_shared_writer():
+    for tok in territory_tokens():
+        for pat in shared_writers:
+            if pat.endswith("/"):
+                if tok.startswith(pat) or tok == pat.rstrip("/"):
+                    return pat
+            elif tok == pat:
+                return pat
+    return ""
+consumer_words = ("谁还扫", "消费方", "读取方", "兼容", "同口径")
+hit_writer = touches_shared_writer()
+if hit_writer and not any(w in text for w in consumer_words):
+    warns.append("地盘触及写共享目录的核心脚本 %s：正文先写清谁还扫/消费方/读取方与兼容同口径，新增共享文件才不会漏消费方（巡园新96）" % hit_writer)
+scan_words = ("谁还扫", "扫描方", "排除", "兼容")
+add_words = re.compile(r"新增|新落|新建|创建|添加|写入|旁支")
+side_file_re = re.compile(r"(\.factory/queue|cooldown)/([^\s，。；：、）)`\"']+)")
+def nonstandard_side_files():
+    out = []
+    for line in lines:
+        if not add_words.search(line):
+            continue
+        for m in side_file_re.finditer(line):
+            base = m.group(2).rstrip("/").rsplit("/", 1)[-1]
+            if not base or base == "brief.md":
+                continue
+            if "." in base or "旁支" in line:
+                out.append(m.group(1) + "/" + m.group(2))
+    return out
+side_files = nonstandard_side_files()
+if side_files and not any(w in text for w in scan_words):
+    warns.append("正文要在共享目录新增非标准旁支文件 %s：先写清谁还扫/扫描方、哪些要排除和兼容口径（巡园新96）" % "、".join(side_files[:3]))
+# 新92：拆活硬闸行数上限以 scripts/flow.py 的 DEFAULT_SPLIT_MAX_LINES 为准；正文写旧值（常见 ≤800 行/800 行上限）提醒对照真实常量
+split_max = 600
+try:
+    flowtxt = open(os.path.join(sys.argv[2], "scripts", "flow.py"), encoding="utf-8", errors="replace").read()
+    fm = re.search(r"(?m)^DEFAULT_SPLIT_MAX_LINES\s*=\s*([0-9]+)", flowtxt)
+    if fm:
+        split_max = int(fm.group(1))
+except (OSError, ValueError):
+    pass
+bad_limits = []
+for line in lines:
+    if not re.search(r"拆活|硬闸|FAC_SPLIT_MAX_LINES|行上限|上限", line):
+        continue
+    for mm in re.finditer(r"(?:≤|<=|＜|<)?\s*([0-9]{3,4})\s*行\s*(?:上限|硬闸)?", line):
+        num = int(mm.group(1))
+        if num != split_max and num not in bad_limits:
+            bad_limits.append(num)
+for num in bad_limits:
+    warns.append("任务书把拆活硬闸上限写成 %d 行，但 scripts/flow.py 的 DEFAULT_SPLIT_MAX_LINES 是 %d：请对照真实常量改任务书（巡园新92）" % (num, split_max))
+for w in warns:
+    print("brief-check 提醒：" + w, file=sys.stderr)
 if errs:
     for e in errs:
         print("brief-check: " + e)
