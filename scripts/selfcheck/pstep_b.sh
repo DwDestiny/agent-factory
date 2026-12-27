@@ -1,6 +1,5 @@
 echo "== 泵一步（续：免费升级、叫醒账、停活与挂起自解冻）"
 . "$H/scripts/selfcheck/pstep_lib.sh"
-command -v timeout >/dev/null 2>&1 || export PATH="$H/scripts/compat:$PATH"   # macOS 没有 timeout
 # ps6b. 作者和它的验收一起放进队列，验收写“依赖：<作者活>”：作者交活验收就派，不等合并；不误报“没配验收”，合并结论只出一次
 #      （负向核对：去掉 own_author_done，验收一直等，红；不看队列，多一条“交活了”，红）
 qjob pown 作者 zcode 0.5 ""; qjob pown-验收 验收 devin 0.5 "依赖：pown"
@@ -583,8 +582,8 @@ qjob pjslow 调研 zcode 0.5 ""; waitfor 'grep -q pjslow .factory/pump/state.jso
 jstop; waitfor '[ -s _tmp/factory/pjslow/out-zcode/rc ]' 60; c=$?   # 循环没了，活照样做完
 jroom; waitfor '! grep -q "\"pjslow\"" .factory/pump/state.json 2>/dev/null || python3 -c "import json,sys; sys.exit(\"pjslow\" in json.load(open(\".factory/pump/state.json\")).get(\"inflight\",{}))"' 60; d=$?
 [ "$(grep -c '"job":"pjslow"' _tmp/factory/tally.jsonl)" = 1 ]; e=$?
-timeout 60 bash "$F" pump > "$T/room.ev" 2>&1; f=$?; [ "$f" != 124 ] && grep -q '队列空了\|pjslow\|pjone' "$T/room.ev"; g=$?
-timeout 60 bash "$F" pump > "$T/room.ev2" 2>&1; f=$?; [ "$f" = 0 ] && grep -q '队列空了' "$T/room.ev2" || g=1$g   # 没活、没没读的事件：照老样子说队列空了就退，不空等（负向核对：wait_events 不看队列，等到 60 秒，红）
+run_tmo 60 bash "$F" pump > "$T/room.ev" 2>&1; f=$?; [ "$f" != 124 ] && grep -q '队列空了\|pjslow\|pjone' "$T/room.ev"; g=$?
+run_tmo 60 bash "$F" pump > "$T/room.ev2" 2>&1; f=$?; [ "$f" = 0 ] && grep -q '队列空了' "$T/room.ev2" || g=1$g   # 没活、没没读的事件：照老样子说队列空了就退，不空等（负向核对：wait_events 不看队列，等到 60 秒，红）
 jstop
 [ "$a$b$c$d$e$g" = 000000 ] || { echo "--联调 a=$a b=$b c=$c d=$d e=$e f=$f g=$g--"; tail -20 "$T/room.out"; cat "$T/room.ev"; cat .factory/pump/state.json; }
 [ "$a$b$c$d$e$g" = 000000 ]; ok "两半联调：常驻循环真叫泵，两个项目各派各的；循环被杀、重起，在跑的活做完、不重派；fac pump 等到事件就退" $?
@@ -1286,15 +1285,8 @@ cat > "$T/n35/ui-cnok.md" <<'E'
 ## 判据
 - A1 [测试] ./fac selfcheck --only 文字 → 退出 0
 E
-cat > "$T/n35/ok.md" <<'E'
-角色：作者
-类型：返工
-资源：cpu=0.1 mem=0.1
-# 返工
-## 判据
-- A1 [测试] ./fac selfcheck --only uimeasure → 退出 0
-- A2 [测试] bash scripts/selfcheck.sh --only forms && ./fac selfcheck --only pstep → 退出 0
-E
+read -r slow_sec slow_est <<< "$(sc_slow_shard)"
+printf '角色：作者\n类型：返工\n资源：cpu=0.1 mem=0.1\n# 返工\n## 判据\n- A1 [测试] ./fac selfcheck --only uimeasure → 退出 0\n- A2 [测试] bash scripts/selfcheck.sh --only forms && ./fac selfcheck --only %s → 退出 0\n' "$slow_sec" > "$T/n35/ok.md"
 cat > "$T/n35/comma.md" <<'E'
 角色：作者
 资源：cpu=0.1 mem=0.1
@@ -1324,7 +1316,7 @@ E
   && [ "$b" = 2 ] && has "$(cat "$T/n35/rw.out")" 'uimeasure' \
   && [ "$c" = 0 ] && ! has "$(cat "$T/n35/rwok.out")" 'brief-check' \
   && [ "$d" = 0 ] && ! has "$(cat "$T/n35/ok.out")" 'brief-check' \
-  && has "$(cat "$T/n35/ok.err")" 'brief-check 提醒：' && has "$(cat "$T/n35/ok.err")" '253 秒' \
+  && has "$(cat "$T/n35/ok.err")" 'brief-check 提醒：' && has "$(cat "$T/n35/ok.err")" "分片表估时 ${slow_est} 秒（>=240）" \
   && [ "$e" = 2 ] && has "$(cat "$T/n35/comma.out")" '不能逗号拼多节' && has "$(cat "$T/n35/comma.out")" '--only forms && ./fac selfcheck --only pstep' \
   && [ "$f" = 2 ] && has "$(cat "$T/n35/dq.out")" 'uimeasure' \
   && [ "$g" = 2 ] && has "$(cat "$T/n35/sq.out")" 'uimeasure' \

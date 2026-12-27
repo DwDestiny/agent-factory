@@ -1,6 +1,5 @@
 echo "== 泵一步（--step）和调度室接口（全在本机假工人，不连真机器）"
 . "$H/scripts/selfcheck/pstep_lib.sh"
-command -v timeout >/dev/null 2>&1 || export PATH="$H/scripts/compat:$PATH"   # macOS 没有 timeout
 # ps1. 一步的 JSON 形状：最后一行是 JSON 带全部键；队列空了事件只写一次；拿不到泵锁退 11
 #     （负向核对：不写 dedupe，第二步再写一行“队列空了”，evc 变 2，红；不拿锁或不退 11，调度室和主幕僚的泵双派，rc!=11，红）
 cln
@@ -56,19 +55,6 @@ killsteps; cln; rm -rf _tmp/wt-psus _tmp/factory/psus
 #       （① 作者交活自动排、时限照任务书给的 90 分钟；② 全过只写一条“可以合了”，没有单独的审查/验收 YES；③ NOT_VERIFIED 认成没过，
 #        合并结论“要返工”带问题草稿，不报判不了；④ 同一件第二轮同样的没过照样再写一条事件；⑤ 判不了没结论自动重跑 2 次才叫人）
 #      （负向核对：① 不排检查或写“交活了”，红；② 各道单独写事件，事件数不对，红；③ NOT_VERIFIED 当判不了，红；④ 去重不掉第二轮事件，红）
-evr() { python3 -c 'import json,sys
-n=0
-try:
-    for l in open(".factory/pump/events.jsonl",encoding="utf-8"):
-        try: d=json.loads(l)
-        except ValueError: continue
-        if d.get("job")==sys.argv[1] and d.get("reason")==sys.argv[2]:
-            try: n+=int(d.get("count",1) or 1)
-            except (TypeError,ValueError): n+=1
-except OSError: pass
-print(n)' "$1" "$2"; }
-reap1() { local i; for i in $(seq 1 60); do gone; runstep 0; [ "$(evr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
-reapn() { local i; for i in $(seq 1 120); do gone; runstep 2; [ "$(evr "$1" "$2")" = "$3" ] && return 0; sleep 0.2; done; return 1; }
 cln; qjob plone 作者 zcode 0.5 "- 时限：90 分钟。到七成就收尾"; runstep 1; gone; runstep 0
 [ -f .factory/queue/plone-审查/brief.md ] && [ -f .factory/queue/plone-验收/brief.md ] && [ "$(evr plone 交活了)" = 0 ]; a=$?
 [ "$(cat _tmp/factory/plone/out-zcode/tmo)" = 5400 ] && ! grep -q '^时限：30 分钟' _tmp/factory/plone/brief.md; e=$?
@@ -153,16 +139,10 @@ cln; rm -rf _tmp/factory/pman _tmp/factory/pstk _tmp/wt-pdes _tmp/factory/pdes _
 # ps2c. 调度室换版、重启断几秒：主会话等着的 fac pump 接着等，重启后来的事件照样打出来；真停了过宽限才说不在跑
 #      （负向核对：一看不在跑就退，第一条拿不到事件，红；宽限后还不退，第二条超时，红）
 cln; mkdir -p .factory/pump "$CF/dispatch"; echo '{}' > .factory/pump/state.json; qjob pwait 作者 zcode 99 ""
-alive() { python3 - "$H" "$$" <<'PYA' > "$CF/dispatch/alive"
-import sys,time
-sys.path.insert(0,sys.argv[1]+"/scripts"); import placing
-print(sys.argv[2], placing.process_start(int(sys.argv[2])), time.time())
-PYA
-}
-alive; timeout 60 bash "$F" pump > "$T/w1" 2>&1 & wp=$!
+alive; run_tmo 60 bash "$F" pump > "$T/w1" 2>&1 & wp=$!
 sleep 3; rm -f "$CF/dispatch/alive"; sleep 4; kill -0 $wp 2>/dev/null; a=$?
 alive; echo '{"id": 1, "t": "x", "job": "pwait", "reason": "重启后的事", "action": "看看"}' > .factory/pump/events.jsonl; wait $wp; b=$?; grep -q '^叫醒：重启后的事' "$T/w1"; c=$?
-alive; ( sleep 2; rm -f "$CF/dispatch/alive" ) & FAC_PUMP_DISPATCH_GRACE_S=2 timeout 40 bash "$F" pump > "$T/w2" 2>&1; d=$?; wait; grep -q '调度室不在跑了' "$T/w2"; e=$?
+alive; ( sleep 2; rm -f "$CF/dispatch/alive" ) & FAC_PUMP_DISPATCH_GRACE_S=2 run_tmo 40 bash "$F" pump > "$T/w2" 2>&1; d=$?; wait; grep -q '调度室不在跑了' "$T/w2"; e=$?
 [ "$a$b$c$d$e" = 00000 ]; r=$?; [ $r = 0 ] || { echo "--ps2c 还在等=$a 退=$b 拿到=$c 宽限后退=$d 说了=$e--"; cat "$T/w1" "$T/w2"; }
 ok "泵等事件·调度室重启断几秒接着等、重启后的事件拿得到；真停了过宽限才退" $r
 rm -rf "$CF/dispatch"; cln

@@ -1,6 +1,7 @@
 # Input: sc_fixture 已设好 H/T/F/EN/CF 等；Output: 假工人 $EN/zcode/$EN/devin、FAC_ENGINES 与公共辅助函数；Pos: pstep.sh 与 pstep_b.sh 共用夹具，零断言。
 # 公共初始化与辅助函数：CF、$T/r、假工人、FAC_ENGINES、qjob/runstep/hasf/jj/waitfor/gone/killgrp/killsteps/evc/cln/clnef
 command -v timeout >/dev/null 2>&1 || export PATH="$H/scripts/compat:$PATH"   # macOS 没有 timeout
+run_tmo() { timeout "$@"; }   # 各片跑带时限的命令走这里；timeout 兜底只在 pstep_lib 这一处
 CF="$HOME/.config/factory"; mkdir -p "$CF/ext"
 cd "$T/r" || exit 2
 rm -rf "$CF/leases" "$CF/probe" "$CF/dispatch" .factory/queue .factory/pump; rm -f "$CF/places" .factory/places

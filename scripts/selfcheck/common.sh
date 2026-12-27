@@ -291,6 +291,21 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "41	pstep_b.sh	225"
 }
 
+sc_slow_shard() {   # 慢自检节（分片表估时 >=240 秒）：优先 pstep；它降到 <240 就取表里首个 >=240 的节。输出“节名 估时”，给提醒用例按真实表核对
+  sc_shards | awk -F'\t' '
+    { n=split($2, a, " "); rep=""
+      for (i=1; i<=n; i++) if (a[i] !~ /^\+/) { rep=a[i]; break }
+      sub(/\.sh$/, "", rep); est=$3+0
+      if (rep=="pstep") { pname=rep; pest=est }
+      if (slow=="" && est>=240) { slow=rep; slowest=est }
+    }
+    END {
+      if (pest>=240) print pname, pest
+      else if (slow!="") print slow, slowest
+      else print pname, pest
+    }'
+}
+
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）
 # 计数守卫：ok 每调一次打一行“过/没过”，也往 SC_LINES 记一笔，两个数要相等。不等就是计数被冲掉了——ok 在子 shell（$( )、管道、( ) 里）里调，
 # 或者哪条用例拿 n 当了临时变量——那以后没过的也不让整份变红（真出过：打了 362 行，结尾只报 113 项）。不等当没过
