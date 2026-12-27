@@ -174,8 +174,9 @@ rm -rf .factory/queue .factory/pump
 
 # 44b. 自己常驻的泵（不带 --step，兜底 60 秒）：有活在等额度、又没东西可派时打一行在等什么（哪件、为什么、几点），原因不变不重复；
 #     不算叫醒、不退出；重置到点就派（不等满兜底），派完照常收尾退出
-#     （负向核对：pump 不睡到重置点，pwaitq 要等满 60 秒兜底才派，“重置后 12 秒内”红；say_waiting 每轮都打，“只打一次”红）
-#     重置点放在 8 秒后、收尾限 12 秒：留足泵启动（慢速 macOS CI 上启动就要好几秒，放 2 秒会一启动就过期），又远小于 60 秒兜底
+#     （负向核对：pump 不睡到重置点，pwaitq 要等满 60 秒兜底才派，“重置后 30 秒内”红；say_waiting 每轮都打，“只打一次”红）
+#     重置点放在 8 秒后、收尾限 30 秒：留足泵启动（慢速 macOS CI 上启动就要好几秒，放 2 秒会一启动就过期）；
+#     慢速 macOS runner 上一轮派出加收尾实测 13 秒上下，30 秒仍不到 60 秒兜底的一半（退化成睡满兜底要 52 秒往上，照红）
 rm -rf .factory/queue .factory/pump _tmp/factory/pwaitq _tmp/wt-pwaitq; mkdir -p .factory/queue/pwaitq "$HOME/.config/factory/quota"
 printf '角色：调研\n引擎：zcode 只有那家能做\n资源：cpu=0.5 mem=1\n\n# 任务\n' > .factory/queue/pwaitq/brief.md
 pres="$(python3 - "$HOME/.config/factory/quota/zcode.json" <<'PYQW'
@@ -192,7 +193,7 @@ sleep 2   # 兜底里多待两秒：原因没变不该再打，也不该退出
 grep -q '等 zcode 的额度恢复' "$T/pumpw.out" && grep -q '重置' "$T/pumpw.out" && [ "$(grep -c '^在等：' "$T/pumpw.out")" = 1 ]; b=$?
 kill -0 "$PUMPPID" 2>/dev/null && [ ! -e _tmp/factory/pwaitq/out-zcode/rc ] && ! grep -q '^叫醒：' "$T/pumpw.out"; c=$?
 waitfor '! kill -0 "$PUMPPID" 2>/dev/null' 200; d=$?; te=$(date +%s); stop_pump
-[ $(( te - pres )) -le 12 ]; e=$?
+[ $(( te - pres )) -le 30 ]; e=$?
 grep -q '派：pwaitq（zcode，调研）' "$T/pumpw.out" && [ -f _tmp/factory/pwaitq/out-zcode/rc ] && grep -q '^叫醒：' "$T/pumpw.out"; f=$?
 rm -rf .factory/queue .factory/pump _tmp/factory/pwaitq _tmp/wt-pwaitq "$HOME/.config/factory/quota/zcode.json"
 [ "$a$b$c$d$e$f" = 000000 ]; r=$?; [ $r = 0 ] || { echo "--44b 在等=$a 一行=$b 没退=$c 收尾=$d 秒数=$(( te - pres ))（重置 ${pres}） 派出=$f--"; cat "$T/pumpw.out" | head -30; }
