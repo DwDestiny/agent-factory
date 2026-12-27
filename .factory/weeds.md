@@ -152,6 +152,8 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·效率：到七成时限（30min 书约21min）先 form check/submit 再续修；r2 承接的2项改完就交表，别再起 r3 重复复核；同一批审查意见一次改齐 | v015-cg-core（devin）2026-12-25：整件活4轮共191步、05:47→08:03约2h16：r1 65步15.5min过；r2 32步跑满30min被 cutoff、stdout 0B/result 空（old/1225-070059 handover 记 cutoff，06:58已交2个commit却未交表）；r3 41步15.5min只复核已存在commit、无新源码；r4 53步19min收6项（old/*/trajectory.json 时间戳与 stdout） | 无 | 待拔根 |
+| 过程差评·规矩：到七成时限先 form submit（哪怕 PASS 带遗留说明），再继续验证；驱动在 cutoff 前自动收表并保留已提交内容，避免 0B 空轮 | v015-cg-core（devin）2026-12-25：r2 违反“到七成时间就收尾：提交已完成部分、按格式交报告”：06:30开工、06:58提交2个commit，仍拖到07:00:42被 cutoff，stdout 0B、result.json source=none/valid=false/items=[]，无 form submit 与报告（old/1225-070059 result.json 与 trajectory.json）；r1/r3/r4 本身无禁用命令、未push、地盘与检查合规 | 无 | 待拔根 |
 | 过程差评·效率：先单跑新增回归（秒级），整节只由 `form check A1 -- ./fac selfcheck --only start` 跑一次 | v014-fix151-p6-deadlock（opencode）2026-12-22：同一 6 分钟整节跑两遍：raw cmd 50 `./fac selfcheck --only start` 379s，cmd 52 `form check A1 -- ./fac selfcheck --only start` 又 359s，合计 12.3 分钟占 25 分钟预算近半（raw.ndjson、result.json A1 359.1s） | 无 | 待拔根 |
 | 过程差评·要求：泵收活时核任务书：有 A<数字> 判据而结果表为空，就不按 rc=0 收，退回让工人补交；form status 在收尾前自动打一行“还差哪条判据” | v015-wakes-batch-fix（pi-beam）2026-12-26：result.json 是 items=[]、source=none、status=BLOCKED（why=工人没交结果表），stdout 却写“A1 退出 0…A3 均退出 0”；任务书第 2 条点名“负向核对：撤掉单例覆写逻辑时必红”，报告只写“增加四组正向回归”，没提负向核对 | 无 | 待拔根 |
 | 过程差评·规矩：同要求那行：收活闸拦“有判据没表”；给 pump 自检加一条“任务书带 A 判据 + 无 result.json → 收活退回”的用例 | v015-wakes-batch-fix（pi-beam）2026-12-26：任务书有 A1–A3 判据，全程没跑 form check 和 form submit，报告里的 A1–A3 是手写结论不是机器记录；系统侧还把这种空表记成 valid=true（新83；样本早于 2dfb111f 的修复） | 无 | 待拔根 |
@@ -806,3 +808,12 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **老类与拦法失效（纳入 `beta.3` 最值园丁 PR 3 件）**：① **`新10` 材料到沙箱**（13 起，审查/验收沙箱看不到作者工作树与报告，`verify-factory/ctl` 派前核/挂）；② **`新13/85` CI 失败日志保留真失败行**（`ci_write_failure_log` 末 100 行丢失败用例名，改为按作业保留 `没过`/`##[error]` 行 + 末 30 行）；③ **自检节瘦身 + `plan` 桶 41 B 精简 + 同提交审验互核（`新54/59`）与 `features/` 补行（`新21`）**；`新2`（`portability.py` `<<<` 与 heredoc 引号门禁）已在 `v015b2-garden-hardening` 收口中；`新96`/`新70`/`新73` 已在 `f2a9b1c3` 合入处理。
 
 
+
+
+## 第四十三次巡园 2026-12-27（garden-sweep-1227-1624，opencode）
+
+窗口自 `2026-12-27 06:07:38` 至 `16:24`（`beta` 新提交 `c407c3c3..e7e2203d`，含 `v0.15.0-beta.2` 发布与 `beta.3` 第一波 5 件审验闭环）；读完窗口内 41 份 `stdout.txt`、`prod-evidence.txt`（近 3 天 393 件收工 `rc=0` 355 件，主桶 `36,872 / 38,000 B` 余 `1,128 B`，`plan` 桶 `15,959 / 16,000 B` 余 `41 B`）与 3 件 9 行过程打分（`v014-b5-bump`、`proto-switches-places-r3` 三项全过，`v015-cg-core` `devin` 效率/规矩不过，由 `fac swept` 入账）。
+
+1. **无新提类，既有类复发与当场去向**：
+   - **第一波 5 件已过审验即刻合批落地**：`v015b3-plan-bucket`（`新26` `plan` 桶压至 `14,784 B` + 预警）、`v015b3-ci-fail-log`（`新13/85` 失败行摘录与多作业分桶，已用真失败运行 `52060279646` 实跑复验）、`v015b3-ci-text-fixes`（`新3` `ci.sh` `watch` 慢机防抖 + `text.sh` `root_ok` 非 git 修复）、`v015b3-skip-single-source`（`新99` 收拢 `scripts/skip_check.py` + `gates2b` 回归）、`v015b3-features-r11-polish`（`新21` 7 页地图夹具细节）。
+   - **第二波已抢跑 2 件并排入收尾项**：`v015b3-pstep-split`（`新97` 拆 `pstep.sh` + 校准 `common.sh` 估时）与 `v015b3-standing-rules`（`新98` 统一常设规则测试范围口径）已在跑；第一波合批后顺手排入 **`新10` 材料到沙箱**（窗口 11 起最高频，审验与返工沙箱补作者摘要/材料核验）以及第一波审验顺带记下的低项收口（`brief-check.sh:116` plan 目录口径统一、`prose-gates.md`/`impact-autocheck.md`/`accept-verdict.md` 补行）。
