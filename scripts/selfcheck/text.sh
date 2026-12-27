@@ -21,6 +21,26 @@ outy="$(python3 "$H/scripts/portability.py" "$DH" --only scripts/cross_good.sh 2
 rm -rf "$DH"
 [ "$rb" = 1 ] && has "$outb" "[heredoc-cmdsub-rparen]" && [ "$rg" = 0 ] && [ -z "$outg" ] && [ "$rx" = 1 ] && has "$outx" "[heredoc-cmdsub-rparen]" && [ "$ry" = 0 ] && [ -z "$outy" ]; r=$?
 ok "portability heredoc-cmdsub-rparen 正反：heredoc 命令替换正文里的未配对 case 分支右括号必红并给出修复建议，括号配对的 heredoc 命令替换放行；命令替换开在上一行、下一行才写 <<TAG 的跨行写法也必红，算术展开与成对括号放行（负向：漏拦或误报就红）" $r
+# heredoc-cmdsub-quote 正反核对（PR #211 复发门禁）：双引号包着的命令替换里嵌 here-doc，正文写 sed \'s/^/  /\' 必红、未配对单引号必红、${{ 必红；here-doc 移出 $( ) 重定向到文件再读回必绿；正常配对单引号放行
+DQ="$(mktemp -d)"; mkdir -p "$DQ/scripts"
+python3 - "$DQ" <<'PYQ'
+import os, sys
+d = sys.argv[1]
+w = lambda name, s: open(os.path.join(d, "scripts", name), "w", encoding="utf-8").write(s)
+w("q_esc.sh", "#!/usr/bin/env bash\no=\"$(python3 - <<'PY'\nsed \\'s/^/  /\\' < in.txt\nPY\n)\"\n")
+w("q_odd.sh", "#!/usr/bin/env bash\no=\"$(python3 - <<'PY'\necho it" + "'" + "s broken\nPY\n)\"\n")
+w("q_brace.sh", "#!/usr/bin/env bash\no=\"$(python3 - <<'PY'\necho ${{ matrix.x }}\nPY\n)\"\n")
+w("q_good.sh", "#!/usr/bin/env bash\no=\"$(python3 - <<'PY'\nprint('paired')\nsed 's/^/  /'\nPY\n)\"\n")
+w("q_out.sh", "#!/usr/bin/env bash\npython3 - <<'PY' > tmp.txt\nsed \\'s/^/  /\\' < in.txt\nPY\no=\"$(cat tmp.txt)\"\n")
+PYQ
+qe="$(python3 "$H/scripts/portability.py" "$DQ" --only scripts/q_esc.sh 2>&1)"; re1=$?
+qo="$(python3 "$H/scripts/portability.py" "$DQ" --only scripts/q_odd.sh 2>&1)"; re2=$?
+qb="$(python3 "$H/scripts/portability.py" "$DQ" --only scripts/q_brace.sh 2>&1)"; re3=$?
+qg="$(python3 "$H/scripts/portability.py" "$DQ" --only scripts/q_good.sh 2>&1)"; re4=$?
+qt="$(python3 "$H/scripts/portability.py" "$DQ" --only scripts/q_out.sh 2>&1)"; re5=$?
+rm -rf "$DQ"
+[ "$re1" = 1 ] && has "$qe" "[heredoc-cmdsub-quote]" && has "$qe" "重定向到临时文件" && [ "$re2" = 1 ] && has "$qo" "[heredoc-cmdsub-quote]" && [ "$re3" = 1 ] && has "$qb" "[heredoc-cmdsub-quote]" && [ "$re4" = 0 ] && [ -z "$qg" ] && [ "$re5" = 0 ] && [ -z "$qt" ]; r=$?
+ok "portability heredoc-cmdsub-quote 正反（PR #211 复发门禁）：双引号包着的命令替换里嵌 here-doc，正文写 \\' 转义单引号（sed \\'s/^/  /\\'）、未配对单引号、\${{ 三样必红并给出改法；here-doc 移出命令替换、重定向到临时文件再读回必绿，正常配对单引号放行（负向：撤掉这条规则这三处必漏过，见 A3 撤修核对）" $r
 # sed-inline-iac 正反核对
 SI="$(mktemp -d)"; mkdir -p "$SI/scripts"
 python3 - "$SI" <<'PYSI'
