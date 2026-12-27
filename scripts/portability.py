@@ -56,6 +56,7 @@ RULES = [   # 编号、正则、为什么不行、正确写法
     ("heredoc-cmdsub", re.compile(r"\$\(\s*cat\s+<<"), "macOS 自带的 bash 3.2 在 $( ) 里的 here-doc 碰到 case 分支的 ) 会当成命令替换结束，后半段当命令跑（return 报错、语法错）", "IFS= read -r -d '' 变量 <<标签 || :"),
     ("case-cmdsub", re.compile(r"(?:\$|<)\((?:[^()]|\([^()]*\))*\bcase\s[^()]*\sin\s+(?!\()[^\s()][^()]*\)"), "macOS 自带的 bash 3.2 在 $( ) 里碰到 case 分支的 ) 会当成命令替换结束，后半段认错", "分支前面也写左括号：case 某 in (甲) …;; (*) …;; esac"),
     ("heredoc-cmdsub-rparen", re.compile(r"(?!x)x"), "macOS 自带的 bash 3.2 在 $( ) 里的 here-doc 正文碰到未配对的 ASCII ) 会提前闭合命令替换，后续行报语法错或 unbound variable", "改用临时文件，或别在 $( ... <<TAG ) 的正文里写未配对的 )（case 分支写 (甲)、选项写成文字）"),
+    ("heredoc-cmdsub-quote", re.compile(r"(?!x)x"), "macOS 自带的 bash 3.2 在 $( ) 里的 here-doc 正文碰到 \\' 写法（sed \\'s/x/y/\\'、单引号串里 \\'）、未配对的单引号或 ${{ 会认错命令替换的边界，整份脚本在 Linux bash 5 照过、在 macOS 直接 unexpected EOF（PR #211）", "把 here-doc 改成独立语句、重定向到临时文件再读回，脱离 $(...)；正文里的单引号按 shell 规矩配对写"),
     ("wc-cmp", re.compile(r"\$\((?:[^()]|\([^()]*\))*\bwc\s+-[A-Za-z]*l(?:[^()|]|\([^()|]*\))*\)\s*\"?\s*(=|!=|-eq|-ne|-gt|-lt|-ge|-le)\s*\"?\s*(\$\(|[0-9])"), "macOS 的 wc 输出带前导空格，按字符串比会不相等", "先 tr -d ' ' 再比，或 read -r 数 _ < <(… | wc -l) 后用 [ \"$数\" -eq N ]"),
     ("ok-cmdsub-status", re.compile(r"""\$\((?:[^()]|\([^()]*\))*\)[^"]*"\s*\$\?"""), "名字里带命令替换的后面直接跟 $?，取到的是名字里最后那条命令（cat、head）的退出码，不是前一句的：判断结果丢了，这条永远绿", "退出码先存再用，存的就是前一句的：前一句; r=$?; ok \"名字 $(…)\" $r"),
 ]
@@ -333,57 +334,84 @@ def _scan_line_parens(line, depth):
     return hit, depth
 
 
-def _paren_depth_step(s, depth):
-    """跨行跟踪未闭合的命令替换/进程替换深度（含 $(( 算术展开）：depth<=0 时找新的 $( / <(，
-    已经开着就逐个认 ( 和 )。s 的引号内容已抹成 q，注释已去掉。"""
-    i, n = 0, len(s)
+def _paren_depth_step(code, st):
+    """跨行跟踪未闭合的命令替换/进程替换状态（含 $(( 算术展开）。st = (深度, 引号, 帧栈)：
+    深度<=0 时找新的 $( / <(，已经开着就逐个认 ( 和 )。code 是原始行（行尾注释自己认，比扁平引号的 comment_at 准：
+    $( 里头的引号状态重开，扁平跟踪跨命令替换边界会错位把行截错）：单引号里的括号是字面不算；
+    双引号里的字面括号也不算，但双引号里的 $( 照样开一层（o="$(python3 - <<'PY' …)" 这种写法，PR #211 就是这种），
+    这层里头引号状态重开、关上恢复外层。引号和帧栈跨行带着走：$( 可以开了好几行才关（o="$(rsh "…多行…" 2>/dev/null)"）。
+    深度回到 0 时调用方把状态清掉重来——命令替换外面的引号不影响括号计数。"""
+    depth, q, frames = st[0], st[1], st[2]
+    frames = list(frames)
+    i, n = 0, len(code)
+    cut = n   # 行尾注释的起点（引号外的 #，跟在行首、空格、; | & ( 后面才算）：扫到这里为止
     while i < n:
-        if depth <= 0:
-            m = OPENSUB.search(s, i)
-            if not m:
-                return 0
-            depth = 1
-            i = m.end()
-            continue
-        c = s[i]
+        c = code[i]
+        if q == "'":
+            if c == "'": q = None
+            i += 1; continue
+        if c == "\\":
+            i += 2; continue
+        if q is None and c == "'":
+            q = "'"; i += 1; continue
+        if c == '"':
+            q = None if q == '"' else '"'; i += 1; continue
+        if q is None and c == "#" and (i == 0 or code[i - 1] in " \t;|&("):
+            cut = i; break
+        if c in "$<" and i + 1 < n and code[i + 1] == "(":
+            depth += 1; frames.append((depth, q)); q = None; i += 2; continue
+        if q is not None:
+            i += 1; continue
         if c == "(":
-            depth += 1
-        elif c == ")":
+            if depth > 0: depth += 1
+        elif c == ")" and depth > 0:
             depth -= 1
+            while frames and frames[-1][0] > depth:
+                q = frames.pop()[1]
         i += 1
-    return depth if depth > 0 else 0
+    return (depth, q, frames, cut)
 
 
-def heredoc_cmdsub_rparen(lines):
-    """跨行跟踪上下文：$( 可以开在上一行、下一行才写 <<TAG，也照常进入 here-doc 扫描；
-    正文行引号外出现未配对的 ASCII ) 就报。行号记正文那一行。"""
+def heredoc_cmdsub_scan(lines):
+    """跨行跟踪上下文：$( 可以开在上一行、下一行才写 <<TAG，也照常进入 here-doc 扫描。产出 (行号, 行, 规则)：
+    正文行引号外出现未配对的 ASCII ) 报 heredoc-cmdsub-rparen（行号记正文那一行）；
+    正文行里出现 \\' 或 ${{ 报 heredoc-cmdsub-quote，整段正文扫完单引号还开着（未配对）也报（行号记结束标签那一行）。"""
     tag, dash = None, False
-    depth = 0        # here-doc 正文外，当前未闭合的 $( / $(( 深度
-    resumed = 0      # 进入 here-doc 前的深度，正文结束后续上
-    body_depth = 0   # here-doc 正文自己的括号计数（正文里配对的不算）
+    st = (0, None, [], 0)   # here-doc 正文外，$( / $(( 的跨行状态（深度、引号、帧栈、注释起点）
+    saved = None            # 进入 here-doc 前的状态，正文结束后续上
+    body_depth = 0          # here-doc 正文自己的括号计数（正文里配对的不算）
+    qbody = []              # 正文累计，结束标签那一行整段查引号配对（\\' 在引号外算转义字面、不算开引号）
     for i, l in lines:
         if tag is not None:
             if (l.lstrip("\t") if dash else l) == tag:
-                tag, depth, body_depth, resumed = None, resumed, 0, 0
+                if _quote_state("\n".join(qbody)) == "'":
+                    yield i, l, "heredoc-cmdsub-quote"
+                tag, st, saved, body_depth, qbody = None, saved or (0, None, [], 0), None, 0, []
                 continue
             hit, body_depth = _scan_line_parens(l, body_depth)
             if hit:
-                yield i, l
+                yield i, l, "heredoc-cmdsub-rparen"
+            if "\\'" in l or "${{" in l:
+                yield i, l, "heredoc-cmdsub-quote"
+            qbody.append(l)
             continue
-        at = comment_at(l)
-        code = l if at is None else l[:at]
-        s = QUOTED.sub(lambda m: "q" * len(m.group(0)), code)
-        d = _paren_depth_step(s, depth)
-        if d <= 0:
-            depth = 0
+        st = _paren_depth_step(l, st)
+        if st[0] <= 0:
+            st = (0, None, [], 0)
             continue
-        hd = HEREDOC.search(code)
+        hd = HEREDOC.search(l[:st[3]])
         if hd:
-            resumed = d
+            saved = st
             dash, tag = hd.group(1) == "-", hd.group(2)
-            depth, body_depth = 0, 0
+            st, body_depth, qbody = (0, None, [], 0), 0, []
             continue
-        depth = d
+
+
+def heredoc_cmdsub_rparen(lines):
+    """只取未配对右括号那部分（保持原接口；完整扫描见 heredoc_cmdsub_scan）。"""
+    for i, l, rid in heredoc_cmdsub_scan(lines):
+        if rid == "heredoc-cmdsub-rparen":
+            yield i, l
 
 
 def _sed_addr(sc, i, second=False):
@@ -720,7 +748,7 @@ def scan(root, only=None):
                     and not (rid == "timeout" and shim)]   # .py 里写成列表元素、只装了个 timeout 的字符串，命令规则认不上，PYCMD 补上
         if not py and p.suffix != ".js": out += [(rel, i, "case-cmdsub", l) for i, l in opensub_case(lines_of(p))]
         if p.suffix in (".md", ".sh", ""):
-            out += [(rel, i, "heredoc-cmdsub-rparen", l) for i, l in heredoc_cmdsub_rparen(lines_of(p))]
+            out += [(rel, i, rid, l) for i, l, rid in heredoc_cmdsub_scan(lines_of(p))]
         if p.suffix != ".js":
             try: raw = p.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError): raw = ""
@@ -876,13 +904,20 @@ def heredortest(d):
     (d / "hd_cross_opt.sh").write_text("#!/usr/bin/env bash\nx=$(\n  python3 - <<'PY'\n  case x in a) echo 1;; esac\nPY\n)\n", encoding="utf-8")
     (d / "hd_cross_good.sh").write_text("#!/usr/bin/env bash\nx=$(\n  python3 - <<'PY'\n  print((1, 2))\n  s = \") had \"\"\"\n  a = (1\n  + 2)\nPY\n)\n", encoding="utf-8")
     (d / "hd_cross_arith.sh").write_text("#!/usr/bin/env bash\ny=$((\n  1 +\n  2\n))\nz=$(( $(echo 3) + 4 ))\n", encoding="utf-8")
-    names = {"hd_bad.sh", "hd_opt.sh", "hd_good.sh", "hd.md", "hd_cross_bad.sh", "hd_cross_opt.sh", "hd_cross_good.sh", "hd_cross_arith.sh"}
+    (d / "hd_q_esc.sh").write_text("#!/usr/bin/env bash\no=\"$(python3 - <<'PY'\nsed \\'s/^/  /\\' < in.txt\nPY\n)\"\n", encoding="utf-8")   # PR #211 复现：正文里 \\' 写法
+    (d / "hd_q_odd.sh").write_text("#!/usr/bin/env bash\no=\"$(python3 - <<'E'\necho it's broken\nE\n)\"\n", encoding="utf-8")   # 正文单引号没配对
+    (d / "hd_q_brace.sh").write_text("#!/usr/bin/env bash\no=\"$(python3 - <<'E'\necho ${{ matrix.x }}\nE\n)\"\n", encoding="utf-8")   # 正文里 ${{
+    (d / "hd_q_good.sh").write_text("#!/usr/bin/env bash\no=\"$(python3 - <<'PY'\nprint('paired')\nsed 's/^/  /'\nPY\n)\"\n", encoding="utf-8")   # 配对的单引号放行
+    (d / "hd_q_out.sh").write_text("#!/usr/bin/env bash\npython3 - <<'PY' > tmp.txt\nsed \\'s/^/  /\\' < in.txt\nPY\no=\"$(cat tmp.txt)\"\n", encoding="utf-8")   # 改法：here-doc 移出 $( ) 重定向到文件再读回，放行
+    names = {"hd_bad.sh", "hd_opt.sh", "hd_good.sh", "hd.md", "hd_cross_bad.sh", "hd_cross_opt.sh", "hd_cross_good.sh", "hd_cross_arith.sh",
+             "hd_q_esc.sh", "hd_q_odd.sh", "hd_q_brace.sh", "hd_q_good.sh", "hd_q_out.sh"}
     got = sorted((rel, i, rid) for rel, i, rid, _ in scan(d, names))
     want = [("hd.md", 4, "heredoc-cmdsub-rparen"), ("hd_bad.sh", 3, "heredoc-cmdsub-rparen"),
             ("hd_cross_bad.sh", 5, "heredoc-cmdsub-rparen"), ("hd_cross_opt.sh", 4, "heredoc-cmdsub-rparen"),
-            ("hd_opt.sh", 4, "heredoc-cmdsub-rparen")]
+            ("hd_opt.sh", 4, "heredoc-cmdsub-rparen"), ("hd_q_brace.sh", 3, "heredoc-cmdsub-quote"),
+            ("hd_q_esc.sh", 3, "heredoc-cmdsub-quote"), ("hd_q_odd.sh", 4, "heredoc-cmdsub-quote")]
     if got == want: return 0
-    print("heredoc-cmdsub-rparen 正反核对没查对：要 %s，得 %s" % (want, got)); return 1
+    print("heredoc-cmdsub-rparen / heredoc-cmdsub-quote 正反核对没查对：要 %s，得 %s" % (want, got)); return 1
 
 
 def main(argv):
