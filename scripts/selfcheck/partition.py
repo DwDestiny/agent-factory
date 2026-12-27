@@ -4,7 +4,7 @@
 同一输入永远分出同一结果；校验失败、参数错都退出 2。"""
 import os, sys
 
-INTERNAL = {"common.sh", "run.sh", "schedproj.sh", "relayfix.sh"}   # 不是独立节的公共件/被 source 的夹具
+INTERNAL = {"common.sh", "run.sh", "schedproj.sh", "relayfix.sh", "pstep_lib.sh"}   # 不是独立节的公共件/被 source 的夹具
 
 def die(msg):
     print("自检分片表不对：" + msg, file=sys.stderr)
