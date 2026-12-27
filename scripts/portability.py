@@ -335,16 +335,18 @@ def _scan_line_parens(line, depth):
 
 
 def _paren_depth_step(code, st):
-    """跨行跟踪未闭合的命令替换/进程替换状态（含 $(( 算术展开）。st = (深度, 引号, 帧栈)：
+    """跨行跟踪未闭合的命令替换/进程替换状态（含 $(( 算术展开）。st = (深度, 引号, 帧栈, 注释起点, here-doc)：
     深度<=0 时找新的 $( / <(，已经开着就逐个认 ( 和 )。code 是原始行（行尾注释自己认，比扁平引号的 comment_at 准：
     $( 里头的引号状态重开，扁平跟踪跨命令替换边界会错位把行截错）：单引号里的括号是字面不算；
     双引号里的字面括号也不算，但双引号里的 $( 照样开一层（o="$(python3 - <<'PY' …)" 这种写法，PR #211 就是这种），
     这层里头引号状态重开、关上恢复外层。引号和帧栈跨行带着走：$( 可以开了好几行才关（o="$(rsh "…多行…" 2>/dev/null)"）。
-    深度回到 0 时调用方把状态清掉重来——命令替换外面的引号不影响括号计数。"""
+    深度回到 0 时调用方把状态清掉重来——命令替换外面的引号不影响括号计数。最后一项是这一行第一个引号外 here-doc
+    开头（-、标签、遇到它时的命令替换深度）；普通 here-doc 也要认出来，好把正文当文字跳过。"""
     depth, q, frames = st[0], st[1], st[2]
     frames = list(frames)
     i, n = 0, len(code)
     cut = n   # 行尾注释的起点（引号外的 #，跟在行首、空格、; | & ( 后面才算）：扫到这里为止
+    hd = None
     while i < n:
         c = code[i]
         if q == "'":
@@ -362,6 +364,11 @@ def _paren_depth_step(code, st):
             depth += 1; frames.append((depth, q)); q = None; i += 2; continue
         if q is not None:
             i += 1; continue
+        if c == "<" and i + 1 < n and code[i + 1] == "<":
+            m = HEREDOC.match(code, i)
+            if m and hd is None:
+                hd = (m.group(1), m.group(2), depth)
+                i = m.end(); continue
         if c == "(":
             if depth > 0: depth += 1
         elif c == ")" and depth > 0:
@@ -369,41 +376,43 @@ def _paren_depth_step(code, st):
             while frames and frames[-1][0] > depth:
                 q = frames.pop()[1]
         i += 1
-    return (depth, q, frames, cut)
+    return (depth, q, frames, cut, hd)
 
 
 def heredoc_cmdsub_scan(lines):
     """跨行跟踪上下文：$( 可以开在上一行、下一行才写 <<TAG，也照常进入 here-doc 扫描。产出 (行号, 行, 规则)：
     正文行引号外出现未配对的 ASCII ) 报 heredoc-cmdsub-rparen（行号记正文那一行）；
-    正文行里出现 \\' 或 ${{ 报 heredoc-cmdsub-quote，整段正文扫完单引号还开着（未配对）也报（行号记结束标签那一行）。"""
-    tag, dash = None, False
-    st = (0, None, [], 0)   # here-doc 正文外，$( / $(( 的跨行状态（深度、引号、帧栈、注释起点）
-    saved = None            # 进入 here-doc 前的状态，正文结束后续上
-    body_depth = 0          # here-doc 正文自己的括号计数（正文里配对的不算）
-    qbody = []              # 正文累计，结束标签那一行整段查引号配对（\\' 在引号外算转义字面、不算开引号）
+    正文行里出现 \\' 或 ${{ 报 heredoc-cmdsub-quote，整段正文里的单引号总数是奇数（未配对）也报（行号记结束标签那一行）。
+    不在命令替换里的 here-doc 正文是交给别处的文字，整段跳过——否则 shell 的 Python 夹具里写的反例样本会被当成本脚本代码误报。"""
+    tag, dash, relevant = None, False, False
+    st = (0, None, [], 0, None)   # here-doc 正文外，$( / $(( 的跨行状态（深度、引号、帧栈、注释起点、here-doc 开头）
+    saved = None                  # 进入 here-doc 前的状态，正文结束后续上
+    body_depth = 0                # here-doc 正文自己的括号计数（正文里配对的不算）
+    qbody = []                    # 命令替换内 here-doc 的正文累计，结束标签那一行数单引号总数
     for i, l in lines:
         if tag is not None:
             if (l.lstrip("\t") if dash else l) == tag:
-                if _quote_state("\n".join(qbody)) == "'":
+                if relevant and "\n".join(qbody).count("'") % 2:
                     yield i, l, "heredoc-cmdsub-quote"
-                tag, st, saved, body_depth, qbody = None, saved or (0, None, [], 0), None, 0, []
+                tag, st, saved, body_depth, qbody, relevant = None, saved or (0, None, [], 0, None), None, 0, [], False
                 continue
-            hit, body_depth = _scan_line_parens(l, body_depth)
-            if hit:
-                yield i, l, "heredoc-cmdsub-rparen"
-            if "\\'" in l or "${{" in l:
-                yield i, l, "heredoc-cmdsub-quote"
-            qbody.append(l)
+            if relevant:
+                hit, body_depth = _scan_line_parens(l, body_depth)
+                if hit:
+                    yield i, l, "heredoc-cmdsub-rparen"
+                if "\\'" in l or "${{" in l:
+                    yield i, l, "heredoc-cmdsub-quote"
+                qbody.append(l)
             continue
         st = _paren_depth_step(l, st)
-        if st[0] <= 0:
-            st = (0, None, [], 0)
-            continue
-        hd = HEREDOC.search(l[:st[3]])
+        hd = st[4]
         if hd:
             saved = st
-            dash, tag = hd.group(1) == "-", hd.group(2)
-            st, body_depth, qbody = (0, None, [], 0), 0, []
+            dash, tag, relevant = hd[0] == "-", hd[1], hd[2] > 0
+            st, body_depth, qbody = (0, None, [], 0, None), 0, []
+            continue
+        if st[0] <= 0:
+            st = (0, None, [], 0, None)
             continue
 
 
