@@ -20,6 +20,7 @@
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
 cd "$VF_PROJECT"
+export FAC_ENGINES='fakealpha fakebeta'
 # 先写作者任务书（带 地盘、预估），再 fac add + fac pump，比 brief.run.md 静态前缀（到结果表说明结尾）逐字节一致
 mkdir -p "$VF_PROJECT/_tmp/factory/pfx1"
 cat > "$VF_PROJECT/_tmp/factory/pfx1/brief.md" <<'EOF'
@@ -32,14 +33,14 @@ cat > "$VF_PROJECT/_tmp/factory/pfx1/brief.md" <<'EOF'
 ## 判据
 - A1 [测试] 核对夹具可运行 → true 退出 0
 EOF
-HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off \
+HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
   bash "$FACTORY_ROOT/scripts/fac" add pfx1
 HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off \
   FAC_ENGINES='fakealpha fakebeta' bash "$FACTORY_ROOT/scripts/fac" pump
 # 静态前缀里不含本次正文；时限/轮次在 "## 结果表" 之后
 grep -n '^## 结果表\|^时限：\|^# ' "$VF_PROJECT/_tmp/factory/pfx1/brief.run.md"
 # 效率基线报表（5 项北极星指标，可 --json）
-HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off \
+HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.config" FAC_COMMANDS=off FAC_ENGINES='fakealpha fakebeta' \
   bash "$FACTORY_ROOT/scripts/fac" dispatch report --eff --json > "$VF_EV/eff.json"
 python3 -m json.tool "$VF_EV/eff.json" >/dev/null
 ```

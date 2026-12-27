@@ -19,15 +19,12 @@
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
 bash "$FACTORY_ROOT/fac" demo --fast --no-open --json --out "$VF_EV/demo-out" > "$VF_EV/demo.json"
-bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only install > "$VF_EV/install.log" 2>&1
-bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only repo > "$VF_EV/repo.log" 2>&1
-bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only text > "$VF_EV/text.log" 2>&1
 ```
 
 ## 看到什么算过
 
 - `demo.json` 含 `ok: true`、`board_html` 路径存在且非空、输出目录无工作树残留；
-- `install.log`、`repo.log`、`text.log` 全部通过（含 `fac demo`、`install.mjs --demo/--help`、双语 Release Notes、`scan_growth` 四组正反用例、社区模板结构与主桶/独立清单字节上限）。
+- `install`/`repo`/`text` 节的整节自检回归交 CI 或定向改动时单跑（`./fac selfcheck --only install|repo|text`），覆盖 `fac demo`、`install.mjs --demo/--help`、双语 Release Notes、`scan_growth` 四组正反用例、社区模板结构与主桶/独立清单字节上限。
 
 ## 容易看错
 

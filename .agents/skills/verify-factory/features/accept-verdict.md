@@ -25,7 +25,7 @@
 
 ## 怎么操作
 
-先照 `../SKILL.md` 的“启动”建好夹具、`source` 了 `_tmp/verify-factory/env`，并跑过“证据”一节的 `fac accept acc1` 那块（作者工作树 `wt-authorx` 还在）。再放一个照环境变量写 verdict 的假工人。**走查分两层**：先跑「正向快走」三次（都是 VERIFIED 收口，不触发重派，是全量走查的主路径）；「负向用例」五次各自以 INCONCLUSIVE/NOT_VERIFIED 收口、触发泵的自动重跑，只在改动 verdict 解析/自动重跑路径时单跑。公共准备块、正向快走块（及按需执行的负向块）须依次贴进**同一个 shell 会话**运行，不能分三个 shell：后两块要沿用准备块定义的 `one`/`bad`/`n`/`cwd` 和当前目录。
+先照 `../SKILL.md` 的“启动”建好夹具、`source` 了 `_tmp/verify-factory/env`，并跑过“证据”一节的 `fac accept acc1` 那块（作者工作树 `wt-authorx` 还在）。再放一个照环境变量写 verdict 的假工人。**走查分两层**：先跑「正向快走」三次（都是 VERIFIED 收口，不触发重派，是全量走查的主路径）；「负向用例」五次各自以 INCONCLUSIVE/NOT_VERIFIED 收口、触发泵的自动重跑，只在改动 verdict 解析/自动重跑路径时单跑。公共准备块、正向快走块（及按需执行的负向块）须依次贴进**同一个 shell 会话**运行，不能分三个 shell：后两块要沿用准备块定义的 `one`/`bad`/`n` 和当前目录。
 
 公共准备（两层共用，先跑这一块）：
 
@@ -33,7 +33,6 @@
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF:-}" ] && [ -n "${VF_HOME:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
 [ -d "$VF_PROJECT/_tmp/wt-authorx" ] || { echo '先跑“证据”一节的 fac accept 命令块'; exit 1; }
 cd "$VF_PROJECT"
-cwd="$PWD"
 mkdir -p "$VF_HOME/.config/factory/engines"; cat > "$VF_HOME/.config/factory/engines/fakeverdict" <<'E'
 #!/usr/bin/env bash
 # VERIFY_FACTORY_FAKE：验收活的替身，照 $FAKE_V 写 verdict（TOK 换成任务书头部的轮次令牌），不调任何真工人 CLI。

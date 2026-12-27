@@ -14,6 +14,8 @@
 
 `ctl setup` 的假家目录里放两个假项目，各自 `fac init`、写 `.factory/goal.md`，`fac dispatch join`，再往各自 `.factory/queue/<活名>/brief.md` 放任务书（头部“角色：”“类型：”“资源：”）。调度室用前台方式 `fac dispatch run`，日志落文件。**不碰真 `~/.config/factory`，不在验收机上 `fac dispatch on`**：它装的是真的用户服务。
 
+第二个假项目若复用“已开工老项目”夹具，必须按 `ctl setup` 同口径补齐 `_tmp/factory/landed.tsv` 与 `_tmp/factory/receipts/` 里与之匹配的回执，再真跑一遍 `fac start`；缺了回执/账本就过不了 P6，`fac add` 退 `78` 且调度室不派。
+
 ## 怎么操作
 
 1. 两个项目各排两件 → 起 `run` → 两边的 `_tmp/factory/<活名>/out-<工人>/rc` 都出现，各派一次。
@@ -29,6 +31,6 @@
 - 停掉调度室不会停掉它派出去的活。
 - 叫醒事件由 `fac pump` 打出来以后才算读过；再起一次不重打。
 - 旧的宽度刹车（按积压、按一次过比例限速）已经取消，不再按它拦新活；`state.json` 里旧的降宽快照在队列为空时不展示。一屏体检和 `dispatch status` 的新口径见 [cli-health](cli-health.md)。
-- 在 `0.14.0+` 下第二个假项目同样需要先完成 `fac start`（或复用 `ctl setup` 同口径的已开工老项目夹具：补齐验收 skill、`.factory/goal.md`、`.factory/versions.md`、交付账本与匹配回执后真跑一遍 `fac start`），否则 `fac add` 退 `78` 且调度室不派。
+- 在 `0.14.0+` 下第二个假项目同样需要先完成 `fac start`（或复用 `ctl setup` 同口径的已开工老项目夹具：补齐验收 skill、`.factory/goal.md`、`.factory/versions.md`、`_tmp/factory/landed.tsv`、`_tmp/factory/receipts/` 匹配回执与交付账本后真跑一遍 `fac start`），否则 `fac add` 退 `78`（P6 拦截）且调度室不派。
 - 队列扫描只认 `.factory/queue/<活名>/brief.md`（`pump.py` 的 `scan_queue` 与 `dispatch.py` 的 `queue_entries` 同一口径）：目录里没有 `brief.md` 的非空旁支文件——`fac proto task.dispatch` 双写的 `meta.json`、审验附件 `accept.md`/`review.md`——静默跳过，不报错、不删文件、不当挂起件。`fac add` 先在泵目录核过才进队列，没过的不留空壳目录；出队（`dequeue`）只删 `brief.md` 再试 `rmdir`，附件还在就目录原样留着。
 - 死 `held` 租约的自动结案分两类，口径不一样：调度室每起一次 `scripts/fac held-recover` 先往 `driver-recover.log` 追加 `--- held-recover attempt <第几次> <UTC> ---` 分隔标记（`placing.mark_held_attempt`），因为它只把这份追加日志的 `tail -n 20` 抄进 `recover.log`，当次输出不足 20 行时上一轮的输出还留在里面。①无头死租约：本机工作树不存在，且 `held_pull_log_text(..., latest=False)` 汇总全部相关拉回日志后能明确确认远程工作目录也不在/没有头可取，才自动结案释放保留登记；②只读角色（审查/调研）：连续 `>=2` 次拉回失败，且 `held_pull_log_text(..., latest=True)` 只切最近一次 `--- held-recover attempt ... ---` 以后的日志段，明确命中 rsync 退出 23 或远程工作目录缺失/没有头可取，才自动结案；单纯连接超时或没返回绝不误放。两类结案都在 `recover.log` 写审计行。红线：本机工作树路径还在（哪怕只是空目录）一律不结案，日志读不出或没明确命中一律保留；结案释放登记，没标 idle 的连它计着的核数、内存一起放掉。
