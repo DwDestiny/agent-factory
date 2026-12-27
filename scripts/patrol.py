@@ -1104,7 +1104,7 @@ def _security_burst_count(root, now):
         try:
             for fn in sorted(os.listdir(d)):
                 low = fn.lower()
-                if not any(w in low for w in ("block", "sanitize", "security", "leak", "deny", "denied", "gate")):
+                if not any(w in low for w in ("block", "sanitize", "security", "leak", "deny", "denied")):
                     continue
                 p = os.path.join(d, fn)
                 if os.path.isfile(p) and p not in files and os.path.splitext(fn)[1].lower() in (".tsv", ".log", ".jsonl", ".txt"):
@@ -1124,8 +1124,18 @@ def _security_burst_count(root, now):
                 lines = f.readlines()
         except OSError:
             continue
+        is_tsv = p.lower().endswith(".tsv")
         for line in lines:
-            low = line.lower()
+            if is_tsv:
+                parts = line.rstrip("\r\n").split("\t")
+                if len(parts) >= 2:
+                    # <ts>\t<gate>\t<job>[\t<extra>...]：只核闸门列与附加说明列，不核第 3 列作业/分支名
+                    text = "\t".join([parts[1]] + parts[3:])
+                else:
+                    text = line
+            else:
+                text = line
+            low = text.lower()
             if not any(k.lower() in low for k in keywords):
                 continue
             tok = line.strip().split(None, 1)[0] if line.strip() else ""
