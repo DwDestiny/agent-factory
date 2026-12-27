@@ -149,6 +149,10 @@ if crit_body:
         except OSError:
             pass
         sections.append({"id": rid, "stem": stem, "name": name, "est": est})
+    def only_tokens(body):
+        return []
+    def only_section(tok):
+        return None
     if sections:
         exact = {}
         for sec in sections:
