@@ -1407,3 +1407,17 @@ printf '{"held":"别的项目","project":"other","job":"jx","pid":%s,"held_ts":%
 [ "$r" = 0 ] || { echo "--evidence 最久/idle a=$a--"; grep -n '保留着的占用' "$T/ev2.out" | cut -c1-200; }
 ok "v015b2-garden-gates 返工：.factory/evidence.sh 保留占用里“最久的一条”取 held_ts 最早的（24 小时前那条，不是 1 分钟前的）；idle 的登记不算“主人还活着”、单列“只剩目录待收 idle 1 条”，主人已死的也不算，别的项目的只进“本机全部项目”" "$r"
 rm -rf "$HOME/.config/factory/leases" "$EV2"
+
+# 39. v015b2-garden-hardening：.factory/evidence.sh 分 track 本项目/全机最久 held_ts——本项目无 held 时，别的项目 5 小时前的那条也要进“本机全部项目”的最久；
+#     本项目另有 1 小时前 held 时，全机最久仍是他项目 5 小时，同时单列本项目最久 60 分钟。负向核对见 A3 撤修：只在 project==本项目分支里更新 oldest_all，这条就红
+EV3="$T/ev3"; mkdir -p "$EV3/scripts" "$EV3/.factory" "$HOME/.config/factory/leases"; cp "$H/.factory/evidence.sh" "$EV3/.factory/"
+NOW3="$(date +%s)"
+printf '{"held":"别的项目","project":"other","job":"xo","pid":%s,"held_ts":%s}\n' "$$" "$((NOW3 - 18000))" > "$HOME/.config/factory/leases/l-other-old"
+( cd / && FAC_PROJECT_ROOT="$EV3" TMPDIR="$T" bash "$EV3/.factory/evidence.sh" > "$T/ev3a.out" 2>&1 ); a=$?
+printf '{"held":"本项目","project":"ev3","job":"xp","pid":%s,"held_ts":%s}\n' "$$" "$((NOW3 - 3600))" > "$HOME/.config/factory/leases/l-proj-new"
+( cd / && FAC_PROJECT_ROOT="$EV3" TMPDIR="$T" bash "$EV3/.factory/evidence.sh" > "$T/ev3b.out" 2>&1 ); b=$?
+[ "$a" = 0 ] && has "$(cat "$T/ev3a.out")" '保留着的占用：本项目 0 条（登记的主人还活着的 0 条）；本机全部项目 1 条，最久的一条保留了 5 小时' \
+  && [ "$b" = 0 ] && has "$(cat "$T/ev3b.out")" '保留着的占用：本项目 1 条（登记的主人还活着的 1 条）；本机全部项目 2 条，最久的一条保留了 5 小时（本项目最久 60 分钟）'; r=$?
+[ "$r" = 0 ] || { echo "--evidence 跨项目最久 a=$a b=$b--"; grep -n '保留着的占用' "$T/ev3a.out" "$T/ev3b.out" | cut -c1-220; }
+ok "v015b2-garden-hardening：.factory/evidence.sh 本项目无 held、他项目有 5 小时前 held 时，“本机全部项目”的最久照报 5 小时；本项目再有 1 小时前 held 时全机最久仍取他项目 5 小时，并单列本项目最久 60 分钟" "$r"
+rm -rf "$HOME/.config/factory/leases" "$EV3"
