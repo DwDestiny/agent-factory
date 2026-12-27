@@ -63,3 +63,5 @@ fenv fulltest gate --sha "$(git rev-parse HEAD)"
 - `verdict`、`load.txt`、`must-real.txt` 不算证据份数，至少还要一份非空证据；这一轮令牌和体检 `0` 缺一不可。
 - `fac ready --beta` 也是硬闸：走 `gate --tier auto --check-direct-push`，纯文档/版本号才放行并提醒转正补 L3；正式大版本走 `--tier L3`，L1/L2 记录不能顶替。`FAC_NO_FULLTEST=理由` 都记进 `bypass.tsv`。
 - linked worktree 与主检出共用同一份任务书目录和 `fulltest.tsv`，别在新 worktree 的 `_tmp` 里找；`fac fulltest` 只生成任务书，不替你写 verdict。
+- 写只读参考副本前先写 `info/exclude`：`write_must_walk_reference()` 复用 `codegraph_brief._exclude` 把 `/_ref/` 写进这棵工作树本地 git 的 `info/exclude`；写不进去就不写副本，写完 `git status --porcelain -- _ref` 仍脏就撤回不写——保证 `git status` 干净、不拦 `fac ready`/`scripts/release`。写不成只在 stderr 提醒一行（远程打工机拿不到兜底副本），本机主路径 `_tmp/factory/fulltest/must-walk.json` 不受影响。
+- 远端无 `_tmp/factory/` 沙箱的兜底机核：按模板原命令（不带 `--must-walk`）自检时，`_remote_ref_copy_required()` 在四件事同时成立才自动按清单机核——主清单不在、项目根下没有 `_tmp/factory`（远程打工机的沙箱没有主控台账；主检出和本地夹具有这个目录，绝不在这时自动要求清单）、`_ref/fulltest/must-walk.json` 参考副本安全（不是软链接、真路径严格在项目根内、读得出）、副本自己记的提交号对得上要核的提交。显式 `--must-walk` 走 `locate_must_walk()` 同一套软链接/根内/同提交 `sha` 核对。主检出删主清单绝不回退副本——照缺失 fail-closed；副本是别的提交的旧副本不拿来核；没要求清单的旧活照旧放行，参考目录里留着旧副本或是软链接都跟它无关。

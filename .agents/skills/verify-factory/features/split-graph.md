@@ -71,3 +71,4 @@ grep -q '拆活七步' "$VF_EV/split-guide.txt"
 - 热点只算无传递依赖关系、地盘重叠的独立任务；有传递依赖的同文件不误报。热点只是提醒，`--graph`/`--check-batch` 默认退出码仍是 0，有环、缺失依赖、依赖写法错或头部写错才退 2（`--json` 也一样退 2）。
 - `--dir` 指向单件目录时任务名取目录名而不是 `brief`；不给 `--dir` 扫当前项目队列与真实 brief 的在跑作者活，`kind=ci` 的检查子道和审查/验收/走查角色会跳过。
 - 旧入口 `fac split [要点]` 照旧打印拆活七步并扫队列，未知选项仍退 2；默认 `fac split` 里队列检查只是提示，不等于 `--check-batch` 的硬退 2。
+- 拆活硬闸（`fac add` 入队时 `flow.split_gate_result`，只拦作者/设计角色）缺省单活上限 600 行（`DEFAULT_SPLIT_MAX_LINES=600`，`FAC_SPLIT_MAX_LINES` 可配）与地盘 10 项（`DEFAULT_SPLIT_MAX_SCOPES=10`，`FAC_SPLIT_MAX_SCOPES` 可配）：超额退 2 不进队列，提示按 `fac split --graph` 拆成零重叠并行子件——`--graph`/`--check-batch` 就是拆完后的自检入口；头部 `绕过：任务过大 <理由>` 只在 `FAC_SPLIT_ALLOW_BYPASS` 未设或为 on/1/true/yes 时放行并记 `bypass.tsv`，其余取值 fail-closed 禁止绕闸。豁免：急修、返工、开工自用、`fac run` 旧口转入。回归在 `./fac selfcheck --only flow`（E1 硬闸③④⑤、f24 项目配置键）。
