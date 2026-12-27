@@ -152,6 +152,7 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·效率：先单跑新增回归（秒级），整节只由 `form check A1 -- ./fac selfcheck --only start` 跑一次 | v014-fix151-p6-deadlock（opencode）2026-12-22：同一 6 分钟整节跑两遍：raw cmd 50 `./fac selfcheck --only start` 379s，cmd 52 `form check A1 -- ./fac selfcheck --only start` 又 359s，合计 12.3 分钟占 25 分钟预算近半（raw.ndjson、result.json A1 359.1s） | 无 | 待拔根 |
 | 过程差评·要求：泵收活时核任务书：有 A<数字> 判据而结果表为空，就不按 rc=0 收，退回让工人补交；form status 在收尾前自动打一行“还差哪条判据” | v015-wakes-batch-fix（pi-beam）2026-12-26：result.json 是 items=[]、source=none、status=BLOCKED（why=工人没交结果表），stdout 却写“A1 退出 0…A3 均退出 0”；任务书第 2 条点名“负向核对：撤掉单例覆写逻辑时必红”，报告只写“增加四组正向回归”，没提负向核对 | 无 | 待拔根 |
 | 过程差评·规矩：同要求那行：收活闸拦“有判据没表”；给 pump 自检加一条“任务书带 A 判据 + 无 result.json → 收活退回”的用例 | v015-wakes-batch-fix（pi-beam）2026-12-26：任务书有 A1–A3 判据，全程没跑 form check 和 form submit，报告里的 A1–A3 是手写结论不是机器记录；系统侧还把这种空表记成 valid=true（新83；样本早于 2dfb111f 的修复） | 无 | 待拔根 |
 | 过程差评·要求：把 3 遍+1 遍写成单个可重复脚本判据 A1 一次 form check 记录，或拆 A1a/A1b/A1c；未跑满只能交 BLOCKED/FAIL 不能 PASS | v014-b4-fac-polish（zcode）2026-12-23：任务书 A1 要求 `./fac selfcheck --only gates2c` 连续跑 3 遍 + `ci` 1 遍，result.json/why 与 stdout §5 自述 gates2c 只跑 2 遍（“时限到，第 3 遍没跑”）仍 `form submit PASS`；raw 调用 65(form check A1 1 遍)/73(ci)/74(第 2 遍) | 无 | 待拔根 |
