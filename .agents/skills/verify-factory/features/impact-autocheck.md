@@ -11,7 +11,7 @@
 | 本机命令行 × 单件验收首轮/第 2 轮增量聚焦、第 3 轮全量、审满 `FAC_MAX_REVIEWS` 轮审查 SKIP | 本文件覆盖 |
 | 本机命令行 × 漏检账本 `_tmp/factory/metrics-incremental.jsonl` 与熔断器 `.factory/pump/incr-breaker.json` | 本文件覆盖 |
 | 本机命令行 × 重跑归档：重跑 CI 前把上一轮非空 `result.json`/`ci.log`/`check.log` 归档进 `out-ci/old/<时间戳>-<原名>`，当前 `result.json` 只反映新一轮；归档路径异常降级不崩、仍清当前日志 | 本文件覆盖 |
-| 本机命令行 × `ci.log` 落盘不变量：远端 GitHub CI 的 FAIL/ENV 落非空 `out-ci/ci.log`（失败作业名、退出状态、末 100 行），`result.json` 与 `why/notes` 附 `ci.log` 路径；本地增量 CI 与 `FAC_CHECK` 失败只留 `check.log`，不写空 `ci.log`、也不指向它 | 本文件覆盖 |
+| 本机命令行 × `ci.log` 落盘不变量：远端 GitHub CI 的 FAIL/ENV 落非空 `out-ci/ci.log`（失败作业名、退出状态、关键失败行摘录（`没过 `/`没过：`/`没过:`、`-- ac <模式> --` 转储块头、`##[error]`、Traceback 与末行异常、非零失败计数等）+ 末尾日志；整份日志不超过 100 行时整份保留，摘录超预算按作业轮转并写明省略行数，未命中时回退末 100 行），`result.json` 与 `why/notes` 附 `ci.log` 路径；本地增量 CI 与 `FAC_CHECK` 失败只留 `check.log`，不写空 `ci.log`、也不指向它 | 本文件覆盖 |
 | 真 GitHub 工作流上的增量 CI 与真发版全量 | 替身盖不住，要真仓库/CI 复验 |
 
 ## 怎么到这里
@@ -37,9 +37,9 @@ python3 "$FACTORY_ROOT/scripts/impact.py" breaker-reset --root .
 - 验收收尾在 `_tmp/factory/metrics-incremental.jsonl` 记 `kind=accept`、`job`、`sha`、`mode`、`round`、`wall_s`、`result`；CI 增量在同文件记 `kind=ci` 等。
 - 审满 `FAC_MAX_REVIEWS` 轮且无手写 review 时 `plan_checks` 把审查标 `SKIP`（原因“已审满上限，由独立验收复验上一轮阻断项”），不把队列卡死。
 - 每次重跑 CI 前先调 `_archive_old_ci`：`_tmp/factory/<活名>-ci/out-ci/` 里上一轮非空的 `result.json`、`ci.log`、`check.log` 原样归档到 `out-ci/old/<UTC时间戳>-<原名>`（同秒冲突加序号、不覆盖已有归档），随后清掉当前路径；归档失败只跳过，不阻断新一轮，当前日志照常清理。验收和复盘只看当前 `result.json`，历史轮去 `out-ci/old/`。
-- `ci.log` 只在真正走了远端 GitHub CI 且结果是 `FAIL`/`ENV` 时由 `pump.ci_write_failure_log` 落盘，必须非空，内容含失败作业名、退出状态和末尾核心日志，`result.json` 的 `log` 与 `why`/`notes` 都附相对路径；本地增量 CI、`FAC_CHECK` 失败由 `check.log` 留证，不得写 0 字节 `ci.log`、不得让 `why`/`notes` 指向 `ci.log`（负向用例在 `--only autocheck` 的 `ci_log`/`ci_local_log`）。
+- `ci.log` 只在真正走了远端 GitHub CI 且结果是 `FAIL`/`ENV` 时由 `pump.ci_write_failure_log` 落盘，必须非空，内容含失败作业名、退出状态、关键失败行摘录（`没过 `/`没过：`/`没过:`、`-- ac <模式> --` 转储块头、`##[error]`、Traceback 与 `ValueError:` 这类末行异常、`=== 10 failed, 30 passed ===` 这类非零失败计数；自检通过行 `  过 …` 描述里带这些字样不算，`FAIL: 0 failed`、`##[error] 0 errors` 这类零计数汇总也不算）与末尾日志：总行预算 `CI_LOG_LINES`（100）= 摘录 + 末尾 `CI_TAIL_LINES`（30）行，整份日志没超预算就整份保留（标题写「完整日志（共 N 行…）」，不比只截末尾的旧版看得少），摘录超预算时按 GHA 作业轮转保留各失败作业的代表行、末尾加一行「...（另有 N 行失败摘录省略）」；未命中任何失败标记时回退末 100 行，`result.json` 的 `log` 与 `why`/`notes` 都附相对路径；本地增量 CI、`FAC_CHECK` 失败由 `check.log` 留证，不得写 0 字节 `ci.log`、不得让 `why`/`notes` 指向 `ci.log`（正反用例在 `--only autocheck` 的 `ci_log`/`ci_local_log`/`ci_fail_excerpt`/`ci_fail_markers`）。
 
-完整回归：`./fac selfcheck --only autocheck` 与 `./fac selfcheck --only ci`（以及 `eff_cache` 里的效率报表），重跑归档的正反用例在 `./fac selfcheck --only pump`（46c：旧 `result.json`/`ci.log`/`check.log` 完整归档、当前只认第二轮、`out-ci/old` 路径异常降级）。负向核对：去掉增量分支/解耦/摘要/时限保底/审满 SKIP、不归档旧轮、写空 `ci.log` 或让本地 CI 指向 `ci.log` 时对应断言变红。
+完整回归：`./fac selfcheck --only autocheck` 与 `./fac selfcheck --only ci`（以及 `eff_cache` 里的效率报表），重跑归档的正反用例在 `./fac selfcheck --only pump`（46c：旧 `result.json`/`ci.log`/`check.log` 完整归档、当前只认第二轮、`out-ci/old` 路径异常降级）。负向核对：去掉增量分支/解耦/摘要/时限保底/审满 SKIP、不归档旧轮、写空 `ci.log` 或让本地 CI 指向 `ci.log` 时对应断言变红；把 `_ci_is_failure_line` 撤成恒假、不剥 GHA 前缀、去掉零计数排除、多作业不轮转或不写省略提示时 `ci_fail_markers` 变红。
 
 ## 容易看错的地方
 

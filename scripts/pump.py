@@ -144,7 +144,8 @@ CI_TRIGGER_WAIT_S = 180   # 推上去这么久还看不到一趟在跑的，记�
 INCR_TIMEOUT_S = 1800   # 单件增量一节最多跑这么久（FAC_INCR_TIMEOUT_S 改）
 CI_JOBS_JQ = ('.jobs[] | select(.conclusion!="success" and .conclusion!="skipped") | (([.steps[]? | select(.conclusion=="failure" or .conclusion=="timed_out")] | length) as $bad '
               '| .name+" "+(.conclusion//"")+" "+(if .conclusion=="cancelled" and ($bad == 0) then "notrun" else "ran" end))')   # 取消的作业没有一步 failure/timed_out 就记 notrun（Set up job、checkout 跑过也算）；有失败步，或作业本身 failure/timed_out，照旧 ran。个数要写 == 0：jq 里 0|not 是 false
-CI_LOG_LINES = 100   # 失败日志只留最后这么多行
+CI_LOG_LINES = 100   # 失败日志摘录加末尾日志的总行预算（整份日志没超它就整份保留）
+CI_TAIL_LINES = 30    # 失败日志末尾固定留的行数，关键失败行摘录用预算里剩下的（见 ci_extract_failure_excerpt）
 
 
 def read_text(path):
@@ -4090,15 +4091,116 @@ def ci_fetch_log(root, rid, timeout=60):
     return "\n".join(chunks)
 
 
+def _ci_strip_gha_prefix(line):
+    """兼容 GitHub Actions 带 <job>\t<step>\t<ISO时间> 前缀的日志行，返回消息正文。"""
+    m = re.match(r'^[^\t]+\t[^\t]+\t\S+\s+(.*)$', line or "")
+    return m.group(1) if m else (line or "")
+
+
+_CI_PASS_LINE = re.compile(r'^\s*过\s')   # 自检通过行：正文以「过 」开头，描述里带 ##[error]/Traceback/异常名等字样也不算失败
+_CI_DUMP_HEAD = re.compile(r'^\s*-- ac .+ --\s*$')   # 自检转储块头（-- ac <模式> --），下面跟的是没跑完那段的原样输出
+_CI_FAIL_MARK = re.compile(r'没过[ ：:]')   # 自检失败的三种写法：没过 <描述>、没过：<详情>、没过:<详情>
+_CI_EXC_TAIL = re.compile(r'(?:^|[\s:])[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Exit):')   # Python Traceback 末行异常（ValueError: 等）
+_CI_FAIL_COUNT = re.compile(r'(?<![0-9])([0-9]+)\s+(failed|errors|failures)\b', re.I)   # 带数字边界的失败计数：10 failed 不会被当成 0 failed
+_CI_ZERO_COUNT = re.compile(r'(?<![0-9])0\s+(failed|errors|failures)\b', re.I)
+
+
+def _ci_is_failure_line(line):
+    """判断一行是否为真实失败标记（已兼容 GHA 前缀）。"""
+    content = _ci_strip_gha_prefix(line)
+    if _CI_PASS_LINE.match(content):
+        return False
+    # 工厂自检分片汇总行
+    if re.search(r'==\s*片「.*」共\s+.*有没过的', content) or re.search(r'==\s*共\s+.*有没过的', content):
+        return not ("ok 记了 0 项" in content or "全过" in content)
+    if _CI_FAIL_MARK.search(content) or _CI_DUMP_HEAD.match(content):
+        return True
+    if "Traceback (most recent call last):" in content or "Error: Process completed with exit code" in content:
+        return True
+    if _CI_EXC_TAIL.search(content):
+        return True
+    # 零错误汇总（FAIL: 0 failed、##[error] 0 errors）不是失败：整行的失败计数全是 0 才排除，=== 10 failed, 30 passed === 这种带非零数的照算
+    if _CI_ZERO_COUNT.search(content) and not any(int(c) for c, _ in _CI_FAIL_COUNT.findall(content)):
+        return False
+    if "##[error]" in content or "AssertionError" in content:
+        return True
+    if "FAIL:" in content or re.search(r'\bFAILED\b', content) or any(int(c) for c, _ in _CI_FAIL_COUNT.findall(content)):
+        return True
+    return False
+
+
+def _ci_job_of(line):
+    """带 GitHub Actions <job>\t<step>\t<时间> 前缀的行按作业名分桶，没有前缀的行归同一桶。"""
+    m = re.match(r'^([^\t]+)\t[^\t]+\t\S+\s+', line or "")
+    return m.group(1) if m else ""
+
+
+def _ci_pick_round_robin(lines, hit_idx, budget):
+    """命中行超出预算时按作业轮转：每轮给每个失败作业取一个命中及其前后 2 行（命中行自己先放），预算用完为止。"""
+    n = len(lines)
+    buckets = {}
+    for i in hit_idx:
+        buckets.setdefault(_ci_job_of(lines[i]), []).append(i)
+    kept = set()
+    while len(kept) < budget:
+        took = False
+        for q in buckets.values():
+            if not q:
+                continue
+            took = True
+            i = q.pop(0)
+            for j in [i] + [j for j in range(max(0, i - 2), min(n, i + 3)) if j != i]:
+                if len(kept) >= budget:
+                    break
+                kept.add(j)
+        if not took:
+            break
+    return kept
+
+
+def ci_extract_failure_excerpt(log_text, tail_lines=None, max_lines=None):
+    """从 CI 日志中摘取真实失败行及其前后最多 2 行上下文（按原序去重）。
+
+    摘录预算 = max(20, max_lines - tail_lines)，缺省取 CI_LOG_LINES 减 CI_TAIL_LINES。命中行超出预算时按作业
+    （GHA <job>\\t 前缀）轮转保留，排在后面的失败作业不会被前面整段挤掉。返回 (行列表, 因超预算省掉的行数)；
+    未命中任何失败标记时返回 ([], 0)（调用方回退末尾日志）。"""
+    if max_lines is None:
+        max_lines = CI_LOG_LINES
+    if tail_lines is None:
+        tail_lines = CI_TAIL_LINES
+    lines = (log_text or "").splitlines()
+    n = len(lines)
+    budget = max(20, max_lines - (tail_lines or 0))
+    hit_idx = [i for i, ln in enumerate(lines) if _ci_is_failure_line(ln)]
+    if not hit_idx:
+        return [], 0
+    window = set()
+    for i in hit_idx:
+        window.update(range(max(0, i - 2), min(n, i + 3)))
+    kept = sorted(window) if len(window) <= budget else _ci_pick_round_robin(lines, hit_idx, budget)
+    return [lines[i] for i in sorted(kept)], len(window) - len(kept)
+
+
 def ci_write_failure_log(out, status, why, rid, job_rows, conclusion, log_text):
-    """把失败作业名、退出状态与最后 100 行核心日志落到 out/ci.log，返回写出的路径。"""
-    tail = (log_text or "").splitlines()
-    if len(tail) > CI_LOG_LINES:
-        tail = tail[-CI_LOG_LINES:]
+    """把失败作业名、退出状态与关键失败行摘录/末尾日志落到 out/ci.log，返回写出的路径。"""
+    all_lines = (log_text or "").splitlines()
+    excerpt, omitted = ci_extract_failure_excerpt(log_text)
+    # 整份日志没超预算就整份保留：短日志里离失败行远一些的详情也在，不比只截末尾的旧版看得少
+    whole = len(all_lines) <= CI_LOG_LINES
+    tail = list(all_lines) if whole else all_lines[-CI_TAIL_LINES:]
+    tail_title = ("完整日志（共 {} 行，没超 {} 行预算）：".format(len(tail), CI_LOG_LINES) if whole
+                  else "最后 {} 行末尾日志：".format(CI_TAIL_LINES))
+    tail100 = list(all_lines) if whole else all_lines[-CI_LOG_LINES:]
     lines = ["CI 失败日志", "状态：{}".format(status), "原因：{}".format(why),
              "运行 ID：{}".format(rid or "（没取到）"), "结论：{}".format(conclusion or "（没取到）"), "失败作业与退出状态："]
     lines += ["  " + str(x) for x in (job_rows or [])] or ["  （没取到作业信息）"]
-    lines += ["", "最后 {} 行核心日志：".format(CI_LOG_LINES)] + (tail or ["（没取到日志）"])
+    if excerpt:
+        lines += ["", "关键失败行摘录："] + excerpt
+        if omitted:
+            lines.append("...（另有 {} 行失败摘录省略）".format(omitted))
+        lines += ["", tail_title] + (tail or ["（没取到日志）"])
+    else:
+        lines += ["", "最后 {} 行核心日志：".format(CI_LOG_LINES)] + (tail100 or ["（没取到日志）"])
     path = os.path.join(out, "ci.log")
     forms.atomic_write(path, "\n".join(lines).rstrip() + "\n")
     return path

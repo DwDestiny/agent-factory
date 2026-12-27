@@ -8,6 +8,7 @@ mkdir -p "$T/aclib"
 cat > "$T/aclib/run.py" <<'PY'
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -532,6 +533,119 @@ def test_ci_local_log():
     chk("ci.log" not in str(res2.get("why") or "") and "ci.log" not in str(res2.get("notes") or ""), "FAC_CHECK 的 why/notes 不得指向 ci.log：{}".format(res2.get("why")))
     chk(os.path.isfile(os.path.join(out2, "check.log")) and os.path.getsize(os.path.join(out2, "check.log")) > 0, "FAC_CHECK 失败应有 check.log")
 
+
+def test_ci_fail_excerpt():
+    r = repo("cife")
+    out = os.path.join(r, "_tmp", "factory", "cife-ci", "out-ci")
+    os.makedirs(out, exist_ok=True)
+    # 构造 250 行偏移的长日志：前面埋真实失败，后面 250 行正常噪音
+    log_lines = []
+    log_lines.append("  没过 pstep 第 42 项炸了")
+    log_lines.append("== 片「14」共 53 项，有没过的（ok 记了 1 项，bad=1）")
+    log_lines.append("##[error]Process completed with exit code 1")
+    log_lines.append("Traceback (most recent call last):")
+    for i in range(250):
+        log_lines.append("  过 第 {} 项".format(i))
+    log_lines.append("0 failed")
+    log_lines.append("0 errors")
+    log_text = "\n".join(log_lines)
+    pump.ci_write_failure_log(out, "FAIL", "boom", "101", ["check 1"], "failure", log_text)
+    log = read(r, "_tmp/factory/cife-ci/out-ci/ci.log")
+    chk("没过 pstep 第 42 项炸了" in log, "应保留 250 行之前的失败行：{}".format(log[-200:]))
+    chk("== 片「14」共 53 项，有没过的" in log, "应保留分片汇总失败行")
+    chk("##[error]Process completed with exit code 1" in log, "应保留 ##[error]")
+    chk("Traceback (most recent call last):" in log, "应保留 Traceback")
+    chk(log.count("\n") + 1 <= 160, "ci.log 总行数应受控：{}".format(log.count("\n") + 1))
+    # 零计数噪音不应进入关键失败行摘录段
+    excerpt_part = log.split("最后 30 行末尾日志：")[0].split("关键失败行摘录：")[-1]
+    chk("0 failed" not in excerpt_part and "0 errors" not in excerpt_part, "0 failed/0 errors 不应进摘录")
+    chk("关键失败行摘录：" in log and "最后 30 行末尾日志：" in log, "应分段输出摘录与末尾日志")
+    # 末尾日志应含最后一行
+    chk("0 errors" in log.split("最后 30 行末尾日志：")[-1], "末尾日志应含末尾行")
+    # 空日志回退
+    out2 = os.path.join(r, "_tmp", "factory", "cife2-ci", "out-ci")
+    os.makedirs(out2, exist_ok=True)
+    pump.ci_write_failure_log(out2, "FAIL", "boom", "102", [], "failure", "")
+    log2 = open(os.path.join(out2, "ci.log"), encoding="utf-8").read()
+    chk("最后 100 行核心日志：" in log2, "空日志应回退末 100 行：{}".format(log2))
+    # 短纯文本日志回退
+    out3 = os.path.join(r, "_tmp", "factory", "cife3-ci", "out-ci")
+    os.makedirs(out3, exist_ok=True)
+    pump.ci_write_failure_log(out3, "FAIL", "boom", "103", [], "failure", "assertion failed")
+    log3 = open(os.path.join(out3, "ci.log"), encoding="utf-8").read()
+    chk("最后 100 行核心日志：" in log3 and "assertion failed" in log3, "短日志应回退末 100 行：{}".format(log3))
+
+
+def test_ci_fail_markers():
+    r = repo("cifm")
+
+    def ci_log(tag, log_lines):
+        out = os.path.join(r, "_tmp", "factory", "cifm-" + tag + "-ci", "out-ci")
+        os.makedirs(out, exist_ok=True)
+        pump.ci_write_failure_log(out, "FAIL", "boom", "101", ["check 1"], "failure", "\n".join(log_lines))
+        return read(r, "_tmp/factory/cifm-{}-ci/out-ci/ci.log".format(tag))
+
+    def excerpt(log):
+        """关键失败行摘录段的正文（带省略提示行）；没产生摘录返回 None。"""
+        return log.split("关键失败行摘录：", 1)[1].lstrip("\n").split("\n\n", 1)[0] if "关键失败行摘录：" in log else None
+
+    # ① 自检的真实失败写法埋在离结尾 250 行处：-- ac <模式> -- 转储块头、没过：<详情>、Traceback 末行异常都要进摘录
+    marks = ["-- ac demo --", "Traceback (most recent call last):", '  File "aclib/run.py", line 46, in chk',
+             "没过：真实断言详情", "ValueError: bad"]
+    ex = excerpt(ci_log("deep", marks + ["  过 第 {} 项".format(i) for i in range(250)]))
+    for m in ("-- ac demo --", "没过：真实断言详情", "ValueError: bad"):
+        chk(ex is not None and m in ex, "离结尾 250 行的 {!r} 应进摘录".format(m))
+    for exc in ("KeyError: 'x'", "RuntimeError: boom", "SystemExit: 退出 1"):
+        chk(excerpt(ci_log("exc" + exc[:3], ["noise", exc])) is not None, "Traceback 末行异常 {!r} 应进摘录".format(exc))
+    chk(excerpt(ci_log("half", ["没过:半角冒号详情"])) is not None, "没过:<详情> 应进摘录")
+    # ② 53 行真实单节失败日志：整份没超 CI_LOG_LINES，全文保留，不比只截末尾的旧版看得少
+    real = ["$ ./fac selfcheck --only autocheck"] + ["  过 前面第 {} 项".format(i) for i in range(9)] + [
+        "-- ac ci_log --",
+        "Traceback (most recent call last):",
+        '  File "/home/ubuntu/fac/scripts/selfcheck/aclib/run.py", line 1169, in <module>',
+        '    {"ci_log": test_ci_log}[MODE]()',
+        '  File "/home/ubuntu/fac/scripts/selfcheck/aclib/run.py", line 46, in chk',
+        '    raise SystemExit("没过：" + msg)',
+        "SystemExit: 没过：CI FAIL 应写 FAIL 结果：0 1",
+    ]
+    real += ["  过 中间第 {} 项".format(i) for i in range(53 - len(real) - 2)]
+    real += ["  没过 CI FAIL 留证：out-ci/ci.log 落盘非空", "== 片「autocheck」共 53 项，有没过的（ok 记了 51 项，bad=1）"]
+    chk(len(real) == 53, "夹具应是 53 行：{}".format(len(real)))
+    log = ci_log("real53", real)
+    chk("没过：CI FAIL 应写 FAIL 结果" in log and "完整日志（共 53 行，没超 100 行预算）：" in log, "53 行短日志应整份保留：{}".format(log[:200]))
+    lost = [ln for ln in real if ln not in log]
+    chk(not lost, "53 行短日志比旧版少看了 {} 行，如 {!r}".format(len(lost), lost[:1]))
+    # ③ 非零失败计数照算失败；零计数汇总带着 FAIL/##[error] 字样也不进摘录
+    ex = excerpt(ci_log("counts", ["=== 10 failed, 30 passed ===", "FAILED 20 errors"]))
+    chk(ex is not None and "=== 10 failed, 30 passed ===" in ex and "FAILED 20 errors" in ex, "非零失败计数应进摘录：{}".format(ex))
+    log = ci_log("zero", ["FAIL: 0 failed", "##[error] 0 errors", "FAILED: 0 failed", "0 failed", "0 errors", "0 failures"])
+    chk("关键失败行摘录：" not in log and "最后 100 行核心日志：" in log, "零计数汇总不应进摘录：{}".format(log))
+    # ④ 自检通过行描述里带失败字样：不算失败行，纯通过日志不产生摘录
+    passing = ["  过 某用例：##[error]/Traceback", "  过 ValueError: 的处理", "  过 含 FAILED 字样的替身"]
+    log = ci_log("pass", passing)
+    chk("关键失败行摘录：" not in log and all(ln in log for ln in passing), "通过行带失败字样不应误判成失败：{}".format(log))
+    # ⑤ 真 GitHub Actions <job>\t<step>\t<时间> 前缀：过/没过 都要靠剥前缀才认得出
+    ts = "2026-12-27T15:00:00Z"
+    gha = ["job-a\trun\t" + ts + "   过 描述含 ##[error]"] + ["noise {}".format(i) for i in range(8)] + ["job-b\trun\t" + ts + "   没过：GHA 失败详情"]
+    ex = excerpt(ci_log("gha", gha))
+    chk(ex is not None and gha[-1] in ex, "GHA 前缀后的 没过： 应进摘录：{}".format(ex))
+    chk(ex is not None and "描述含 ##[error]" not in ex, "GHA 前缀后的通过行不应进摘录（要靠剥前缀认出「过」）：{}".format(ex))
+    # ⑥ 3 个作业各 30 条失败、超出摘录预算：按作业轮转都留得下代表行，截断处显式写省略了多少行
+    gha = []
+    for job in ("job-a", "job-b", "job-c"):
+        for i in range(30):
+            gha += [job + "\trun\t" + ts + "   没过：{} 第 {} 条".format(job, i), job + "\trun\t" + ts + "   noise-a", job + "\trun\t" + ts + "   noise-b"]
+    log = ci_log("jobs", gha)
+    body = (excerpt(log) or "").split("\n")
+    notice = [ln for ln in body if "行失败摘录省略" in ln]
+    chk(len(notice) == 1 and re.search(r"^\.\.\.（另有 [1-9][0-9]* 行失败摘录省略）$", notice[0]) is not None, "超预算截断应显式给省略提示行：{}".format(log[-300:]))
+    kept = [ln for ln in body if "行失败摘录省略" not in ln]
+    for job in ("job-a", "job-b", "job-c"):
+        chk(any(ln.startswith(job + "\t") and "没过：" in ln for ln in kept), "多作业超预算时 {} 应留有失败行".format(job))
+    chk(len(kept) <= pump.CI_LOG_LINES - pump.CI_TAIL_LINES, "摘录行数应守预算：{}".format(len(kept)))
+    chk(log.count("\n") + 1 <= pump.CI_LOG_LINES + pump.CI_TAIL_LINES + 15, "多作业 ci.log 总行数应受控：{}".format(log.count("\n") + 1))
+    full = len({j for i, ln in enumerate(gha) if pump._ci_is_failure_line(ln) for j in range(max(0, i - 2), min(len(gha), i + 3))})
+    chk(len(kept) + int(re.search(r"另有 ([0-9]+) 行", notice[0]).group(1)) == full, "省略提示的行数应与实际省掉的一致：{} + {} != {}".format(len(kept), notice[0], full))
 
 def test_ci_cleanup():
     r = repo("ciclean")
@@ -1124,7 +1238,7 @@ def test_push_fail_deterministic():
     chk(os.path.isfile(os.path.join(r, ".factory", "queue", "nf1", "brief.md")), "普通环境失败任务书应回队")
 
 
-{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review, "summary": test_summary, "crithead": test_criteria_heading, "tmo": test_tmo, "decouple": test_decouple, "ci_log": test_ci_log, "ci_cancel": test_ci_cancel, "envfail": test_envfail_guard, "ci_local_log": test_ci_local_log, "ci_cleanup": test_ci_cleanup, "ci_timeout_cancel": test_ci_timeout_cancel, "session_reuse": test_session_reuse, "stop_signals": test_stop_signals, "incr_timeout_batch": test_incr_timeout_batch, "gate_sig_paths": test_gate_sig_paths, "prune_ready_superseded": test_prune_ready_superseded, "plan_checks_ci_stale": test_plan_checks_ci_stale, "plan_checks_group": test_plan_checks_group_kill, "light_resources": test_light_resources, "push_fail": test_push_fail_deterministic}[MODE]()
+{"focus": test_focus, "rounds": test_rounds, "metrics": test_metrics, "review": test_review, "summary": test_summary, "crithead": test_criteria_heading, "tmo": test_tmo, "decouple": test_decouple, "ci_log": test_ci_log, "ci_fail_excerpt": test_ci_fail_excerpt, "ci_fail_markers": test_ci_fail_markers, "ci_cancel": test_ci_cancel, "envfail": test_envfail_guard, "ci_local_log": test_ci_local_log, "ci_cleanup": test_ci_cleanup, "ci_timeout_cancel": test_ci_timeout_cancel, "session_reuse": test_session_reuse, "stop_signals": test_stop_signals, "incr_timeout_batch": test_incr_timeout_batch, "gate_sig_paths": test_gate_sig_paths, "prune_ready_superseded": test_prune_ready_superseded, "plan_checks_ci_stale": test_plan_checks_ci_stale, "plan_checks_group": test_plan_checks_group_kill, "light_resources": test_light_resources, "push_fail": test_push_fail_deterministic}[MODE]()
 print("ok " + MODE)
 PY
 ac_run() { python3 "$T/aclib/run.py" "$H" "$T" "$1" > "$T/ac-$1.out" 2>&1; local r=$?; [ $r = 0 ] || { echo "-- ac $1 --"; cat "$T/ac-$1.out"; }; return $r; }
@@ -1137,6 +1251,8 @@ ac_run crithead; e2=$?
 ac_run tmo; f=$?
 ac_run decouple; g=$?
 ac_run ci_log; h=$?
+ac_run ci_fail_excerpt; he=$?
+ac_run ci_fail_markers; hem=$?
 ac_run ci_cancel; i=$?
 ac_run envfail; j=$?
 ac_run ci_local_log; j2=$?
@@ -1160,6 +1276,8 @@ ok "模板标题 ## 判据（逐条编号；验法：测试/人看）及补充�
 ok "自动生成的验收任务书时限保底 ≥45 分钟（作者 25 分钟→45、审查照旧 25；FAC_ACCEPT_MIN_TMO 环境变量 60 与项目 .factory/config 50 都能覆盖，作者 90→90，上限 180）" $f
 ok "FAC_INCR_CI 与 FAC_INCR_ACCEPT 解耦：FAC_INCR_CI=off 只让 CI 全量、单件验收照走增量，FAC_INCR_ACCEPT=off 只让验收全量、CI 照走增量；项目 .factory/config 写 FAC_INCR_CI/FAC_INCR_ACCEPT/FAC_ACCEPT_MIN_TMO/FAC_TEST_ACCOUNT 都生效且登记在 PROJECT_KEYS" $g
 ok "CI FAIL 留证：out-ci/ci.log 落盘非空含失败作业名、退出状态和末尾日志，result.json 与 why/notes 附 ci.log 路径，临时检查分支清理干净" $h
+ok "CI 失败日志关键摘录：埋入 250 行之前的没过/##[error]/Traceback 等仍保留、总行数<=160、0 failed/0 errors 不误收、空/短日志回退末 100 行" $he
+ok "CI 失败行识别与分桶：离结尾 250 行的 -- ac <模式> -- 转储块头、没过：<详情>、ValueError 等末行异常进摘录；53 行短日志整份保留、不比旧版少看；=== 10 failed, 30 passed === 进而 FAIL: 0 failed、##[error] 0 errors 不进；通过行带 ##[error]/异常字样不误判；GHA <job> 前缀靠剥前缀认出过/没过；3 作业各 30 条失败超预算按作业轮转都留代表行并写明「另有 N 行失败摘录省略」" $hem
 ok "CI 早停释放槽位：审查先判 FAIL 早停 SKIP 时同步调用 gh run cancel <run_id>，不重跑" $i
 ok "作者 envfail 拉回失败护栏：不派下游审查/验收，任务书放回队列并记明拉回失败原因待恢复" $j
 ok "本地增量 CI / FAC_CHECK 失败不写空 ci.log、why/notes 不指向它，只留 check.log" $j2
