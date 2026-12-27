@@ -8,7 +8,7 @@
 | 本机命令行 × verdict 带别的轮的令牌、没带令牌 | 本文件覆盖 |
 | 本机命令行 × VERIFIED 但体检退出码不是 0、没写 | 本文件覆盖 |
 | 本机命令行 × verdict 写了没走到的地图行 | 本文件覆盖 |
-| 本机命令行 × 没走到的地图行写着“与本改动无关”：并成一条；改动碰到了那一行里列着的文件 | `fac selfcheck` 的闸门（续）一节用替身验了，改了先补这里 |
+| 本机命令行 × 没走到的地图行写着“与本改动无关”：并成一条；改动碰到了那一行里列着的文件 | `fac selfcheck` 的闸门（续）一节用替身验了，改了先补这里；验收人自查用 `ctl check-skip`（见下） |
 | 本机命令行 × must-real.txt 在证据子目录里，结论是 NOT_VERIFIED | 本文件覆盖 |
 | 本机命令行 × verdict 写在被验收的工作树 `_tmp/evidence/` | 本文件覆盖 |
 | 本机命令行 × 必走清单机核降级：任务书或工作树里有 `must-walk.json`，而证据里缺机械断言实跑记录、或把必走地图标成跳过，VERIFIED 降 `INCONCLUSIVE` 且 `fac receipt` 拒开 | `scripts/selfcheck/gates2c.sh` 覆盖 |
@@ -25,12 +25,15 @@
 
 ## 怎么操作
 
-先照 `../SKILL.md` 的“启动”建好夹具、`source` 了 `_tmp/verify-factory/env`，并跑过“证据”一节的 `fac accept acc1` 那块（作者工作树 `wt-authorx` 还在）。再放一个照环境变量写 verdict 的假工人，八种 verdict 各派一次：
+先照 `../SKILL.md` 的“启动”建好夹具、`source` 了 `_tmp/verify-factory/env`，并跑过“证据”一节的 `fac accept acc1` 那块（作者工作树 `wt-authorx` 还在）。再放一个照环境变量写 verdict 的假工人。**走查分两层**：先跑「正向快走」三次（都是 VERIFIED 收口，不触发重派，是全量走查的主路径）；「负向用例」五次各自以 INCONCLUSIVE/NOT_VERIFIED 收口、触发泵的自动重跑，只在改动 verdict 解析/自动重跑路径时单跑。公共准备块、正向快走块（及按需执行的负向块）须依次贴进**同一个 shell 会话**运行，不能分三个 shell：后两块要沿用准备块定义的 `one`/`bad`/`n`/`cwd` 和当前目录。
+
+公共准备（两层共用，先跑这一块）：
 
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF:-}" ] && [ -n "${VF_HOME:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
 [ -d "$VF_PROJECT/_tmp/wt-authorx" ] || { echo '先跑“证据”一节的 fac accept 命令块'; exit 1; }
 cd "$VF_PROJECT"
+cwd="$PWD"
 mkdir -p "$VF_HOME/.config/factory/engines"; cat > "$VF_HOME/.config/factory/engines/fakeverdict" <<'E'
 #!/usr/bin/env bash
 # VERIFY_FACTORY_FAKE：验收活的替身，照 $FAKE_V 写 verdict（TOK 换成任务书头部的轮次令牌），不调任何真工人 CLI。
@@ -61,25 +64,48 @@ brief() { mkdir -p "$VF_PROJECT/_tmp/factory/accv$1"; printf '角色：验收\n�
 for i in 1 2 3 4 5 6 7 8; do brief $i; done
 grep -q '^轮次：r[0-9]*-' "$VF_PROJECT/_tmp/factory/accv1/brief.md" 2>/dev/null && { echo "没过：开派前任务书里已有令牌"; bad=$((bad+1)); }   # 没派过之前任务书里还没有令牌
 rm -f "$VF_PROJECT/_tmp/factory/holds/factory-authorx"; rm -rf "$VF_PROJECT/_tmp/wt-authorx/_tmp/evidence"
+```
+
+### 正向快走（happy-path，全量走查的主路径）
+
+三次都以 VERIFIED 一次收口，不触发泵重跑，耗时就是三件假工人活本身：
+
+```bash
 one '== 验收 accv1：VERIFIED' FAKE_V='VERIFIED\n轮次：TOK\n体检：0\n跳过的地图行：无\n'
 grep -q '^轮次：r1-' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" && grep -qx '证据目录：_tmp/evidence/' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" && ! grep -v '^作者工作树：' "$VF_PROJECT/_tmp/factory/accv1/brief.run.md" | grep -q "$VF_PROJECT" || { echo "没过：accv1 任务书头部的令牌、证据目录不对"; bad=$((bad+1)); }   # 任务书头部：令牌、证据目录只写工作树相对路径
-one '记 INCONCLUSIVE：verdict 轮次不对' FAKE_V='VERIFIED\n轮次：r0-别的轮\n体检：0\n'
-one '体检退出码是 2，不是 0' FAKE_V='VERIFIED\n轮次：TOK\n体检：2\n'
-one 'verdict 没写体检的退出码' FAKE_V='VERIFIED\n轮次：TOK\n'
-one '== 验收 accv5：VERIFIED' FAKE_V='VERIFIED\n轮次：TOK\n体检：0\n跳过的地图行：\n- 下单｜小程序入口\n'
-grep -qx '没走到的功能地图行：下单｜小程序入口' "$VF_PROJECT/_tmp/factory/holds/factory-authorx" || { echo "没过：accv5 没走到的地图行没挂上"; bad=$((bad+1)); }
-one '== 验收 accv6：NOT_VERIFIED' FAKE_V='NOT_VERIFIED\n轮次：TOK\n体检：0\n' FAKE_SUB=sub FAKE_REAL='真机上点一次下单'
-grep -qx '真机上点一次下单' "$VF_PROJECT/_tmp/factory/holds/factory-authorx" || { echo "没过：accv6 must-real 没挂上"; bad=$((bad+1)); }   # 结论不是 VERIFIED、must-real.txt 在子目录里：照挂
+# 写了没走到的地图行：照收 VERIFIED，挂一条“没走到的功能地图行”
+one '== 验收 accv2：VERIFIED' FAKE_V='VERIFIED\n轮次：TOK\n体检：0\n跳过的地图行：\n- 下单｜小程序入口\n'
+grep -qx '没走到的功能地图行：下单｜小程序入口' "$VF_PROJECT/_tmp/factory/holds/factory-authorx" || { echo "没过：accv2 没走到的地图行没挂上"; bad=$((bad+1)); }
+# verdict 写在被验收的工作树：搬进证据目录，照收 VERIFIED；这份 verdict 留给后面 accv8 当“上一轮的旧令牌”
 one '已搬进证据目录' FAKE_V='VERIFIED\n轮次：TOK\n体检：0\n' FAKE_WHERE="$VF_PROJECT/_tmp/wt-authorx"
-grep -q '== 验收 accv7：VERIFIED' "$VF_EV/verdict7.txt" || { echo "没过：accv7 没判 VERIFIED"; bad=$((bad+1)); }
-one '记 INCONCLUSIVE' FAKE_V=   # 上一轮留在被验收的工作树里的 verdict（旧令牌）：这一轮没写 verdict，不能拿它顶
+grep -q '== 验收 accv3：VERIFIED' "$VF_EV/verdict3.txt" || { echo "没过：accv3 没判 VERIFIED"; bad=$((bad+1)); }
+[ "$bad" = 0 ] || { echo "正向快走没过：$bad 条检查失败"; false; }
+```
+
+### 负向用例（隔离单跑，别混进全量走查的主泵循环）
+
+**仅在改动 verdict 解析/自动重跑路径时单跑这一节。**每条负例都判 INCONCLUSIVE/NOT_VERIFIED：泵按“没出结论”自动重派 2 次、第 3 次才收口，一条负例顶三次派工；巡园 #40 实测把负例混进主泵循环时本页全量实跑耗到 1075 秒。全量走查里跑完正向快走就停，负例留到改动相关路径时单独跑。这一节假定正向快走已跑过（accv8 拿 accv3 留在 `wt-authorx` 的旧令牌 verdict 当反例）。
+
+```bash
+# 带别的轮令牌：记 INCONCLUSIVE，原因“verdict 轮次不对”
+one '记 INCONCLUSIVE：verdict 轮次不对' FAKE_V='VERIFIED\n轮次：r0-别的轮\n体检：0\n'
+# VERIFIED 但体检退出码是 2，不是 0
+one '体检退出码是 2，不是 0' FAKE_V='VERIFIED\n轮次：TOK\n体检：2\n'
+# verdict 没写体检的退出码
+one 'verdict 没写体检的退出码' FAKE_V='VERIFIED\n轮次：TOK\n'
+# NOT_VERIFIED 加子目录里的 must-real.txt：照挂
+one '== 验收 accv7：NOT_VERIFIED' FAKE_V='NOT_VERIFIED\n轮次：TOK\n体检：0\n' FAKE_SUB=sub FAKE_REAL='真机上点一次下单'
+grep -qx '真机上点一次下单' "$VF_PROJECT/_tmp/factory/holds/factory-authorx" || { echo "没过：accv7 must-real 没挂上"; bad=$((bad+1)); }   # 结论不是 VERIFIED、must-real.txt 在子目录里：照挂
+# 上一轮留在被验收的工作树里的 verdict（旧令牌）：这一轮没写 verdict，不能拿它顶
+one '记 INCONCLUSIVE' FAKE_V=
 grep -q 'verdict 轮次不对' "$VF_EV/verdict8.txt" || { echo "没过：accv8 没说轮次不对"; bad=$((bad+1)); }
-for i in 2 3 4 8; do ! grep -q "== 验收 accv${i}：VERIFIED" "$VF_EV/verdict$i.txt" || { echo "第 $i 次不该判 VERIFIED"; bad=$((bad+1)); }; done
+for i in 4 5 6 8; do ! grep -q "== 验收 accv${i}：VERIFIED" "$VF_EV/verdict$i.txt" || { echo "第 $i 次不该判 VERIFIED"; bad=$((bad+1)); }; done
 mkdir -p "$FACTORY_ROOT/_tmp/evidence"; cp "$VF_EV"/verdict*.txt "$VF_EV"/verdict*.pump "$FACTORY_ROOT/_tmp/evidence/"
+[ "$bad" = 0 ] || echo "负向用例没过：$bad 条检查失败"
 [ "$bad" = 0 ]
 ```
 
-新加工人后必须先跑一次 `fac start` 刷新 M2 工人指纹（块里 `chmod` 之后那一步），否则 `fac add` 会被 M2 闸拦（退出 `78`，说“工人能用还没核过”）；`fac start` 带的 `FAC_ENGINES` 要和后面 `one()` 里的一致。八次依次是：照规矩写的 VERIFIED；带别的轮令牌的；体检退出码 2；没写体检；写了没走到的地图行（照收 VERIFIED，挂一条“没走到的功能地图行”）；NOT_VERIFIED 加子目录里的 `must-real.txt`（照挂）；verdict 写在被验收的工作树（搬进证据目录，照收 VERIFIED）；上一轮留在那里的 verdict 顶不了这一轮。块末 `[ "$bad" = 0 ]` 通过才算过。
+新加工人后必须先跑一次 `fac start` 刷新 M2 工人指纹（公共准备块里 `chmod` 之后那一步），否则 `fac add` 会被 M2 闸拦（退出 `78`，说“工人能用还没核过”）；`fac start` 带的 `FAC_ENGINES` 要和后面 `one()` 里的一致。正向快走三次依次是：照规矩写的 VERIFIED；写了没走到的地图行（照收 VERIFIED，挂一条“没走到的功能地图行”）；verdict 写在被验收的工作树（搬进证据目录，照收 VERIFIED）。负向用例五次依次是：带别的轮令牌的；体检退出码 2；没写体检；NOT_VERIFIED 加子目录里的 `must-real.txt`（照挂）；上一轮留在那里的 verdict 顶不了这一轮。正向快走块和负向块末尾的 `[ "$bad" = 0 ]` 通过才算过；失败时会打出错误计数并以非 0 收口。
 
 ## 容易看错的地方
 
@@ -87,3 +113,4 @@ mkdir -p "$FACTORY_ROOT/_tmp/evidence"; cp "$VF_EV"/verdict*.txt "$VF_EV"/verdic
 - 挂上的条件在 `_tmp/factory/holds/<分支名>`（合并前）和同目录的 `.release`（发版前）；一块跑完要再看一眼：逐条挂的地图行带“没走到的功能地图行：”前缀（改动碰到地图里列着的文件的，后面点着“改动碰到了 <文件>”），写着无关的只有一条“验收人判定无关的地图行（N 行）：…”，`must-real.txt` 的行原样。不兑现，`fac land` 不合合并前那类，`fac ready` 拦发版前那类。
 - 证据一律写工作树 `_tmp/evidence/`（相对路径，不写主控机绝对路径）；本机、沙箱、远端、插件一样，拉回时带回，`fac accept` 收尾搬进证据目录。证据没拉回、拉回来了但没有这一轮的 verdict、verdict 轮次不对是三种结果。
 - `--separate-git-dir` 仓（`.git` 是文件、指向外部 git 目录）下 `fulltest.project_root` 仍解析到真主工作树而不是 gitdir 上一级，所以验收收尾后看水位线的 `fac hook stop` 与 `fac health` 照常命中主工作树那份记录；这条由 `scripts/selfcheck/wakehook.sh` 23b 样本（真仓夹具）覆盖。
+- 写“与本改动无关”前先过 `ctl check-skip`：`bash .agents/skills/verify-factory/ctl check-skip <factory 工作树> <verdict 文件> [基准提交]` 只读交叉核对——抽出 verdict「跳过的地图行：」段里标着“无关”的行，取行内点名的仓内相对路径（含 `./foo.txt` 和 `scripts/*.py` 这类通配）与任意扩展名裸文件名（按 basename 比对，`only.txt` 能命中 `sub/only.txt`）；行里写地图行名（如 `fac fulltest：…`）或地图文件名（如 `cli-health.md`）时，对照 `.agents/skills/verify-factory/features/README.md` 找到条目及 `features/<名>.md`，把地图页本身、地图行和说明正文点名的仓内脚本/文件一起核。对照 `git diff --name-only <基准>...HEAD`（缺省按 `.factory/config` 的 `FAC_BASE` 依次试 `origin/<FAC_BASE>`、`<FAC_BASE>`、`origin/beta`、`origin/main`、`beta`、`main`，取第一个存在基线与 HEAD 的 merge-base；无共同祖先或已在主线尖端回退 `HEAD^`，无父提交降级 `diff-tree --root`，工作区/索引/未跟踪的一并算进；输出写明本次范围和改动文件数）的改动文件列表；任一命中就点名冲突行、地图页和命中文件退 1，全不冲突退 0，“无”/空段直接退 0。命中了就把那条改成具体走法，别标无关。

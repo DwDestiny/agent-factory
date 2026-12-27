@@ -7,6 +7,7 @@
 | 本机命令行 × `fac split` 读项目拆活 skill 并输出七步要点 | 本文件覆盖 |
 | 项目 `.agents/skills/split-<项目>/SKILL.md` × 4 KB 体积告警、入队联动 | 本文件覆盖 |
 | 项目 `.factory/brief-check.sh` × `fac add` 入队前硬检查、超时与报错透出 | 本文件覆盖 |
+| 本机命令行 × `fac add` 拆活硬闸：缺省单活上限 600 行（`DEFAULT_SPLIT_MAX_LINES=600`，`FAC_SPLIT_MAX_LINES` 可配）与地盘 10 项（`FAC_SPLIT_MAX_SCOPES`），超额退 2 不进队列 | 本文件覆盖 |
 | 园丁巡园模板 × 末尾固定「升硬拦 / 进拆活 / 进验收」三栏 | 本文件覆盖 |
 | 质量信号 × 按 `accepts.tsv` 失败集合去重叫醒 | 本文件覆盖 |
 | 真项目里由主控写出的项目专属拆活 skill 质量 | 替身盖不住，要真实项目复验 |
@@ -52,3 +53,4 @@ HOME="$VF_HOME" FAC_HOME="$VF_HOME/.config/factory" XDG_CONFIG_HOME="$VF_HOME/.c
 - 园丁巡园末尾必须有三栏（升硬拦 / 进拆活 / 进验收），不是可选的总结；三栏指向 `.factory/brief-check.sh` 或验收 `ctl`、`.agents/skills/split-<项目>/SKILL.md`、已有 `.agents/skills/verify-<项目>/`。
 - `fac split` 只读不写；拆活 skill 是项目自己维护的文档，模板在 `assets/examples/split-skill.md`，不在工厂仓库里替项目生成第二套验收 skill。
 - 质量叫醒只有在 `accepts.tsv` 里出现新的非 `VERIFIED` 失败集合才再叫，只新增 `VERIFIED` 或满 1 小时不重复刷屏。
+- 拆活硬闸在 `.factory/brief-check.sh` 之前生效（`pump` 的入队流程调 `flow.split_gate_result`，只拦作者/设计角色）：`预估：` 行数超过上限或 `地盘：` 列超过 10 项都退 2 不进队列、不留空目录，提示按 `fac split --graph` 拆成零重叠并行子件；任务书头部写 `绕过：任务过大 <理由>` 且 `FAC_SPLIT_ALLOW_BYPASS` 未禁止时放行并记 `bypass.tsv`（绝不静默放行；`FAC_SPLIT_ALLOW_BYPASS` 只认未设或 on/1/true/yes，其余取值 fail-closed 禁止绕闸）。上限可配：`FAC_SPLIT_MAX_LINES`（缺省 `DEFAULT_SPLIT_MAX_LINES=600`）、`FAC_SPLIT_MAX_SCOPES`（缺省 10）；项目 `.factory/config` 写这两个键经 `places.PROJECT_KEYS` 生效。回归在 `./fac selfcheck --only flow`（E1 硬闸③④⑤、f24）。
