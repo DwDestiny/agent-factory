@@ -339,14 +339,14 @@ for dp,ds,fs in os.walk(sys.argv[2]):
         if d == ".factory": p = os.path.realpath(os.path.join(dp, d)); p != own and not os.path.isfile(os.path.join(dp, "scripts", "fac")) and print(os.path.basename(os.path.dirname(p)))
 PYN
 cat "$HOME/.config/factory/project-terms" 2>/dev/null)"
-hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.git --exclude-dir=_tmp --exclude-dir=queue --exclude-dir=pump --exclude=README.md -- "$t" "$H" | cut -c1-120)"; done <<<"$names"
+hit=""; while read -r t; do [ -n "$t" ] && hit+="$(grep -rnIiF --exclude-dir=.git --exclude-dir=_tmp --exclude-dir=_ref --exclude-dir=queue --exclude-dir=pump --exclude=README.md -- "$t" "$H" | cut -c1-120)"; done <<<"$names"
 [ -z "$hit" ]; ok "没有项目专属的名字 $hit" $?
 # 验收要不要界面是二选一（任务书 需要：界面验收/无界面，或项目 .factory/config 写 FAC_UI=yes|no）；本仓库自己是纯命令行，写 FAC_UI=no 声明，验收任务书不用每份都写（负向核对：拿掉那一行，红）
 selfui="$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import placing; print(placing.ui_need(sys.argv[1],sys.argv[1]+"/_tmp/no-such-brief.md","验收")[0])' "$H" 2>&1)"; [ "$selfui" = False ]; ok "本仓库 .factory/config 写了 FAC_UI=no：纯命令行，任务书没写时自己的验收不要界面" $?
-miss=""; for p in $(grep -rohE '(references|scripts|assets)/[a-z/-]+\.(md|sh)' "$H" --include=*.md --exclude-dir=_tmp --exclude-dir=queue --exclude-dir=pump | sort -u); do [ -e "$H/$p" ] || miss+="$p "; done
+miss=""; for p in $(grep -rohE '(references|scripts|assets)/[a-z/-]+\.(md|sh)' "$H" --include=*.md --exclude-dir=_tmp --exclude-dir=_ref --exclude-dir=queue --exclude-dir=pump | sort -u); do [ -e "$H/$p" ] || miss+="$p "; done
 [ -z "$miss" ]; ok "引用的文件都在 $miss" $?
 # 文里写的 fac 命令：只认独立的 fac <子命令>（前面是行首、空白、反引号、引号、括号等；scripts/fac append_cost 这类路径前的斜杠、字母数字连字符下划线都不算），再查 scripts/fac 的 case 分支有没有
-fac_doc_cmds() { grep -rhoE '(^|[^/[:alnum:]_-])fac [a-z]+' "$1" --include=*.md --exclude-dir=_tmp --exclude-dir=queue --exclude-dir=pump | awk '{print $NF}' | sort -u; }
+fac_doc_cmds() { grep -rhoE '(^|[^/[:alnum:]_-])fac [a-z]+' "$1" --include=*.md --exclude-dir=_tmp --exclude-dir=_ref --exclude-dir=queue --exclude-dir=pump | awk '{print $NF}' | sort -u; }
 miss=""; for c in $(fac_doc_cmds "$H"); do grep -qE "^([a-z]+\|)*$c(\|[a-z]+)*\)" "$H/scripts/fac" || [ "$c" = selfcheck ] || [ "$c" = help ] || miss+="$c "; done   # help 不走 case 分支（上面直接打印 SKILL.md 的命令一节）
 [ -z "$miss" ]; ok "文里写的 fac 命令都存在 $miss" $?
 tdoc="$(mktemp -d)"; printf '%s\n' '跑 `fac nosuchcmd` 要抓出来' '看 scripts/fac append_cost 和 ./fac append_cost 不算' '独立行首 fac nosuchtwo' '正常写 `fac fulltest`、"(fac status)"' > "$tdoc/t.md"
@@ -354,7 +354,7 @@ tgot="$(fac_doc_cmds "$tdoc" | tr '\n' ' ')"; tmiss=""; for c in $(fac_doc_cmds 
 rm -rf "$tdoc"
 [ "$tgot" = "fulltest nosuchcmd nosuchtwo status " ] && [ "$tmiss" = "nosuchcmd nosuchtwo " ]; ok "fac 命令检查正反校验：路径里 scripts/fac 函数名不算，独立写的 fac nosuchcmd / nosuchtwo 照抓（命中：${tgot}；不存在：${tmiss}）" $?
 # 文里写的 fac ui <子命令>（新37）：二级子命令也在 scripts/ui/ 下有同名入口（.py 或 .mjs），measure.js 这种别的后缀不算；含 .factory/plan/ 与 .factory/versions.md
-fac_ui_doc_cmds() { grep -rhoE '(^|[^/[:alnum:]_-])fac ui [A-Za-z0-9_-]+' "$1" --include=*.md --exclude-dir=_tmp --exclude-dir=queue --exclude-dir=pump | awk '{print $NF}' | sort -u; }
+fac_ui_doc_cmds() { grep -rhoE '(^|[^/[:alnum:]_-])fac ui [A-Za-z0-9_-]+' "$1" --include=*.md --exclude-dir=_tmp --exclude-dir=_ref --exclude-dir=queue --exclude-dir=pump | awk '{print $NF}' | sort -u; }
 miss=""; for c in $(fac_ui_doc_cmds "$H"); do [ -f "$H/scripts/ui/$c.py" ] || [ -f "$H/scripts/ui/$c.mjs" ] || miss+="$c "; done
 [ -z "$miss" ]; ok "文里写的 fac ui 二级子命令都在 scripts/ui/<子命令>.py 或 .mjs $miss" $?
 tu="$(mktemp -d)"; printf '%s\n' '正常写 `fac ui shots` 和 `fac ui gate`' '插回的 `fac ui measure` 要抓出来' '没有的 `fac ui nosuchui` 也抓' '看 scripts/fac ui bogus 和 ./fac ui bogus 不算' '占位写 `fac ui <子命令>` 不算' > "$tu/t.md"
@@ -364,8 +364,8 @@ rm -rf "$tu"
 # 自检开头先把外面带进来的 FAC_ 变量全清掉：派工环境里有 FAC_NO_VERIFIER 这类绕闸的，留着会误红（负向核对：拿掉那行 unset，这条红）
 sed -n '1,8p' "$H/scripts/selfcheck.sh" | grep -q '^unset \${!FAC_@}'; ok "自检开头把 FAC_ 开头的变量全清掉，外面带来的绕闸变量不让自检误红" $?
 
-# 借用别家平台机器的接法不进公开仓库，只放本机插件：仓库里（不含 _tmp、.git，和 .factory 下被忽略的运行日志 pump、queue）出现这些词就红。词拆开拼，守卫自己不能带着它们
-dw=devin; leak="$(grep -rnIiE --exclude-dir=_tmp --exclude-dir=.git --exclude-dir=pump --exclude-dir=queue -- "${dw}-box|${dw}-agent|cloud""-slots|${dw} ssh|${dw} --cloud|云端""位" "$H" | cut -c1-120)"
+# 借用别家平台机器的接法不进公开仓库，只放本机插件：仓库里（不含 _tmp、_ref、.git，和 .factory 下被忽略的运行日志 pump、queue）出现这些词就红。词拆开拼，守卫自己不能带着它们
+dw=devin; leak="$(grep -rnIiE --exclude-dir=_tmp --exclude-dir=_ref --exclude-dir=.git --exclude-dir=pump --exclude-dir=queue -- "${dw}-box|${dw}-agent|cloud""-slots|${dw} ssh|${dw} --cloud|云端""位" "$H" | cut -c1-120)"
 [ -z "$leak" ]; ok "仓库里没有借用别家平台机器的专属接法（类型名、旧登记文件、命令、说法都不出现）$leak" $?
 readme_bad=""; readme_n=0
 for f in "$H"/README*.md; do [ -f "$f" ] || continue
@@ -376,8 +376,57 @@ done
 [ "$readme_n" -ge 1 ] && [ -z "$readme_bad" ]; ok "README 图片地址没夹中文，安装命令在最前面（扫描 ${readme_n} 份 README*.md）$readme_bad" $?
 
 # 标准 skill 结构：正文 SKILL.md，脚本进 scripts/，流程进 references/，模板和图片进 assets/
-miss=""; for p in "$H"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|CONTRIBUTING.md|SECURITY.md|CODE_OF_CONDUCT.md|CITATION.cff|package.json|fac|scripts|references|assets|agents|site|_tmp|.factory) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
-[ -z "$miss" ]; ok "根目录没有乱放的东西 $miss" $?
+# 根目录白名单 + _ref 不能进 Git：$1 仓库根；白名单外的杂文件或 _ref 被 git 跟踪都算红（打印原因、退出 1）
+root_ok() {
+  local h="$1" p miss="" tracked=""
+  for p in "$h"/*; do case "${p##*/}" in SKILL.md|README*.md|AGENTS.md|CHANGELOG.md|NOTICE.md|LICENSE|CONTRIBUTING.md|SECURITY.md|CODE_OF_CONDUCT.md|CITATION.cff|package.json|fac|scripts|references|assets|agents|site|_tmp|_ref|.factory) ;; *) [ -L "$p" ] || miss+="${p##*/} ";; esac; done
+  tracked="$(git -C "$h" ls-files -- _ref 2>/dev/null)" || tracked="git 查询失败"
+  if [ -n "$miss" ] || [ -n "$tracked" ]; then printf '%s%s' "$miss" "${tracked:+_ref 被 Git 跟踪：$tracked }"; return 1; fi
+  return 0
+}
+root_msg="$(root_ok "$H" 2>&1)"; root_rc=$?
+[ "$root_rc" = 0 ]; ok "根目录没有乱放的东西 $root_msg" $?
+
+# 临时仓正反核对：未跟踪 _ref（含不跨平台样例 .sh 与 must-walk.json）时根目录白名单、orphans/portability/boundary/repo-check 全放行；
+# 根目录多出白名单外杂文件，或把 _ref 里文件 git add 进索引时，对应校验必红；非 git 回退遍历也不扫 _ref
+ref_case() {
+  local d bd r_setup r_root r_orph r_port r_bnd r_repo r_stray r_track r_repo_track r_nf r=1
+  d="$(mktemp -d)"; bd="$(mktemp -d)"; mkdir -p "$bd/scripts"
+  cp "$H/scripts/boundary.py" "$bd/scripts/boundary.py"; printf '# 上限：0\n' > "$bd/scripts/boundary.allow"
+  python3 - "$d" <<'PYREF'
+import os, subprocess, sys
+d = sys.argv[1]
+def w(rel, s):
+    p = os.path.join(d, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as fh:
+        fh.write(s)
+w("README.md", "# 临时仓\n\n" + "这是临时目录白名单核对用的说明。" * 20 + "\n")
+w("_ref/sample.sh", "#!/usr/bin/env bash\n" + "map" + "file -t lines < f\n" + "TOKEN=gh" + "p_" + "A" * 36 + "\n")
+w("_ref/fulltest/must-walk.json", '{"items": []}\n')
+subprocess.run(["git", "-C", d, "init", "-q"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+subprocess.run(["git", "-C", d, "add", "README.md"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+PYREF
+  r_setup=$?
+  root_ok "$d" >/dev/null 2>&1; r_root=$?
+  python3 "$H/scripts/orphans.py" "$d" >/dev/null 2>&1; r_orph=$?
+  python3 "$H/scripts/portability.py" "$d" --only _ref/sample.sh >/dev/null 2>&1; r_port=$?
+  python3 "$bd/scripts/boundary.py" "$d" >/dev/null 2>&1; r_bnd=$?
+  python3 "$H/scripts/repo-check.py" "$d" >/dev/null 2>&1; r_repo=$?
+  : > "$d/stray.txt"
+  root_ok "$d" >/dev/null 2>&1; r_stray=$?
+  rm -f "$d/stray.txt"
+  git -C "$d" add _ref/sample.sh _ref/fulltest/must-walk.json >/dev/null 2>&1
+  root_ok "$d" >/dev/null 2>&1; r_track=$?
+  python3 "$H/scripts/repo-check.py" "$d" >/dev/null 2>&1; r_repo_track=$?
+  rm -rf "$d/.git"
+  python3 "$H/scripts/repo-check.py" "$d" --json >/dev/null 2>&1; r_nf=$?
+  rm -rf "$d" "$bd"
+  if [ "$r_setup" = 0 ] && [ "$r_root" = 0 ] && [ "$r_orph" = 0 ] && [ "$r_port" = 0 ] && [ "$r_bnd" = 0 ] && [ "$r_repo" = 0 ] && [ "$r_stray" != 0 ] && [ "$r_track" != 0 ] && [ "$r_repo_track" != 0 ] && [ "$r_nf" = 0 ]; then r=0; fi
+  [ "$r" = 0 ] || echo "临时仓 _ref 核对：setup=$r_setup root=$r_root orphans=$r_orph portability=$r_port boundary=$r_bnd repo=$r_repo stray=$r_stray tracked=$r_track repo_tracked=$r_repo_track fallback=$r_nf"
+  ok "临时仓 _ref 正反核对：未跟踪 _ref（含不跨平台样例 .sh 与 must-walk.json）时根目录白名单、orphans/portability/boundary/repo-check 全放行；根目录杂文件或 _ref 入索引时对应校验必红，非 git 回退也不扫 _ref" $r
+}
+ref_case
 
 grep -q '"darwin"' "$H/package.json" && grep -q darwin "$H/scripts/install.mjs"; ok "安装配置和说明里支持的系统一致" $?
 python3 - "$H/scripts/selfcheck.sh" <<'PY'

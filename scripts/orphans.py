@@ -19,7 +19,7 @@ if not os.path.isdir(args[0]):
     sys.exit(2)
 
 root = Path(args[0]).resolve()
-skip = {".git", "_tmp", "node_modules", "__pycache__"}   # 字节码缓存是跑出来的，不进 Git
+skip = {".git", "_tmp", "_ref", "node_modules", "__pycache__"}   # _tmp/_ref 是运行时目录，字节码缓存也不进 Git
 files = []
 for dp, dirs, fns in os.walk(root):
     at_fac = Path(dp) == root / ".factory"

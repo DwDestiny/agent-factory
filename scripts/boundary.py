@@ -10,7 +10,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ALLOW = "boundary.allow"
-SKIP = {".git", "_tmp", "node_modules", "__pycache__", "images"}
+SKIP = {".git", "_tmp", "_ref", "node_modules", "__pycache__", "images"}
 
 RULES = [   # 编号、正则、怎么改
     ("raw-delete", re.compile(r"(?<![\w-])rm\s+-[A-Za-z]*r[A-Za-z]*\b[^\n]*(?:\$wt|\$out|\$FD|\$ev|\$w\b|\$nd|\$jt|_tmp|\.factory|worktree|deliver|evidence|wt-|out-|\$src|\$R\b)"),
