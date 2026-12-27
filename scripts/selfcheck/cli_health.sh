@@ -1305,14 +1305,15 @@ bc_brief "scripts/pump.py" 55 "echo ok" "改造共享队列写入。" n1; x="$(b
 bc_brief "scripts/pump.py" 55 "echo ok" "改造共享队列写入，先列谁还扫和消费方。" n2; x="$(bc_run "$BCS" n2)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n2.out" ] && [ ! -s "$T/bc_n2.err" ]; } || bc2_bad=1
 bc_brief "scripts/report.py" 55 "echo ok" "新增 cooldown/freea.solo-trial 旁支文件。" n3; x="$(bc_run "$BCS" n3)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n3.out" ] && has "$(cat "$T/bc_n3.err")" '非标准旁支文件 cooldown/freea.solo-trial' && has "$(cat "$T/bc_n3.err")" '扫描方'; } || bc2_bad=1
 bc_brief "scripts/report.py" 55 "echo ok" "新增 cooldown/freea.solo-trial 旁支文件，扫描方要排除。" n4; x="$(bc_run "$BCS" n4)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n4.out" ] && [ ! -s "$T/bc_n4.err" ]; } || bc2_bad=1
-bc_brief "scripts/fac" 55 "./fac selfcheck --only pstep" "普通改动。" n5; x="$(bc_run "$BCS" n5)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n5.out" ] && has "$(cat "$T/bc_n5.err")" '自检节 pstep 分片表估时 315 秒（>=240）' && has "$(cat "$T/bc_n5.err")" '整节只跑 1 遍'; } || bc2_bad=1
+read -r slow_sec slow_est <<< "$(sc_slow_shard)"
+bc_brief "scripts/fac" 55 "./fac selfcheck --only ${slow_sec}" "普通改动。" n5; x="$(bc_run "$BCS" n5)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n5.out" ] && has "$(cat "$T/bc_n5.err")" "自检节 ${slow_sec} 分片表估时 ${slow_est} 秒（>=240）" && has "$(cat "$T/bc_n5.err")" '整节只跑 1 遍'; } || bc2_bad=1
 bc_brief "scripts/fac" 55 "echo ok" "拆活硬闸仍按 ≤800 行写。" n6; x="$(bc_run "$BCS" n6)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n6.out" ] && has "$(cat "$T/bc_n6.err")" '拆活硬闸上限写成 800 行' && has "$(cat "$T/bc_n6.err")" 'DEFAULT_SPLIT_MAX_LINES 是 600'; } || bc2_bad=1
 bc_brief "scripts/fac" 55 "echo ok" "拆活硬闸按 ≤600 行写。" n7; x="$(bc_run "$BCS" n7)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n7.out" ] && [ ! -s "$T/bc_n7.err" ]; } || bc2_bad=1
 bc_brief "scripts/fac" 55 "echo ok" "拆活硬闸按 ≤600 行写。" n8; x="$(bc_run "$BCL" n8)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n8.out" ] && has "$(cat "$T/bc_n8.err")" '拆活硬闸上限写成 600 行' && has "$(cat "$T/bc_n8.err")" 'DEFAULT_SPLIT_MAX_LINES 是 450'; } || bc2_bad=1
 bc_brief "scripts/fac" 55 "echo ok" "拆活硬闸按 ≤450 行写。" n9; x="$(bc_run "$BCL" n9)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n9.out" ] && [ ! -s "$T/bc_n9.err" ]; } || bc2_bad=1
 bc_brief "scripts/fac" 55 "echo ok" "普通改动。" n10; x="$(bc_run "$BCN" n10)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_n10.out" ] && ! has "$(cat "$T/bc_n10.err")" 'NameError' && ! has "$(cat "$T/bc_n10.err")" 'Traceback'; } || bc2_bad=1
 [ "$bc2_bad" = 0 ] || { echo "--brief-check 新96/新27/新92 哪条红了--"; for f in "$T"/bc_n*.out "$T"/bc_n*.err; do [ -s "$f" ] && { echo "# $f"; cut -c1-220 "$f"; }; done; }
-ok "v015b2-garden-hardening：brief-check 新96 地盘触及 scripts/pump.py 未写消费方、新增 cooldown/*.solo-trial 未写扫描方都只往 stderr 提醒不拦，写清谁还扫/扫描方/排除后不提醒；新27 判据点名估时 315 秒的 pstep 提醒先单跑新用例且整节只跑 1 遍；新92 拆活硬闸误写 ≤800 行提醒真实 DEFAULT_SPLIT_MAX_LINES=600，写 600 不提醒；flow.py 写成 450 的夹具里写 600 提醒真实常量 450、写 450 不提醒；无 common.sh 且任务书带时限退 0 不抛 NameError/Traceback" "$bc2_bad"
+ok "v015b2-garden-hardening：brief-check 新96 地盘触及 scripts/pump.py 未写消费方、新增 cooldown/*.solo-trial 未写扫描方都只往 stderr 提醒不拦，写清谁还扫/扫描方/排除后不提醒；新27 判据点名估时 ≥240 秒的慢节（按 common.sh 动态取 ${slow_sec} ${slow_est} 秒）提醒先单跑新用例且整节只跑 1 遍；新92 拆活硬闸误写 ≤800 行提醒真实 DEFAULT_SPLIT_MAX_LINES=600，写 600 不提醒；flow.py 写成 450 的夹具里写 600 提醒真实常量 450、写 450 不提醒；无 common.sh 且任务书带时限退 0 不抛 NameError/Traceback" "$bc2_bad"
 rm -rf "$BC"
 
 # 34. v015b2-garden-gates：fac ci . 不再拼 _tmp/.，报“主检出不支持”并提示 fac ci check 退 2；fac repo 多余目录参数退 2 并指路，--help/--json 等选项照旧透传

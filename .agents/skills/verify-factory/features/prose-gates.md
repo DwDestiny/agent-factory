@@ -36,7 +36,7 @@ bash "$FACTORY_ROOT/.factory/brief-check.sh" "$VF_EV/alias-empty.md" 作者 作�
 bash "$FACTORY_ROOT/scripts/verify-check.sh" "$FACTORY_ROOT/.agents/skills/verify-factory"
 ```
 
-完整回归：`./fac selfcheck --only gates_hard`（git-guard 对真 git、拦下后改动真没被丢、brief-check 与任务书材料/判据硬拦、verify-check 正反样本）与 `./fac selfcheck --only forms`（`scripts/forms.py` 判据别名节、箭头空格容错、空判据/非法验法必报）；`--only` 节名检查在 `./fac selfcheck --only pstep`。负向核对：去掉别名节、把 `A→B` 改回要求两侧空格、去掉空判据拦截或 `--only` 节名核验时对应断言变红。
+完整回归：`./fac selfcheck --only gates_hard`（git-guard 对真 git、拦下后改动真没被丢、brief-check 与任务书材料/判据硬拦、verify-check 正反样本）与 `./fac selfcheck --only forms`（`scripts/forms.py` 判据别名节、箭头空格容错、空判据/非法验法必报）；`--only` 节名检查在 `./fac selfcheck --only pstep_b`；慢节估时提醒由 `./fac selfcheck --only cli_health` 按 `common.sh` 分片表实时估时核对（不写死秒数）。负向核对：去掉别名节、把 `A→B` 改回要求两侧空格、去掉空判据拦截或 `--only` 节名核验时对应断言变红。
 
 ## 容易看错的地方
 

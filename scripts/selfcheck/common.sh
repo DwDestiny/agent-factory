@@ -261,7 +261,7 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "11	places.sh	66" \
     "12	+places.sh sched.sh	332" \
     "13	+places.sh +schedproj.sh +rb.sh pump.sh	265" \
-    "14	pstep.sh	315" \
+    "14	pstep.sh	253" \
     "15	dloop.sh	67" \
     "16	queue.sh	83" \
     "17	pick.sh	76" \
@@ -287,7 +287,23 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "37	+places.sh sched_c.sh	330" \
     "38	proto.sh	25" \
     "39	codegraph.sh	20" \
-    "40	+places.sh +schedproj.sh +rb.sh pump_b.sh	290"
+    "40	+places.sh +schedproj.sh +rb.sh pump_b.sh	290" \
+    "41	pstep_b.sh	225"
+}
+
+sc_slow_shard() {   # 慢自检节（分片表估时 >=240 秒）：优先 pstep；它降到 <240 就取表里首个 >=240 的节。输出“节名 估时”，给提醒用例按真实表核对
+  sc_shards | awk -F'\t' '
+    { n=split($2, a, " "); rep=""
+      for (i=1; i<=n; i++) if (a[i] !~ /^\+/) { rep=a[i]; break }
+      sub(/\.sh$/, "", rep); est=$3+0
+      if (rep=="pstep") { pname=rep; pest=est }
+      if (slow=="" && est>=240) { slow=rep; slowest=est }
+    }
+    END {
+      if (pest>=240) print pname, pest
+      else if (slow!="") print slow, slowest
+      else print pname, pest
+    }'
 }
 
 sc_wrap() {   # 每片的结尾：计数守卫、这一片的合计，再给调度器写状态文件（没写上就是中途崩了，调度器算没过）
