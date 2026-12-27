@@ -1449,3 +1449,40 @@ a=$?
 [ "$r" = 0 ] || { echo "--report cooldown fallback a=$a--"; cat "$T/reportcd.out"; }
 ok "v015b2-garden-hardening：report.py quota_mod=None 兜底扫 cooldown/ 时 freea.solo-trial 与 opencode.free-streak 不被列为工人，日志/隐藏/.tmp/软链接也不算，真工人 freea 照常列出" "$r"
 rm -rf "$RCD"
+
+# 41. v015b3-plan-bucket：.factory/brief-check.sh plan 桶 < 500 B 预警正反 + 撤修必红
+BCP="$T/bcp"; BCPB="$BCP/big"; BCPS="$BCP/small"; BCPX="$BCP/mut"
+for p in "$BCPB" "$BCPS" "$BCPX"; do
+  mkdir -p "$p/.factory" "$p/scripts/selfcheck" "$p/references/plan" "$p/assets/templates/plan"
+  cp "$H/.factory/brief-check.sh" "$p/.factory/"; cp "$H/scripts/selfcheck/common.sh" "$p/scripts/selfcheck/"
+  for f in orphans.py boundary.py repo-check.py portability.py; do : > "$p/scripts/$f"; done
+  : > "$p/scripts/selfcheck/partition.py"; : > "$p/scripts/fac"; : > "$p/CHANGELOG.md"; printf 'x\n' > "$p/SKILL.md"
+done
+python3 -c 'import sys; open(sys.argv[1], "w").write("字" * 5200)' "$BCPB/references/plan/big.md"
+python3 -c 'import sys; open(sys.argv[1], "w").write("字" * 5200)' "$BCPX/references/plan/big.md"
+printf 'x\n' > "$BCPS/references/plan/small.md"
+# 撤掉 plan 预警分支做负向核对
+python3 - "$BCPX/.factory/brief-check.sh" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+i = s.find("    # 新26（plan 桶）")
+j = s.find("    # 新92", i)
+assert i >= 0 and j > i
+s = s[:i] + s[j:]
+open(p, "w").write(s)
+PY
+BC="$BCP"
+bc_brief() { printf '角色：作者\n工作树：_tmp/wt-x\n地盘：%s\n预估：10 分 20 行\n需要：无界面\n时限：%s 分钟\n\n# 任务\n\n%s\n\n## 判据\n- A1 [测试] %s → 退出 0\n' "$1" "$2" "$4" "$3" > "$BC/$5.md"; }
+bc_run() { FAC_PROJECT_ROOT="$1" bash "$1/.factory/brief-check.sh" "$BC/$2.md" x 作者 > "$T/bc_$2.out" 2> "$T/bc_$2.err"; echo $?; }
+bcp_bad=0
+bc_brief "references/plan/x.md" 30 "./fac selfcheck --only gates_hard" "" pp; x="$(bc_run "$BCPB" pp)"; { [ "$x" = 0 ] && [ ! -s "$T/bc_pp.out" ] && has "$(cat "$T/bc_pp.err")" 'brief-check 提醒：plan 桶文字' && ! has "$(cat "$T/bc_pp.err")" '主桶文字'; } || bcp_bad=1
+bc_brief "references/plan/x.md" 30 "./fac selfcheck --only gates_hard" "" pn; x="$(bc_run "$BCPS" pn)"; { [ "$x" = 0 ] && ! has "$(cat "$T/bc_pn.err")" 'plan 桶文字'; } || bcp_bad=1
+# 撤修必红：去掉 plan 分支后，big 仓不再打 plan 提醒
+printf '角色：作者\n工作树：_tmp/wt-x\n地盘：references/plan/x.md\n预估：10 分 20 行\n需要：无界面\n时限：30 分钟\n\n# 任务\n\n\n\n## 判据\n- A1 [测试] ./fac selfcheck --only gates_hard → 退出 0\n' > "$BC/mutcase.md"
+x="$(FAC_PROJECT_ROOT="$BCPX" bash "$BCPX/.factory/brief-check.sh" "$BC/mutcase.md" x 作者 > "$T/bc_mut.out" 2> "$T/bc_mut.err"; echo $?)"
+mut_has=0; has "$(cat "$T/bc_mut.err")" 'plan 桶文字' && mut_has=1
+[ "$x" = 0 ] && [ "$mut_has" = 0 ] || bcp_bad=1
+[ "$bcp_bad" = 0 ] || { echo "--brief-check plan 桶哪条红了--"; echo "# pp.err"; cat "$T/bc_pp.err"; echo "# pn.err"; cat "$T/bc_pn.err"; echo "# mut.err"; cat "$T/bc_mut.err"; }
+ok "v015b3-plan-bucket：brief-check plan 桶余量 < 500 B 且地盘含 references/plan/ 时退出 0、stderr 含 plan 桶文字提醒且不误打主桶 38000 提醒；余量 >= 500 B 时不打 plan 提醒；撤掉 plan 分支后 big 仓不再打 plan 提醒（撤修必红）" "$bcp_bad"
+rm -rf "$BCP"
