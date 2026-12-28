@@ -827,3 +827,12 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 
 1. **新提 `新100`（自检断言硬编码别处字面量，改源头必红）**：`cli_health.sh:1308` 写死 `自检节 pstep 分片表估时 315 秒`，导致 `v015b3-pstep-split` 将 `common.sh` 校准为 `pstep 253 / pstep_b 225` 后 `cli_health` 实跑红（`devin` 审查 F1 阻断）；排入 `v015b3-pstep-split` 第 1 轮返工（随 Batch 2A 合批后变基），改为动态读取 `common.sh` 真实估时并清理 `pstep.sh` 与 `pstep_lib.sh` 重复定义，同步更新 `features/prose-gates.md`。
 2. **老类与即刻去向**：`v015b3-standing-rules`、`v015b3-garden-polish`、`v015b3-sandbox-materials` 3 件已过跨家审验，即刻随 Batch 2A 原子合批；`pstep-split-ci` 暴露的「run 结论 failure 但超时记 ENV 且空摘录」及 `features/dispatch-review.md` / `impact-autocheck.md` 补行与收活闸记入后续园丁 PR。
+
+
+## 第四十五次巡园 2026-12-28（garden-sweep-1228-0230，pi-beam）
+
+窗口自 `2026-12-27 18:28:11`（含 `beta` 6 提交 `2caf7072..301a1527`：PR `#221` 三件、`#222` `pstep.sh` 拆分、`#223` `patrol.py` 误报修复及 `v015b3-cg-real-cli`/`v015b3-cg-onboarding`/`v015b3-solo-trial-fix` 三件审验）；读完 24 份 `stdout.txt`、`prod-evidence.txt`（主桶 `36,978 / 38,000 B`、`plan` 桶 `14,784 / 16,000 B`）与 3 件 9 行过程打分（`v015b2-forms-audit-验收`、`v014-ga-bump`、`v014-npm-oidc-验收` 全部三项全过，由 `fac swept` 入账）。
+
+1. **新提 `新101` 与当场去向**：
+   - **`新101`（巡检 `security_burst` 误扫测试日志与 TSV 作业名）**：`scripts/patrol.py` `_security_burst_count` 通配 `"gate"` 把 `gate-*.log` 扫入安全拦截，且对 `blocked.tsv` 整行匹配关键字，已由 PR `#223`（`301a1527`）拔根（实盘 61/27/4 → 0）；后续园丁 PR 补 `dloop.sh` 分来源计数断言。
+   - **老类收口与即刻合批**：`新97`/`新100`（PR `#222`）、`新98`/`新10`/`新13`（PR `#221`）均已合入；`新21`（发版说明与代码对齐阻断）已拦截旧版 `v015b3-release-docs`，待本批三件（真实 `codegraph v1.6.7` 契约修复 `v015b3-cg-real-cli`、消除静默降级安装确认 `v015b3-cg-onboarding`、`solo-trial` 未落地自锁与跨项目修复 `v015b3-solo-trial-fix`）原子合批后再变基重跑 `v015b3-release-docs` 并推进 `v0.15.0-beta.3` 发版。
