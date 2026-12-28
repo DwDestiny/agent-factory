@@ -52,7 +52,7 @@ def _paths(v):
     for x in _items(v):
         if isinstance(x, str) and x.strip(): out.append(x.strip())
         elif isinstance(x, dict):
-            p = next((x[k] for k in ("path", "file", "filename") if isinstance(x.get(k), str) and x.get(k).strip()), "")
+            p = next((x[k] for k in ("path", "file", "filename", "filePath", "file_path") if isinstance(x.get(k), str) and x.get(k).strip()), "")
             if p: out.append(p.strip())
     return _dedupe(out)
 
@@ -89,16 +89,133 @@ def _json_obj(raw):
     except (UnicodeDecodeError, ValueError): return None
     return obj if isinstance(obj, dict) else None
 def _pick(d, *keys): return next((d[k] for k in keys if k in d), None)
+def _first_value(d, keys):
+    for k in keys:
+        v = d.get(k)
+        if v is not None and not (isinstance(v, str) and not v.strip()): return v
+    return None
 def _truthy(v): return (bool(v.strip()) and v.strip().lower() not in OFFS) if isinstance(v, str) else bool(v)
+def _change_count(v):
+    if isinstance(v, bool): return 1 if v else 0
+    if isinstance(v, (int, float)): return int(v)
+    if isinstance(v, (list, tuple, set, dict)): return len(v)
+    if isinstance(v, str):
+        s = v.strip()
+        if not s: return 0
+        try: return int(s)
+        except ValueError: return 1
+    return 0
+_COMMIT_KEYS = ("indexedCommit", "indexed_commit", "indexedHead", "indexed_head", "commit")
+def _has_status_shape(data):
+    return isinstance(data, dict) and (isinstance(data.get("pendingChanges"), dict) or isinstance(data.get("index"), dict))
+def _has_status_fields(data):
+    if not isinstance(data, dict): return False
+    if any(data.get(k) is not None and str(data.get(k)).strip() for k in _COMMIT_KEYS): return True
+    return _has_status_shape(data)
 def _index_fields(data, target_head):
-    indexed = str(next((v for v in (data.get(k) for k in ("indexedCommit", "indexed_commit", "indexedHead", "indexed_head", "commit")) if v is not None and str(v).strip()), "") or "").strip()
-    warning = _pick(data, "worktreeMismatchWarning", "worktree_mismatch_warning", "worktree_mismatch")
-    mismatch = _truthy(warning) or bool(indexed and target_head and indexed != target_head); missing = not (indexed and target_head)
+    indexed_val = _first_value(data, _COMMIT_KEYS)
+    indexed = "" if indexed_val is None else str(indexed_val).strip()
+    if not indexed and _has_status_shape(data):
+        reasons = []
+        wm = next((data.get(k) for k in ("worktreeMismatch", "worktree_mismatch", "worktreeMismatchWarning", "worktree_mismatch_warning") if _truthy(data.get(k))), None)
+        if wm is not None: reasons.append("worktreeMismatch 指示工作树与索引不一致，新鲜度无法证明")
+        rb = next((data.get(k) for k in ("rebuildInProgress", "rebuild_in_progress") if _truthy(data.get(k))), None)
+        if rb is not None: reasons.append("rebuildInProgress 指示索引正在重建，新鲜度无法证明")
+        pc = data.get("pendingChanges")
+        if pc is not None and not isinstance(pc, dict):
+            reasons.append("pendingChanges 格式无法解析，新鲜度无法证明")
+        elif isinstance(pc, dict):
+            pending = sum(_change_count(pc.get(k, 0)) for k in ("added", "modified", "removed"))
+            if pending != 0: reasons.append("pendingChanges 未清空（added+modified+removed={}），新鲜度无法证明".format(pending))
+        idx = data.get("index")
+        if idx is not None and not isinstance(idx, dict):
+            reasons.append("index 格式无法解析，新鲜度无法证明")
+        elif isinstance(idx, dict):
+            state = idx.get("state")
+            if state is not None and str(state).strip().lower() != "complete":
+                reasons.append("index.state={} 不是 complete，索引未完成".format(state))
+            if idx.get("filesNeedingReindex") is not None:
+                need = _change_count(idx.get("filesNeedingReindex"))
+                if need != 0: reasons.append("index.filesNeedingReindex={}，仍有文件等待重建索引".format(need))
+            elif idx.get("files_needing_reindex") is not None:
+                need = _change_count(idx.get("files_needing_reindex"))
+                if need != 0: reasons.append("index.filesNeedingReindex={}，仍有文件等待重建索引".format(need))
+        if not reasons: return str(target_head or "").strip(), True, True, ""
+        return str(target_head or "").strip(), False, False, "；".join(reasons)
+    warning = next((data.get(k) for k in ("worktreeMismatch", "worktree_mismatch", "worktreeMismatchWarning", "worktree_mismatch_warning") if _truthy(data.get(k))), None)
+    mismatch = bool(warning) or bool(indexed and target_head and indexed != target_head); missing = not (indexed and target_head)
     fresh = bool(not mismatch and not missing and indexed == target_head)
     complete = data.get("complete") if isinstance(data.get("complete"), bool) else fresh
     if not fresh: complete = False
     reason = "索引提交号缺失，新鲜度无法证明" if missing else ((warning if isinstance(warning, str) and warning.strip() else "indexedCommit != target_head 或 worktreeMismatchWarning") if mismatch else ("索引提交号缺失或不是当前 HEAD，新鲜度无法证明" if not fresh else ""))
     return indexed, fresh, bool(complete), reason
+def _fresh_from_status(root, wt, timeout_s, env, target_head):
+    st = status(root, wt, timeout_s=timeout_s, env=env)
+    if not isinstance(st, dict):
+        return str(target_head or "").strip(), False, False, "status 返回不是对象"
+    return (str(st.get("indexed_head") or "").strip(), st.get("fresh") is True, st.get("complete") is True,
+            str(st.get("degraded_reason") or ""))
+def _norm_node(x):
+    if not isinstance(x, dict): return x
+    out = dict(x)
+    for dst, keys in (("path", ("path", "file", "filename", "filePath", "file_path")),
+                      ("symbol", ("symbol", "name", "function", "node")),
+                      ("line", ("line", "lineno", "row", "startLine", "start_line"))):
+        if out.get(dst) in (None, ""):
+            v = _first_value(x, keys)
+            if v is not None: out[dst] = v
+    return out
+def _resolve_impact_ref(ref, *maps):
+    if isinstance(ref, dict):
+        rid = ref.get("id")
+        if rid is not None and str(rid).strip():
+            key = str(rid).strip()
+            for m in maps:
+                if key in m: return m[key]
+        return _norm_node(ref)
+    if ref is None: return None
+    key = str(ref).strip()
+    if not key: return None
+    for m in maps:
+        if key in m: return m[key]
+    return {"id": key}
+def _impact_real_edge(e, *maps):
+    if not isinstance(e, dict): return None
+    src = _first_value(e, ("source", "caller", "from"))
+    dst = _first_value(e, ("target", "callee", "to"))
+    if src is None or dst is None: return None
+    caller, callee = _resolve_impact_ref(src, *maps), _resolve_impact_ref(dst, *maps)
+    if caller is None or callee is None: return None
+    out = {k: v for k, v in e.items() if k not in ("source", "target")}
+    out.update({"caller": caller, "callee": callee})
+    return out
+def _impact_parts(data):
+    nodes = [_norm_node(x) for x in _items(data.get("nodes"))]
+    edges = list(_items(data.get("edges")))
+    idmap = {}
+    def remember(raw, norm, local=None):
+        if isinstance(raw, dict) and raw.get("id") is not None and str(raw.get("id")).strip():
+            key = str(raw.get("id")).strip()
+            idmap.setdefault(key, norm)
+            if local is not None: local[key] = norm
+    affected = data.get("affected")
+    for item in (affected if isinstance(affected, list) else ([] if affected is None else [affected])):
+        norm = _norm_node(item); nodes.append(norm); remember(item, norm)
+    defs = data.get("definitions") if isinstance(data.get("definitions"), list) else []
+    pairs = []
+    for d in defs:
+        if not isinstance(d, dict): continue
+        dm = {}
+        if d.get("id") is not None and str(d.get("id")).strip():
+            dn = _norm_node(d); remember(d, dn, dm)
+        for item in _items(d.get("affected")):
+            norm = _norm_node(item); nodes.append(norm); remember(item, norm, dm)
+        pairs.append((d, dm))
+    for d, dm in pairs:
+        for e in _items(d.get("edges")):
+            conv = _impact_real_edge(e, dm, idmap)
+            if conv is not None: edges.append(conv)
+    return nodes, edges
 def _shell_shebang(path):
     try:
         with open(path, "rb") as f: head = f.readline(240).decode("latin-1", "replace")
@@ -236,6 +353,8 @@ def ensure_worktree_index(root, wt, *, timeout_s=5.0, auto_init=False, env=None)
         with _lock(root):
             err = _write_exclude(root if same else wt, timeout_s, env)
             if err: return _degraded(start, err, target)
+            if same and not os.path.isdir(root_idx) and can_init:
+                _run([exe, "init", "-y", "--local-only", "."], root, timeout_s, env)
             if not same:
                 shutil.copytree(root_idx, os.path.join(wt, ".codegraph"), symlinks=True, dirs_exist_ok=True)
                 copied = True
@@ -279,17 +398,22 @@ def affected(root, wt, base_ref=None, *, timeout_s=5.0, env=None):
     if not covered:
         return _envelope(provider, start, ok=True, fresh=True, complete=not uncovered, target_head=target, covered_files=covered,
                          uncovered_files=uncovered, tests=[], cross_tier_files=[], callers=[], symbols=[], cached=False)
-    drc, diff, derr = _git(wt, ["diff", "--binary", "--full-index", "-U0", base + "...HEAD", "--"] + covered, timeout_s, env)
-    if drc != 0: return _degraded(start, "git diff 内容失败/超时：" + placing.safe_text(derr.decode("utf-8", "replace"), keep_newlines=False)[:240], target, covered, uncovered)
-    if provider == "spannercg": cmd, data_in = [exe, "impact", "--depth", "2", "--json"] + covered, None
-    else: cmd, data_in = [exe, "affected", "--stdin", "--cross-tier", "--json"], diff
     if not exe: return _degraded(start, "找不到 {} CLI".format(name), target, covered, uncovered)
+    if provider == "spannercg":
+        cmd, data_in = [exe, "impact", "--depth", "2", "--json"] + covered, None
+    else:
+        cmd, data_in = [exe, "affected", "--stdin", "--cross-tier", "--json"], ("\n".join(covered) + "\n").encode("utf-8")
     rc, out, err = _run(cmd, wt, timeout_s, env, data=data_in)
     if rc != 0: return _degraded(start, provider + " affected/impact 失败/超时：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:240], target, covered, uncovered)
     data = _json_obj(out)
     if data is None or data.get("ok") is False: return _degraded(start, provider + " affected/impact 输出不是合法 JSON 或报告失败", target, covered, uncovered)
-    indexed, fresh, complete, why = _index_fields(data, target)
+    if provider == "codegraph" and not _has_status_fields(data):
+        indexed, fresh, complete, why = _fresh_from_status(root, wt, timeout_s, env, target)
+    else:
+        indexed, fresh, complete, why = _index_fields(data, target)
     raw_callers, tests = _items(data.get("callers")), _paths(data.get("tests"))
+    if provider == "codegraph":
+        tests = _dedupe(_paths(data.get("affectedTests")) + tests)
     if provider == "spannercg":
         selfcheck = os.path.isfile(os.path.join(wt, "scripts", "selfcheck.sh"))
         pool = _dedupe(_paths(data.get("files")) + _paths(data.get("nodes")) + _paths(raw_callers))
@@ -310,19 +434,69 @@ def impact(root, targets, *, depth=2, repos=(), wt=None, timeout_s=5.0, env=None
     if provider == "none": return _degraded(start, prof["degraded_reason"] or prof["hint"] or "无可用代码图谱后端", target_head)
     ts = [str(x) for x in (targets if isinstance(targets, (list, tuple)) else [targets]) if str(x).strip()]; rs = [str(r) for r in repos or ()]; dep = int(depth or 2)
     if not ts or not exe: return _degraded(start, "targets 不能为空" if not ts else "找不到 {} CLI".format(name), target_head)
+    if provider == "codegraph": ts = ts[:20]
     key = _cache_key("impact", provider, target_head, sorted(ts), dep, sorted(rs))
     hit = _read_cache(root, "impact", key, start)
     if hit is not None: return hit
-    cmd = [exe, "impact", "--depth", str(dep), "--json"]
-    for r in rs: cmd += ["--repo", r]
-    rc, out, err = _run(cmd + ts, wt, timeout_s, env)
-    if rc != 0: return _degraded(start, name + " impact 失败/超时：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:240], target_head)
-    data = _json_obj(out)
-    if data is None or data.get("ok") is False: return _degraded(start, name + " impact 输出不是合法 JSON 或报告失败", target_head)
-    indexed, fresh, complete, why = _index_fields(data, target_head)
+    if provider == "spannercg":
+        cmd = [exe, "impact", "--depth", str(dep), "--json"]
+        for r in rs: cmd += ["--repo", r]
+        rc, out, err = _run(cmd + ts, wt, timeout_s, env)
+        if rc != 0: return _degraded(start, name + " impact 失败/超时：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:240], target_head)
+        data = _json_obj(out)
+        if data is None or data.get("ok") is False: return _degraded(start, name + " impact 输出不是合法 JSON 或报告失败", target_head)
+        indexed, fresh, complete, why = _index_fields(data, target_head)
+        result = _envelope(provider, start, ok=True, fresh=fresh, complete=complete, degraded_reason=why, indexed_head=indexed,
+                           target_head=target_head, nodes=_items(data.get("nodes")), non_leaf_callers=_items(_pick(data, "non_leaf_callers", "nonLeafCallers")),
+                           cross_repo_hits=_items(_pick(data, "cross_repo_hits", "crossRepoHits")), edges=_items(data.get("edges")), cached=False)
+        if result.get("fresh") is True: _write_cache(root, "impact", key, result)
+        return result
+    deadline = start + max(0.05, float(timeout_s or 0))
+    all_nodes, all_edges, all_nlc, all_crh = [], [], [], []
+    need_status, fresh_all, complete_all, indexed, why = False, True, True, "", ""
+    code_exts = SUPPORTED_EXTS | SHELL_EXTS
+    for t in ts:
+        remain = deadline - time.monotonic()
+        if remain <= 0: return _degraded(start, "codegraph impact 超时预算用尽", target_head)
+        if "/" in t or os.path.splitext(t)[1].lower() in code_exts:
+            cmd = [exe, "impact", "--depth", str(dep), "-f", t, "--json", os.path.basename(t)]
+        else:
+            cmd = [exe, "impact", "--depth", str(dep), "--json", t]
+        rc, out, err = _run(cmd, wt, remain, env)
+        if rc != 0: return _degraded(start, "codegraph impact 失败/超时：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:240], target_head)
+        data = _json_obj(out)
+        if data is None or data.get("ok") is False: return _degraded(start, "codegraph impact 输出不是合法 JSON 或报告失败", target_head)
+        nodes, edges = _impact_parts(data)
+        all_nodes += nodes; all_edges += edges
+        all_nlc += _items(_pick(data, "non_leaf_callers", "nonLeafCallers"))
+        all_crh += _items(_pick(data, "cross_repo_hits", "crossRepoHits"))
+        if not _has_status_fields(data):
+            need_status = True
+        else:
+            idx, fr, comp, wy = _index_fields(data, target_head)
+            if idx and not indexed: indexed = idx
+            if not fr:
+                fresh_all = False
+                why = why or wy
+            complete_all = complete_all and comp
+    if need_status:
+        remain = deadline - time.monotonic()
+        if remain > 0:
+            st = status(root, wt, timeout_s=remain, env=env)
+            indexed = str(st.get("indexed_head") or "").strip() or indexed
+            st_fresh = st.get("fresh") is True
+            fresh = st_fresh and fresh_all
+            complete = (st.get("complete") is True) and complete_all
+            if not st_fresh: why = str(st.get("degraded_reason") or "") or why or "索引不新鲜，新鲜度无法证明"
+        else:
+            fresh, complete = False, False
+            why = why or "codegraph impact 超时预算用尽，无法确认索引新鲜度"
+    else:
+        fresh, complete = fresh_all, complete_all
+    if not fresh: complete = False
     result = _envelope(provider, start, ok=True, fresh=fresh, complete=complete, degraded_reason=why, indexed_head=indexed,
-                       target_head=target_head, nodes=_items(data.get("nodes")), non_leaf_callers=_items(_pick(data, "non_leaf_callers", "nonLeafCallers")),
-                       cross_repo_hits=_items(_pick(data, "cross_repo_hits", "crossRepoHits")), edges=_items(data.get("edges")), cached=False)
+                       target_head=target_head, nodes=_items(all_nodes), non_leaf_callers=_items(all_nlc),
+                       cross_repo_hits=_items(all_crh), edges=_items(all_edges), cached=False)
     if result.get("fresh") is True: _write_cache(root, "impact", key, result)
     return result
 
@@ -336,12 +510,18 @@ def cycles(root, *, timeout_s=5.0, env=None):
     hit = _read_cache(root, "cycles", key, start)
     if hit is not None: return hit
     rc, out, err = _run([exe, "cycles", "--json"], root, timeout_s, env)
-    if rc != 0: return _degraded(start, "codegraph cycles 失败/超时：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:240], target)
+    if rc not in (0, 1): return _degraded(start, "codegraph cycles 失败/超时：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:240], target)
     try: obj = json.loads(out.decode("utf-8", "replace"))
     except (UnicodeDecodeError, ValueError): return _degraded(start, "codegraph cycles 输出不是合法 JSON", target)
     if isinstance(obj, dict) and obj.get("ok") is False: return _degraded(start, "codegraph cycles 报告失败", target)
+    if rc == 1 and not (isinstance(obj, dict) and "cycles" in obj):
+        return _degraded(start, "codegraph cycles 退出码 1 但输出不是含 cycles 的合法 JSON", target)
     data, raw = (obj, obj.get("cycles", [])) if isinstance(obj, dict) else ({}, obj)
-    indexed, fresh, complete, why = _index_fields(data, target); cyc = []
+    if not _has_status_fields(data):
+        indexed, fresh, complete, why = _fresh_from_status(root, root, timeout_s, env, target)
+    else:
+        indexed, fresh, complete, why = _index_fields(data, target)
+    cyc = []
     for c in _items(raw):
         if isinstance(c, list): cyc.append([str(x) for x in c if str(x)])
         elif isinstance(c, str) and c: cyc.append([c])

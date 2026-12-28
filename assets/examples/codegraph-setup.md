@@ -15,6 +15,19 @@
 | 中大型单仓（受支持文件 50 个以上，没有跨仓拓扑） | Tier 1 | 装了 `codegraph` 就在 `info/exclude` 隔离下自动建索引 |
 | 多仓或超大仓（有 `.factory/topology.json`，或强类型文件 1,500 个以上） | Tier 2 | `spannercg` 配通就查跨仓入边 |
 
+## 安装与验证（`colbymchenry/codegraph` v1.6.7）
+
+```bash
+# 一键安装（官方安装脚本）
+curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh
+# 或用 npm 全局安装
+npm i -g @colbymchenry/codegraph
+# 验证 CLI 与版本，再让 fac 看一眼画像与本机工具就绪情况
+codegraph --version
+codegraph status --json
+fac repo
+```
+
 ## 写在哪
 
 - 项目 `.factory/config`：`FAC_CODEGRAPH`、`FAC_CODEGRAPH_AUTO_INIT`（`on`/`off`）、`FAC_CODEGRAPH_DEPTH`（1 到 5，默认 2）、`FAC_CODEGRAPH_BRIEF`（`on`/`off`）。

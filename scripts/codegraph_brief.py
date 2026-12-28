@@ -66,7 +66,7 @@ def _rel(x, root=""):
 def _endpoint(x, root=""):
     """一个符号位置，写成 "路径:行 符号名"，缺哪部分省哪部分。字符串认 "路径:行:符号"，或单个符号名、单个路径。"""
     if isinstance(x, dict):
-        path, line = _rel(_first(x, ("path", "file", "filename")), root), _line(_first(x, ("line", "lineno", "row")))
+        path, line = _rel(_first(x, ("path", "file", "filename", "filePath", "file_path")), root), _line(_first(x, ("line", "lineno", "row", "startLine", "start_line")))
         sym = _symbol(_first(x, ("symbol", "name", "function", "node")))
     else:
         raw = _text(x)
@@ -86,7 +86,7 @@ def _paths(xs, root=""):
     out = []
     for x in _list(xs):
         d = _dict(x)
-        repo, path = (_symbol(_first(d, REPO_KEYS)), _rel(_first(d, ("path", "file", "filename")), root)) if d else ("", _rel(x, root))
+        repo, path = (_symbol(_first(d, REPO_KEYS)), _rel(_first(d, ("path", "file", "filename", "filePath", "file_path")), root)) if d else ("", _rel(x, root))
         if path:
             out.append(repo + ":" + path if repo else path)
     return _uniq(out)
