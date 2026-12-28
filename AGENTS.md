@@ -11,7 +11,7 @@
 | `scripts/selfcheck.sh`、`scripts/selfcheck/` | 自检，按节切片并行跑（各节正文在 `selfcheck/<节>.sh`，分片表在 `common.sh`）。改了任何文件都跑 `fac selfcheck`；改了哪一节先只跑它：`fac selfcheck --only <节名或编号>`（`--list` 列节名；新增一节要在 `common.sh` 的分片表登记，漏了 `partition.py --check` 不过、整份不跑；要用到外部 CLI 的节照 `proto.sh`、`codegraph.sh` 的写法放假 CLI 替身，全程离线）。CI 上分几台机器跑：`fac selfcheck --part <第几份>/<共几份>`（分法在 `selfcheck/partition.py`，哪几份在 `.github/workflows/check.yml`，最后的汇总作业 `ci-ok` 用 `scripts/ci-ok.py` 核每份都过） |
 | `scripts/install.mjs`、`update.sh`、`release` | npx 安装、更新、维护者发版 |
 | `scripts/repo-check.py` | 仓库体检，`fac repo` 调用 |
-| `.agents/skills/verify-factory/` | 本仓库的验收 skill；`.claude/skills/verify-factory` 是相对软链接 |
+| `.agents/skills/verify-factory/` | 本仓库的验收 skill；`.claude/skills/verify-factory` 与 `.agent/skills/verify-factory` 均为相对软链接 |
 | `assets/` | `templates/` 任务书模板（`plan/` 是开工前几步的交付模板），`commands/` 快捷命令，`images/` README 配图（AI 生成，`-en` 是英文版），`swimlane/` 业务图泳道图的生成脚本和样例，`examples/` 开工前几步的写法、图的规范和一套填完的示例（`examples/proto_client.py` 是参考协议客户端），`craft/` 按活附给工人的手艺短文（`FAC_CRAFT=off` 关掉，项目自己的放 `.factory/craft/<同名>.md`） |
 | `site/` | 极简机械线稿 8 工位官网、在线 5 层看板演示与双语文档（GitHub Pages 部署源，见 `site/AGENTS.md`） |
 | `fac` | 快捷入口，转给 `scripts/fac` |
