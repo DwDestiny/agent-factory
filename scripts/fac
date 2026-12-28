@@ -2836,32 +2836,39 @@ accept)
   done
   samefam=""
   if [ "$same_au" = 1 ]; then
-    # 有第二家装在本机：照旧必须换家；第二家都处在长冷却（≥30 分钟，和 quota.py 同一阈值/开关）才临时退回同家新会话；
-    # 只是短冷却/近限流/并发满的，等它，不降级同家验收
+    # 默认 FAC_CROSS_FAMILY=prefer：异族都暂不可用（短/长冷却、停派、近限流、并发满、试跑锁等）或泵标了回退时，
+    # 直接启用同家独立新会话并记“同家验收”；还有空闲可放置的异族时照旧必须换家。
+    # FAC_CROSS_FAMILY=strict：保留原纪律——只有异族全长冷却（≥30 分钟）才临时退回同家，短冷却等它不降级。
     others=""; for g in $(engines); do case " $au_fams " in (*" $(fam "$g") "*) ;; (*) others="${others:+$others }$g";; esac; done
     fam_n="$(engines | while read -r g; do fam "$g"; echo; done | sed '/^$/d' | sort -u | wc -l | tr -d ' ')"
     au_disp="$([ "$au_match" = "$eng" ] || echo "那一家（作者是 ${au_match:-$au}）")"
     sfallow=0
+    capped="$(python3 "$HERE/placing.py" capfull --root "$ROOT" 2>/dev/null || :)"
+    cf_mode="$(python3 "$HERE/quota.py" cross-family-mode --root "$ROOT" 2>/dev/null || echo prefer)"
     if [ -n "$others" ]; then
-      capped="$(python3 "$HERE/placing.py" capfull --root "$ROOT" 2>/dev/null || :)"
       allrest=1
-      for g in $others; do cooling "$g" >/dev/null || nearlimit "$g" >/dev/null || grep -qxF -- "$g" <<<"$capped" || enginetrial "$(fam "$g")" || allrest=0; done
-      if [ "$allrest" = 1 ]; then
-        all_long=1
-        for g in $others; do python3 "$HERE/quota.py" long-cooled --root "$ROOT" --engine "$g" --role 验收 >/dev/null 2>&1 || all_long=0; done
-        if [ "$all_long" = 1 ]; then sfallow=1
-        else die "$eng 就是作者那一家（${au}）；另一家（${others}）额度用完/在歇：等它，不降级同家验收（换一家验）"; fi
-      else die "$eng 就是作者${au_disp}，换一家验"; fi
+      for g in $others; do cooling "$g" >/dev/null || nearlimit "$g" >/dev/null || grep -qxF -- "$g" <<<"$capped" || enginetrial "$(fam "$g")" || python3 "$HERE/quota.py" is-blocked --root "$ROOT" --engine "$g" --role 验收 >/dev/null 2>&1 || allrest=0; done
+      if [ "$cf_mode" = strict ]; then
+        if [ "$allrest" = 1 ]; then
+          all_long=1
+          for g in $others; do python3 "$HERE/quota.py" long-cooled --root "$ROOT" --engine "$g" --role 验收 >/dev/null 2>&1 || all_long=0; done
+          if [ "$all_long" = 1 ]; then sfallow=1
+          else die "$eng 就是作者那一家（${au}）；另一家（${others}）额度用完/在歇：等它，不降级同家验收（换一家验）"; fi
+        else die "$eng 就是作者${au_disp}，换一家验"; fi
+      else
+        if [ "$allrest" = 1 ] || [ "${FAC_CROSS_FAMILY_FALLBACK:-}" = 1 ]; then sfallow=1
+        else die "$eng 就是作者${au_disp}，换一家验"; fi
+      fi
     else
       [ "$fam_n" = 1 ] || die "$eng 就是作者${au_disp}，换一家验"
       sfallow=1
     fi
     if [ "$sfallow" = 1 ]; then
-      # 同家有别的档/模型就换一个（真只装了一家，或异族全在长冷却临时退回同家新会话）。
+      # 同家有别的档/模型就换一个（真只装了一家，或异族暂不可用按 prefer/长冷却临时退回同家新会话）。
       # 点名的这家不是作者、此刻自己能用：留用（它是调度按收费档挑的），不进替补循环；
       # 要换替补只换到收费档不高于它的（免费 < 订阅 < 按量，没标按订阅），绝不把免费/订阅自动升到按量；
-      # 没有这样的替补，就用点名的这家另开会话
-      eng_free() { ! cooling "$1" >/dev/null && ! nearlimit "$1" >/dev/null && ! enginetrial "$(fam "$1")"; }
+      # 替补也不能是并发满/额度停派的；没有这样的替补，就用点名的这家另开会话
+      eng_free() { ! cooling "$1" >/dev/null && ! nearlimit "$1" >/dev/null && ! enginetrial "$(fam "$1")" && ! grep -qxF -- "$1" <<<"$capped" && ! python3 "$HERE/quota.py" is-blocked --root "$ROOT" --engine "$1" --role "" >/dev/null 2>&1; }
       cost_rank() { case "$(python3 "$HERE/quota.py" cost --engine "$1" 2>/dev/null)" in 免费) echo 0;; 按量) echo 2;; *) echo 1;; esac; }
       keep=0; case " $au " in (*" $eng "*) ;; (*) eng_free "$eng" && keep=1;; esac
       if [ "$keep" = 0 ]; then

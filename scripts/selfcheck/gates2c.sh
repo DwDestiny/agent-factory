@@ -902,7 +902,7 @@ acco pi pi "pi enga" > "$T/b4r"; r="$(cat "$T/b4r")"; [ "${r%% *}" != 0 ] && [ -
 [ $b4e = 0 ] || echo "--b4e ${r}-- $(head -6 "$T/b4o")"
 ok "b4e 有异族能用时照旧拒绝同家验收（${r}）" $b4e
 # f. 异族只是短冷却：等它，不降级同家验收
-cool1 "$(( $(date +%s) + 600 ))" enga; acco pi pi "pi enga" > "$T/b4r"; r="$(cat "$T/b4r")"; [ "${r%% *}" != 0 ] && [ -z "${r#* }" ] && has "$(cat "$T/b4o")" '不降级同家验收'; b4f=$?
+cool1 "$(( $(date +%s) + 600 ))" enga; FAC_CROSS_FAMILY=strict acco pi pi "pi enga" > "$T/b4r"; r="$(cat "$T/b4r")"; [ "${r%% *}" != 0 ] && [ -z "${r#* }" ] && has "$(cat "$T/b4o")" '不降级同家验收'; b4f=$?
 [ $b4f = 0 ] || echo "--b4f ${r}-- $(head -6 "$T/b4o")"
 ok "b4f 异族只是短冷却时照旧不降级同家验收（${r}）" $b4f
 # g. 异族全长冷却才临时退回同家：同家只剩按量就不升档、用点名的这家；有同档替补照旧换过去
@@ -910,6 +910,15 @@ cool1 "$(( $(date +%s) + 7200 ))" enga; acco pi pi "pi pi-ant enga" > "$T/b4r"; 
 acco pi pi "pi pi2 enga" > "$T/b4r"; g2="$(cat "$T/b4r")"; rm -f "$CDDL/enga"; [ $b4g = 0 ] && [ "$g2" = "0 pi2 " ]; b4g2=$?
 [ $b4g2 = 0 ] || echo "--b4g ${r}/${g2}-- $(head -6 "$T/b4o")"
 ok "b4g 异族全长冷却退回同家：不升按量（${r}），有同档替补照旧换（${g2}）" $b4g2
+# h. 默认 prefer：异族短冷却或泵回退标记放行并记同家验收；同家免费替补 opencode 并发满（FAC_CAP_OPENCODE=1）时 eng_free 跳过它留用 pi
+cool1 "$(( $(date +%s) + 600 ))" enga; acco pi pi "pi enga" > "$T/b4r"; r="$(cat "$T/b4r")"; [ "$r" = "0 pi " ] && has "$(cat "$T/b4o")" '同家验收'; h1=$?
+rm -f "$CDDL/enga"; FAC_CROSS_FAMILY_FALLBACK=1 acco pi pi "pi enga" > "$T/b4r"; r2="$(cat "$T/b4r")"; [ "$r2" = "0 pi " ] && has "$(cat "$T/b4o")" '同家验收'; h2=$?
+mkdir -p "$HOME/.config/factory/leases"; printf '{"engine":"opencode","kind":"worker","held":"自检","place_type":"local"}\n' > "$HOME/.config/factory/leases/b4h-opencode.json"
+FAC_CAP_OPENCODE=1 acco pi pi "pi opencode" > "$T/b4r"; r3="$(cat "$T/b4r")"; [ "$r3" = "0 pi " ] && has "$(cat "$T/b4o")" '同家验收'; h3=$?
+rm -f "$HOME/.config/factory/leases/b4h-opencode.json"
+[ $h1 = 0 ] && [ $h2 = 0 ] && [ $h3 = 0 ]; b4h=$?
+[ $b4h = 0 ] || echo "--b4h ${r}/${r2}/${r3}-- $(head -8 "$T/b4o")"
+ok "b4h accept 默认 prefer：异族短冷却或泵回退标记放行同家验收；同家免费替补 opencode 并发满时 eng_free 跳过它留用 pi（${r}/${r2}/${r3}）" $b4h
 
 # d. ciran_state：被取消的作业没有一步失败/超时，算没跑（跑过 Set up job、checkout 也算）；作业自己失败/超时、或有一步失败/超时，照实报结论
 mkdir -p "$T/b4jq"; cat > "$T/b4jq/gh" <<'EGH'

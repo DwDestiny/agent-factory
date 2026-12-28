@@ -1846,14 +1846,15 @@ def _prev_author_env(root, job, thing, eng):
 
 
 def same_family_long_cooldown(root, role, typ, excluded, avoid_fams, ff, thing, priority, est_lines, is_rework):
-    """审验没点名引擎、异族又全都长冷却（≥30m、开关开着）：照旧显式退回作者家的新会话（fac accept 同一道闸放行、记“同家验收”）。
-    只认 select_engine 自己给出的那条回退（note 带 LONG_COOLDOWN_NOTE）；别的理由落到作者家的不算，返回空串让泵等冷却。"""
+    """审验没点名引擎、异族又暂不可用（strict 下均长冷却 ≥30m 且开关开着；prefer 下短/长冷却、停派、并发满、试跑锁等任一异族不可用）：
+    照旧显式退回作者家的新会话（fac accept 同一道闸放行、记“同家验收”）。
+    只认 select_engine 自己给出的那条回退（note 带 LONG_COOLDOWN_NOTE 或 PREFER_FALLBACK_NOTE）；别的理由落到作者家的不算，返回空串让泵等冷却。"""
     try:
         res = quota.select_engine(root, role, typ=typ, nots=sorted(excluded), priority=priority, job_thing=thing,
                                   demote_free=sorted(ff), authors=list(avoid_fams), estimate_lines=est_lines, rework=is_rework)
     except Exception:
         return ""
-    if quota.LONG_COOLDOWN_NOTE in (res.get("note") or ""):
+    if quota.is_same_family_fallback_note(res.get("note")):
         return res.get("engine") or ""
     return ""
 
@@ -2134,6 +2135,9 @@ def launch(root, job, spec, st, children, step_mode=False):
         log_offset = 0
     env = dict(os.environ)
     env.pop("FAC_NO_QUEUE", None)   # 泵只起试放通过的活；竞争输了就退出回队，不在 fac run 里排队或硬塞本机
+    env.pop("FAC_CROSS_FAMILY_FALLBACK", None)   # 清掉泵环境残留；只按这件活自己的跨家回退判定传
+    if spec.get("_cross_family_fallback"):
+        env["FAC_CROSS_FAMILY_FALLBACK"] = "1"
     # 内部记号：fac run / fac accept 只认泵发的票（外面敲的转进队列，fac 的 internal_ok）。泵自己环境里带来的不管是谁发的，都换成这一张
     env["FAC_INTERNAL"] = internal_ticket(job)
     # 任务书头部“绕过：”写的理由，由泵在命令行上带给这一次 fac run（fac 只认命令行带来的，配置文件里的不算）：只对这一件、这一版任务书有效。
@@ -6439,7 +6443,50 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         # 验收任务书没二选一是写错，不是放不下：挂起单件，任务书改了自动解除（老泵里保持留队，到时限照旧叫停不动）
         if step_mode and why.endswith(placing.UI_ASK):
             emit(root, st, "ui 没二选一", "{}：{}".format(job, why), job=job, level="suspend", step_mode=step_mode)
-        return "waiting", "放不下：{}".format(why)
+        # 审验没点名引擎、异族放不下（并发满/资源等）、非 UI_ASK、且不是 strict：按 prefer 立刻试同家新会话
+        if spec.get("role") in JUDGE_ROLES and not spec.get("engine") and not why.endswith(placing.UI_ASK) \
+                and quota.cross_family_mode(root) != "strict":
+            why0 = why
+            thing = thing_of(job)
+            authors = author_names(root, thing, spec, st)
+            avoid_fams = []
+            for a in authors:
+                f = places.family(a)
+                if f and f not in avoid_fams:
+                    avoid_fams.append(f)
+            excluded = fault_exclusions(st, job)
+            ff = quota.free_failed_families(root, thing)
+            est_lines = spec.get("estimate_lines")
+            is_rework = bool(spec.get("type") == "返工" or spec.get("type_raw") == "返工"
+                             or int((st.get("rounds") or {}).get(thing, 0) or 0) >= 1
+                             or quota.rework_return_reason(spec.get("engine_reason") or ""))
+            priority = bool(spec.get("front") or spec.get("priority_marked"))
+            tried = [eng]
+            for _ in range(len(quota.list_engines())):
+                cand = quota.select_engine(root, spec.get("role", ""), nots=sorted(excluded), priority=priority,
+                                           job_thing=thing, demote_free=sorted(ff), authors=avoid_fams,
+                                           exclude_engines=tried, estimate_lines=est_lines, rework=is_rework)
+                cand_eng = cand.get("engine") or ""
+                if not cand_eng or cand_eng in tried:
+                    break
+                if avoided_engine(root, cand_eng) or quota_held(st, job, cand_eng, read_text(spec["brief"])):
+                    quota.release_free_solo(cand_eng, thing_of(job))
+                    tried.append(cand_eng)
+                    continue
+                ok2, why2, placement2 = placement_check(root, job, cand_eng, spec, extra, fair=step_mode)
+                if ok2:
+                    eng = cand_eng
+                    spec["_engine"] = eng
+                    if places.family(eng) in avoid_fams:
+                        spec["_cross_family_fallback"] = True
+                    ok, why, placement = ok2, why2, placement2
+                    break
+                quota.release_free_solo(cand_eng, thing_of(job))
+                tried.append(cand_eng)
+            if not ok:
+                return "waiting", "放不下：{}".format(why0)
+        else:
+            return "waiting", "放不下：{}".format(why)
     spec["_placement"] = placement
     if launch(root, job, spec, st, dispatch.children, step_mode):   # 出队在 launch 里，起进程后马上做
         for w in placement.get("need_warn") or []:
