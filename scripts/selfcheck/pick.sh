@@ -1653,7 +1653,7 @@ has "$cap16" 'cap1 3' && has "$cap16" 'nocap 4' && has "$cap16" 'envcap 8' && ha
 #     95% 停派且重置剩余 ≥ 阈值同样算长冷却；no_single_fallback 和 FAC_LONG_COOLDOWN_FALLBACK=off 禁止回退
 #     （负向核对：不看冷却长度一律退回，short 变 ja、红；看一次就不再检查，recover 仍 ja、红）
 DR17="$T/dynfb"; DH17="$T/dynfbf"; mkdir -p "$DR17/_tmp/factory" "$DH17/cooldown" "$DH17/quota"
-fb17="$(FAC_HOME="$DH17" FAC_ENGINES='ja jb jc' python3 - "$H" "$DR17" <<'PY17'
+fb17="$(FAC_CROSS_FAMILY=strict FAC_HOME="$DH17" FAC_ENGINES='ja jb jc' python3 - "$H" "$DR17" <<'PY17'
 import json, os, sys, time
 sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
 root = sys.argv[2]; now = time.time(); hf = os.environ["FAC_HOME"]
@@ -2036,13 +2036,37 @@ cat > _tmp/factory/sfacc2-验收/brief.md <<'E25B'
 没有收紧
 E25B
 echo "$(( $(date +%s)+300 )) 额度用完" > "$CF/cooldown/sf2"
-FAC_ENGINES='sf1 sf2' bash "$F" accept sfacc2-验收 sf1 _tmp/wt-sfacc2 60 > "$T/sf25short" 2>&1; c=$?
+FAC_CROSS_FAMILY=strict FAC_ENGINES='sf1 sf2' bash "$F" accept sfacc2-验收 sf1 _tmp/wt-sfacc2 60 > "$T/sf25short" 2>&1; c=$?
 has "$(cat "$T/sf25short")" '等它，不降级同家验收' && [ "$c" = 2 ] && [ ! -e _tmp/factory/sfacc2-验收/accept.tsv ]; d=$?
 rm -f "$CF/cooldown/sf2"; rm -rf _tmp/factory/sfacc2-验收 _tmp/wt-sfacc2
-git worktree remove --force _tmp/wt-sfacc2 2>/dev/null; git branch -qD factory/sfacc2 2>/dev/null; rm -f "$EN/sf1" "$EN/sf2"
-[ "$a0" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 2 ] && [ "$d" = 0 ]; r25=$?
-[ "$r25" = 0 ] || echo "--25 a0=${a0} a=${a} b=${b} c=${c} d=${d} short=$(cat "$T/sf25short") add=$(cat "$T/sf25add")--"
-ok "pump → fac accept 同家闸对齐：异族全长冷却时退回同家新会话并记同家验收；仅短冷却时照旧严格拒派 $a0$a$b$c$d" $r25
+git worktree remove --force _tmp/wt-sfacc2 2>/dev/null; git branch -qD factory/sfacc2 2>/dev/null
+# 默认 prefer：异族仅短冷却（300s）也 0 秒同家新会话验收，记“同家验收”+ VERIFIED
+bash "$F" wt sfacc3 >/dev/null 2>&1; echo sf > _tmp/wt-sfacc3/change; git -C _tmp/wt-sfacc3 add change; git -C _tmp/wt-sfacc3 commit -qm sfacc3
+mkdir -p _tmp/factory/sfacc3-验收
+cat > _tmp/factory/sfacc3-验收/brief.md <<'E25C'
+角色：验收
+作者工作树：_tmp/wt-sfacc3
+改动作者：sf1
+资源：cpu=0.1 mem=0.1
+需要：无界面
+时限：2 分钟
+
+# 验
+## 照样要能用的
+没有收紧
+E25C
+outside bash "$F" add sfacc3-验收 > "$T/sf25add3" 2>&1; a3=$?
+echo "$(( $(date +%s)+300 )) 额度用完" > "$CF/cooldown/sf2"
+pstep FAC_ENGINES='sf1 sf2' FAKE_VERDICT=VERIFIED
+waitfor '[ -s _tmp/factory/sfacc3-验收/accept.tsv ]' 30; e3=$?
+[ "$(cut -f10 _tmp/factory/sfacc3-验收/accept.tsv 2>/dev/null)" = 同家验收 ] && [ "$(cut -f6 _tmp/factory/sfacc3-验收/accept.tsv 2>/dev/null)" = VERIFIED ]; f3=$?
+rm -f "$CF/cooldown/sf2"; clnq
+rm -rf _tmp/factory/sfacc3-验收 _tmp/wt-sfacc3 _tmp/wt-acc-sfacc3-验收
+git worktree remove --force _tmp/wt-sfacc3 2>/dev/null; git branch -qD factory/sfacc3 2>/dev/null; git branch -qD "acc/sfacc3-验收" 2>/dev/null
+rm -f "$EN/sf1" "$EN/sf2"
+[ "$a0" = 0 ] && [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 2 ] && [ "$d" = 0 ] && [ "$a3" = 0 ] && [ "$e3" = 0 ] && [ "$f3" = 0 ]; r25=$?
+[ "$r25" = 0 ] || echo "--25 a0=${a0} a=${a} b=${b} c=${c} d=${d} a3=${a3} e3=${e3} f3=${f3} short=$(cat "$T/sf25short") add=$(cat "$T/sf25add") add3=$(cat "$T/sf25add3")--"
+ok "pump → fac accept 同家闸对齐：异族全长冷却时退回同家新会话并记同家验收；strict 下仅短冷却时照旧严格拒派，prefer 下短冷却直接同家验收 $a0$a$b$c$d$a3$e3$f3" $r25
 
 # 26. has_alternative 同家族多账号独立额度切换：两家都写 # 同一家：famA，fam1 冷却时作者角色 alt 返回姐妹 fam2；
 #     验收角色存在未长冷却异族时只选异族，单家族或异族全长冷却时才允许同家姐妹
@@ -2643,7 +2667,7 @@ D39="$T/jud39"; DH39="$D39/h"; DR39="$D39/r"
 mkdir -p "$DH39/engines" "$DH39/cooldown" "$DR39/_tmp/factory"
 for e39 in pi zca zcb; do printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$DH39/engines/$e39"; done
 chmod +x "$DH39/engines/"*
-j39="$(FAC_HOME="$DH39" FAC_ENGINES='pi zca zcb' python3 - "$H" "$DR39" <<'PY39'
+j39="$(FAC_CROSS_FAMILY=strict FAC_HOME="$DH39" FAC_ENGINES='pi zca zcb' python3 - "$H" "$DR39" <<'PY39'
 import os, sys, time
 sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
 root = sys.argv[2]; now = time.time(); hf = os.environ["FAC_HOME"]
@@ -2685,7 +2709,7 @@ D40="$T/walk40"; DH40="$D40/h"; DR40="$D40/r"
 mkdir -p "$DH40/engines" "$DH40/cooldown" "$DR40/_tmp/factory"
 for e40 in pi zca zcb; do printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$DH40/engines/$e40"; done
 chmod +x "$DH40/engines/"*
-w40="$(FAC_HOME="$DH40" FAC_ENGINES='pi zca zcb' python3 - "$H" "$DR40" <<'PY40'
+w40="$(FAC_CROSS_FAMILY=strict FAC_HOME="$DH40" FAC_ENGINES='pi zca zcb' python3 - "$H" "$DR40" <<'PY40'
 import os, sys, time
 sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
 root = sys.argv[2]; now = time.time(); cd = os.path.join(os.environ["FAC_HOME"], "cooldown")
@@ -3336,3 +3360,228 @@ git worktree remove --force _tmp/wt-j200 2>/dev/null; git branch -qD factory/j20
 rm -f "$EN/p2beam" "$EN/p2two" "$EN/p2zc" "$EN/p2devin" "$EN/p2sub"
 [ "$a$b" = 00 ] || echo "--49 a=$a b=$b--"
 ok "#200 审验点名作者家又免费做砸：作者家硬排除，异族长冷却也不退回作者家、返回空等冷却、不带“换工人”记录；有异族可用就派异族；没点名的长冷却同家回退照旧；泵 --step 不起作者家、任务书留队 $a$b$r49" $(( a | b | r49 ))
+
+# 50. FAC_CROSS_FAMILY=prefer（缺省）：异族短冷却、95% 短重置、并发满 capped、近限流 near、试跑锁 trial 时
+#     0 秒回退健康同家并带 PREFER_FALLBACK_NOTE，has_alternative 同返回；任一异族恢复立即优先选异族；
+#     no_single_fallback=True 禁回退；项目 .factory/config 写 strict 生效、非法值安全回退 prefer；环境变量压过项目配置；
+#     places.key_class 归类 FAC_CROSS_FAMILY=project、FAC_CROSS_FAMILY_FALLBACK=machine
+#     （负向核对：select_engine 不看 prefer 直接返回空等冷却，short/q95short/capped/near/trial 红；
+#       has_alternative 仍按旧 strict 条件拦同家，shortalt 变空，红；recover 仍弹同家，red；
+#       no_single_fallback 不回退被忽略，nofb 变 ja，红；非法值当 strict，projbad 变空，红）
+D50="$T/cfprefer50"; DH50="$D50/h"; DR50="$D50/r"
+mkdir -p "$DH50/engines" "$DH50/cooldown" "$DH50/quota" "$DH50/near-limit" "$DH50/leases" "$DR50/_tmp/factory"
+for e50 in ja jb jc; do printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$DH50/engines/$e50"; done
+chmod +x "$DH50/engines/"*
+cf50="$(FAC_HOME="$DH50" python3 - "$H" "$D50" <<'PY50'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import places, quota, enginefault
+D = sys.argv[2]; root = os.path.join(D, "r"); home = os.environ["FAC_HOME"]
+now = time.time()
+cd = os.path.join(home, "cooldown"); qd = os.path.join(home, "quota")
+nl = os.path.join(home, "near-limit"); ld = os.path.join(home, "leases")
+os.environ["FAC_ENGINES"] = "ja jb jc"
+os.environ.pop("FAC_CROSS_FAMILY", None)
+os.environ.pop("FAC_AUTHOR", None)
+brief = os.path.join(D, "brief.md")
+open(brief, "w", encoding="utf-8").write("角色：验收\n改动作者：ja\n\n# 验\n")
+os.makedirs(os.path.join(root, ".factory"), exist_ok=True)
+cfgp = os.path.join(root, ".factory", "config")
+
+def clean():
+    for n in ("jb", "jc"):
+        for p in (os.path.join(cd, n), os.path.join(nl, n), os.path.join(qd, n + ".json"),
+                  os.path.join(ld, "l-" + n + ".json")):
+            try: os.remove(p)
+            except OSError: pass
+    for fam in ("jb", "jc"):
+        try: os.remove(os.path.join(home, "engine-faults", fam + ".json"))
+        except OSError: pass
+    for k in ("FAC_CAP_JB", "FAC_CAP_JC"):
+        os.environ.pop(k, None)
+    try: os.remove(cfgp)
+    except OSError: pass
+
+def cool(names, sec):
+    for n in names:
+        open(os.path.join(cd, n), "w", encoding="utf-8").write("%d 额度用完\n" % int(now + sec))
+
+def putq(names, sec):
+    iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + sec))
+    for n in names:
+        open(os.path.join(qd, n + ".json"), "w", encoding="utf-8").write(json.dumps(
+            {"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
+
+def pick(role="验收", **kw):
+    return quota.select_engine(root, role, authors=["ja"], **kw)
+
+def line(label, r):
+    print(label, repr(r.get("engine")), quota.PREFER_FALLBACK_NOTE in (r.get("note") or ""), bool(r.get("until")))
+
+clean()
+print("keys", places.key_class("FAC_CROSS_FAMILY"), places.key_class("FAC_CROSS_FAMILY_FALLBACK"), quota.cross_family_mode())
+cool(["jb", "jc"], 300); line("short", pick())
+print("shortalt", repr(quota.has_alternative(root, "验收", "jb", brief=brief)))
+clean()
+putq(["jb", "jc"], 300); line("q95short", pick())
+clean()
+os.environ["FAC_CAP_JB"] = "1"; os.environ["FAC_CAP_JC"] = "1"
+for n in ("jb", "jc"):
+    open(os.path.join(ld, "l-" + n + ".json"), "w", encoding="utf-8").write(json.dumps(
+        {"engine": n, "kind": "worker", "held": "自检", "place_type": "local"}))
+line("capped", pick())
+clean()
+for n in ("jb", "jc"):
+    open(os.path.join(nl, n), "w", encoding="utf-8").write("%f\n" % now)
+line("near", pick())
+clean()
+for n in ("jb", "jc"):
+    st = enginefault.default_state(n)
+    st.update({"strikes": 1, "until": 0, "trial": {"job": "other", "engine": n, "root": root, "started": now}})
+    enginefault.write_state(n, st)
+line("trial", pick())
+clean()
+cool(["jb"], 300)
+r = pick()
+print("oneup", repr(r.get("engine")), quota.PREFER_FALLBACK_NOTE in (r.get("note") or ""))
+clean()
+r = pick()
+print("recover", r.get("engine") in ("jb", "jc"), quota.PREFER_FALLBACK_NOTE in (r.get("note") or ""))
+cool(["jb", "jc"], 300)
+r = pick(no_single_fallback=True)
+print("nofb", repr(r.get("engine")), bool(r.get("until")), quota.PREFER_FALLBACK_NOTE in (r.get("note") or ""))
+open(cfgp, "w", encoding="utf-8").write("FAC_CROSS_FAMILY=strict\n")
+print("projstrict", quota.cross_family_mode(root))
+line("projstrictpick", pick())
+open(cfgp, "w", encoding="utf-8").write("FAC_CROSS_FAMILY=whatever\n")
+print("projbad", quota.cross_family_mode(root))
+line("projbadpick", pick())
+os.environ["FAC_CROSS_FAMILY"] = "prefer"
+print("envover", quota.cross_family_mode(root))
+line("envoverpick", pick())
+for val, tag in (("严格", "cnstrict"), ("wait", "waitstrict"), ("等", "dengstrict"), ("STRICT", "upstrict"), ("nonsense", "badmode")):
+    os.environ["FAC_CROSS_FAMILY"] = val
+    print(tag, quota.cross_family_mode(root))
+os.environ.pop("FAC_CROSS_FAMILY", None)
+clean()
+PY50
+)"; a=$?
+has "$cf50" 'keys project machine prefer' && has "$cf50" "short 'ja' True False" && has "$cf50" "shortalt 'ja'" \
+  && has "$cf50" "q95short 'ja' True False" && has "$cf50" "capped 'ja' True False" && has "$cf50" "near 'ja' True False" \
+  && has "$cf50" "trial 'ja' True False" && has "$cf50" "oneup 'jc' False" && has "$cf50" 'recover True False' \
+  && has "$cf50" "nofb '' True False" && has "$cf50" 'projstrict strict' && has "$cf50" "projstrictpick '' False True" \
+  && has "$cf50" 'projbad prefer' && has "$cf50" "projbadpick 'ja' True False" \
+  && has "$cf50" 'envover prefer' && has "$cf50" "envoverpick 'ja' True False" \
+  && has "$cf50" 'cnstrict strict' && has "$cf50" 'waitstrict strict' && has "$cf50" 'dengstrict strict' \
+  && has "$cf50" 'upstrict strict' && has "$cf50" 'badmode prefer'; b=$?
+[ "$a$b" = 00 ] || { echo "--50 a=$a b=$b--"; echo "$cf50"; }
+ok "prefer 默认异族不可用即同家回退：短冷却/95%短重置/并发满/近限流/试跑锁均 0 秒回退带 PREFER 说明且 has_alternative 同返回，异族恢复立即优先异族，no_single_fallback 禁回退，项目 strict/非法值/环境变量优先级与配置键归类 $a$b" $(( a | b ))
+
+# 51. pump 放置满即时回退（dispatch_one）：mock placement_check 异族返回 ok=False「devin 账号并发满了」、同家返回 ok=True：
+#     默认 prefer 直接启动同家引擎且 spec["_cross_family_fallback"]=True，launch 环境变量含 FAC_CROSS_FAMILY_FALLBACK=1；
+#     strict 下仍留队报「放不下：devin 账号并发满了」；placing.UI_ASK 绝不回退；launch 清掉泵环境残留、只按 spec 标记写入
+#     （负向核对：dispatch_one 放置失败不回退，prefer 变 waiting、不启动 pi，红；strict 也回退，strict 变 launched，红；
+#       UI_ASK 也回退，uiask 的 calls 多出 pi，红；launch 不清残留，residue 变 True，红）
+D51="$T/cfpump51"
+mkdir -p "$D51"
+p51="$(python3 - "$H" "$D51" <<'PY51'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+D = sys.argv[2]; home = os.path.join(D, "h"); root = os.path.join(D, "r")
+os.environ["FAC_HOME"] = home; os.environ["FAC_ENGINES"] = "devin pi"
+os.environ.pop("FAC_CROSS_FAMILY", None); os.environ.pop("FAC_CROSS_FAMILY_FALLBACK", None)
+os.makedirs(os.path.join(home, "engines"), exist_ok=True)
+for e in ("devin", "pi"):
+    p = os.path.join(home, "engines", e)
+    open(p, "w", encoding="utf-8").write("#!/usr/bin/env bash\n# 收费：订阅\necho 0 > \"$3/rc\"\n")
+    os.chmod(p, 0o755)
+os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
+import pump, placing
+pump.startmod.gate_job = lambda *a, **k: (True, "", "")
+pump.flow.enabled = lambda *a, **k: False
+pump.choose_engine = lambda *a, **k: "devin"
+pump.wait_lease_registered = lambda *a, **k: True
+pump.emit = lambda *a, **k: None
+pump.placing.process_start = lambda pid: ""
+orig_sub = pump.subprocess
+captured = []
+class FakeP:
+    def __init__(self, argv, **kw):
+        self.pid = 4242 + len(captured)
+        captured.append({"argv": argv, "env": kw.get("env") or {}})
+    def poll(self): return None
+    def wait(self, *a, **k): return 0
+class FakeSub:
+    Popen = FakeP; run = orig_sub.run; TimeoutExpired = orig_sub.TimeoutExpired
+    CalledProcessError = orig_sub.CalledProcessError; STDOUT = orig_sub.STDOUT; DEVNULL = orig_sub.DEVNULL
+pump.subprocess = FakeSub
+
+def mk_spec(name, role="验收", author="pi"):
+    d = os.path.join(root, ".factory", "queue", name); os.makedirs(d, exist_ok=True)
+    b = os.path.join(d, "brief.md")
+    open(b, "w", encoding="utf-8").write("角色：验收\n改动作者：pi\n资源：cpu=0.1 mem=0.1\n需要：无界面\n时限：2 分钟\n\n# 验\n## 照样要能用的\n没有收紧\n")
+    return {"name": name, "role": role, "brief": b, "text": open(b, encoding="utf-8").read(),
+            "type": "验收", "type_written": True, "resource_written": True, "mtime": time.time(),
+            "prio": 5, "errors": [], "author": author, "engine": ""}
+
+def new_state():
+    st = pump.load_state(root)
+    for k in ("inflight", "rounds", "engine_bad", "engine_faults", "suspended", "quota_hold", "done_briefs", "author_done"):
+        st[k] = {}
+    return st
+
+calls = []
+def pc(r, job, eng, spec, extra=None, fair=False):
+    calls.append(eng)
+    if eng == "devin":
+        return False, "devin 账号并发满了", None
+    if eng == "pi":
+        return True, "", {"name": "本机", "type": "local"}
+    return False, "unknown", None
+pump.placement_check = pc
+
+os.environ["FAC_CROSS_FAMILY"] = "prefer"
+os.makedirs(os.path.join(root, "_tmp", "wt-j50", ".git"), exist_ok=True)
+spec = mk_spec("j50-验收"); st = new_state()
+code, why = pump.dispatch_one(root, st, spec, {}, set(), set(), set(), False, None, 0)
+print("prefer", code, spec.get("_engine"), spec.get("_cross_family_fallback") is True,
+      (captured[-1]["env"].get("FAC_CROSS_FAMILY_FALLBACK") if captured else None) == "1",
+      "devin" in calls and "pi" in calls)
+
+os.environ["FAC_CROSS_FAMILY"] = "strict"; calls.clear(); capn = len(captured)
+os.makedirs(os.path.join(root, "_tmp", "wt-j51", ".git"), exist_ok=True)
+spec2 = mk_spec("j51-验收"); st2 = new_state()
+code2, why2 = pump.dispatch_one(root, st2, spec2, {}, set(), set(), set(), False, None, 0)
+print("strict", code2, why2 == "放不下：devin 账号并发满了", spec2.get("_engine"),
+      bool(spec2.get("_cross_family_fallback")), len(captured) == capn, calls == ["devin"])
+
+os.environ["FAC_CROSS_FAMILY"] = "prefer"; calls.clear(); capn = len(captured)
+os.makedirs(os.path.join(root, "_tmp", "wt-j52", ".git"), exist_ok=True)
+spec3 = mk_spec("j52-验收"); st3 = new_state()
+def pc_ui(r, job, eng, spec, extra=None, fair=False):
+    calls.append(eng)
+    return False, "验收任务书必须写 界面验收 或 无界面。" + placing.UI_ASK, None
+pump.placement_check = pc_ui
+code3, why3 = pump.dispatch_one(root, st3, spec3, {}, set(), set(), set(), True, None, 0)
+print("uiask", code3, why3.endswith(placing.UI_ASK), calls == ["devin"], len(captured) == capn,
+      bool(spec3.get("_cross_family_fallback")))
+
+pump.placement_check = pc
+os.environ["FAC_CROSS_FAMILY_FALLBACK"] = "1"
+os.makedirs(os.path.join(root, "_tmp", "wt-j53", ".git"), exist_ok=True)
+spec4 = mk_spec("j53-验收"); spec4["_engine"] = "devin"
+captured.clear(); st4 = new_state()
+okl = pump.launch(root, "j53-验收", spec4, st4, {}, False)
+print("residue", okl, "FAC_CROSS_FAMILY_FALLBACK" not in (captured[-1]["env"] if captured else {}))
+
+os.makedirs(os.path.join(root, "_tmp", "wt-j54", ".git"), exist_ok=True)
+spec5 = mk_spec("j54-验收"); spec5["_engine"] = "pi"; spec5["_cross_family_fallback"] = True
+captured.clear(); st5 = new_state()
+okl5 = pump.launch(root, "j54-验收", spec5, st5, {}, False)
+print("flagged", okl5, (captured[-1]["env"] if captured else {}).get("FAC_CROSS_FAMILY_FALLBACK") == "1")
+PY51
+)"; a=$?
+has "$p51" 'prefer launched pi True True True' && has "$p51" 'strict waiting True devin False True True' \
+  && has "$p51" 'uiask waiting True True True False' && has "$p51" 'residue True True' && has "$p51" 'flagged True True'; b=$?
+[ "$a$b" = 00 ] || { echo "--51 a=$a b=$b--"; echo "$p51"; }
+ok "pump 放置满即时回退：prefer 下异族放不下立刻试同家并启动、spec 标记跨家回退且 launch 带 FAC_CROSS_FAMILY_FALLBACK=1，strict 留队报放不下，UI_ASK 绝不回退，launch 清残留 $a$b" $(( a | b ))

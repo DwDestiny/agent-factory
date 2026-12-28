@@ -2232,7 +2232,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                     fallback_note = LONG_COOLDOWN_NOTE
                     msg.append("{}：{}".format(fallback_note, " ".join(author_avail)))
         else:   # prefer（缺省）
-            if not any_non_author_avail:
+            has_other_family = any(places.family(g) not in authfams for g in all_names)
+            if not any_non_author_avail and has_other_family:
                 if no_single_fallback:
                     if all_waiting:
                         return waiting_result()

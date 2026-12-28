@@ -3204,8 +3204,12 @@ st = enginefault.default_state("enga")
 st.update({"strikes": 1, "until": 0, "trial": {"job": "otherjob", "engine": "enga", "root": sys.argv[2], "started": time.time()}})
 enginefault.write_state("enga", st)
 PY127ACC
-FAC_AUTHOR=engb bash "$F" accept t127acc engb "$T127W" 60 > "$T/t127_acc_pos.out" 2>&1; r_ac_pos=$?
+FAC_CROSS_FAMILY=strict FAC_AUTHOR=engb bash "$F" accept t127acc engb "$T127W" 60 > "$T/t127_acc_pos.out" 2>&1; r_ac_pos=$?
 has "$(cat "$T/t127_acc_pos.out")" '另一家（enga）额度用完/在歇：等它，不降级同家验收' && [ "$r_ac_pos" != 75 ] && [ ! -e _tmp/factory/t127acc/accept.tsv ]; r_ac_pos2=$?
+# 默认 prefer：非作者家族 enga 挂 trial 锁时 fac accept 直接放行 engb 并记“同家验收”
+FAKE_VERDICT=VERIFIED FAC_AUTHOR=engb bash "$F" accept t127acc engb "$T127W" 60 > "$T/t127_acc_pref.out" 2>&1; r_ac_pref=$?
+[ "$r_ac_pref" = 0 ] && [ "$(cut -f10 _tmp/factory/t127acc/accept.tsv 2>/dev/null)" = 同家验收 ] && [ "$(cut -f6 _tmp/factory/t127acc/accept.tsv 2>/dev/null)" = VERIFIED ]; r_ac_pref2=$?
+rm -f _tmp/factory/t127acc/accept.tsv
 rm -f "$CF/engine-faults/enga.json"
 FAC_AUTHOR=engb bash "$F" accept t127acc engb "$T127W" 60 > "$T/t127_acc_neg.out" 2>&1; r_ac_neg=$?
 has "$(cat "$T/t127_acc_neg.out")" '就是作者' && has "$(cat "$T/t127_acc_neg.out")" '换一家验' && ! has "$(cat "$T/t127_acc_neg.out")" '等它，不降级同家验收' && [ "$r_ac_neg" = 2 ] && [ ! -e _tmp/factory/t127acc/accept.tsv ]; r_ac_neg2=$?
@@ -3228,7 +3232,7 @@ rm -f "$EN/engb-fast" "$CF/cooldown/enga" "$CF/engine-faults/engb.json" "$CF/eng
 git -C "$T/r" worktree remove --force "$T/r/_tmp/wt-acc-t127acc" 2>/dev/null; git -C "$T/r" branch -qD acc/t127acc 2>/dev/null
 git -C "$T/r" worktree remove --force "$T127W" 2>/dev/null; git -C "$T/r" branch -qD factory/t127acc 2>/dev/null
 rm -rf _tmp/factory/t127acc _tmp/wt-t127acc
-[ "$r_ac_pos" != 75 ] && [ "$r_ac_pos2" = 0 ] && [ "$r_ac_neg" = 2 ] && [ "$r_ac_neg2" = 0 ] && [ "$r_ac_alt" = 0 ] && [ "$r_ac_alt2" = 0 ]; r_t127_3=$?
+[ "$r_ac_pos" != 75 ] && [ "$r_ac_pos2" = 0 ] && [ "$r_ac_pref" = 0 ] && [ "$r_ac_pref2" = 0 ] && [ "$r_ac_neg" = 2 ] && [ "$r_ac_neg2" = 0 ] && [ "$r_ac_alt" = 0 ] && [ "$r_ac_alt2" = 0 ]; r_t127_3=$?
 this_r=$r_t127_3
-[ "$r_t127_3" = 0 ] || { echo "--127 accept pos=$r_ac_pos/$r_ac_pos2 neg=$r_ac_neg/$r_ac_neg2 alt=$r_ac_alt/$r_ac_alt2 eng=$t127_eng--"; cat "$T/t127_acc_pos.out" "$T/t127_acc_neg.out" "$T/t127_acc_alt.out" 2>/dev/null | tail -30; }
-ok "Wave3A #127 fac accept：非作者家族挂 trial 锁时计入 allrest（与 pump 同口径、不落 exit 75）；无 trial 且有健康他家仍严格拒同家验收；alt 同家换档跳过挂 trial 的引擎（${r_ac_pos}/${r_ac_neg}/${r_ac_alt}/${t127_eng:-无}）" "$this_r"
+[ "$r_t127_3" = 0 ] || { echo "--127 accept pos=$r_ac_pos/$r_ac_pos2 pref=$r_ac_pref/$r_ac_pref2 neg=$r_ac_neg/$r_ac_neg2 alt=$r_ac_alt/$r_ac_alt2 eng=$t127_eng--"; cat "$T/t127_acc_pos.out" "$T/t127_acc_pref.out" "$T/t127_acc_neg.out" "$T/t127_acc_alt.out" 2>/dev/null | tail -30; }
+ok "Wave3A #127 fac accept：strict 下非作者家族挂 trial 锁时计入 allrest（与 pump 同口径、不落 exit 75）；prefer 下直接放行同家验收并记同家验收；无 trial 且有健康他家仍严格拒同家验收；alt 同家换档跳过挂 trial 的引擎（${r_ac_pos}/${r_ac_pref}/${r_ac_neg}/${r_ac_alt}/${t127_eng:-无}）" "$this_r"
