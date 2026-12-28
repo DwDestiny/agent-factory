@@ -57,4 +57,4 @@ fac fulltest      # 分级链路按图谱入边只升不降
 
 ## 本机全局配置（一次授权）
 
-用户授权后运行 `fac start --setup-codegraph`：安装 CLI → `codegraph install -y` 接入全局 MCP → 原子写 `<FAC_HOME>/codegraph-configured`；Tier 1 仓额外跑 `codegraph init -y --local-only .`。暂不用运行 `fac start --decline-codegraph`（写 `codegraph-declined`，本机全局不再提示）。
+用户授权后运行 `fac start --setup-codegraph`：安装 CLI → `codegraph install -y` 接入全局 MCP → 原子写 `<FAC_HOME>/codegraph-configured`；Tier 1/2 仓额外跑 `codegraph init -y --local-only .`。暂不用运行 `fac start --decline-codegraph`（写 `codegraph-declined`，本机全局不再提示）。
