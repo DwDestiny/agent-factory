@@ -5739,6 +5739,8 @@ def finalize_one(root, st, job, children, step_mode=False):
         else:
             emit(root, st, "环境失败第 {} 次".format(retries + 1), "{} 连派 {} 次都起不来/超时/连不上，任务书已放回队列。看 {} 最后错误；修好机器或换家工人再起泵".format(job, retries + 1, outcome.get("out", "out 目录")), job=job, level="suspend", step_mode=step_mode)
         return
+    if outcome.get("rc") == 0:
+        quota.note_free_solo_ok(info.get("engine", ""))   # 记下全机首试通过时刻（跨项目收掉免费单飞窗口）
     finish_fault_trial(places.family(info.get("engine", "")), job, True)   # 歇够后那一件试成了：清掉这家的工人故障账
     st.setdefault("env_retries", {}).pop(job, None)   # 正常做完，重派名额清零
     for k in ("quota_times", "quota_hold", "quota_switch"):
@@ -6008,7 +6010,7 @@ def finalize_finished(root, st, children, step_mode=False):
 
 
 QUOTA_WHY = quota.WAIT_WHY
-WAIT_STALL_KINDS = set(quota.QUOTA_STALL_KINDS) | {"fault"}   # 到点自己会恢复的等待：额度短冷却，加工人故障冷却（恢复时刻见 fault_reset）
+WAIT_STALL_KINDS = set(quota.QUOTA_STALL_KINDS) | {"fault", "solo"}   # 到点自己会恢复的等待：额度短冷却、免费单飞试跑，加工人故障冷却（恢复时刻见 fault_reset）
 
 
 def fault_reset(engine, now=None):
@@ -6374,6 +6376,8 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         if width_counts(spec) and flow_ctx is not None and flow_ctx.get("left", 0) <= 0:
             why = (flow_ctx.get("decision") or {}).get("why") or "宽度到顶，或在跑的地盘已占满这波"
             return "waiting", "宽度：{}".format(why)
+    if max_n is not None and launched_n >= max_n:
+        return "waiting", "本轮派件名额已满（--max {}）".format(max_n)
     eng = choose_engine(root, job, spec, st)
     line, until = "", 0
     if eng and not avoided_engine(root, eng):
@@ -6381,6 +6385,7 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         # 判断只有 quota.pinned_wait 一处，fac next --job 的预览问的是同一个函数
         line, until = quota.pinned_wait(root, spec.get("role", ""), eng, spec.get("engine_reason") or "", now=time.time())
     if line:
+        quota.release_free_solo(eng, thing_of(job))
         spec["_wait_until"] = until
         return "waiting", quota.wait_line(line)
     if not eng:
@@ -6423,14 +6428,14 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         emit(root, st, "没有可选的工人", act, job=job, level="stop", step_mode=step_mode)
     until = quota_held(st, job, eng, read_text(spec["brief"]))
     if until:
+        quota.release_free_solo(eng, thing_of(job))
         spec["_wait_until"] = until
         return "waiting", "{}，{} 到 {} 再试".format(QUOTA_WHY, eng, enginefault.cooling_clock(until))
-    if max_n is not None and launched_n >= max_n:
-        return "waiting", "本轮派件名额已满（--max {}）".format(max_n)
     spec["_engine"] = eng
     extra = inflight_reservations(root, st, active_project_leases(root))
     ok, why, placement = placement_check(root, job, eng, spec, extra, fair=step_mode)
     if not ok:
+        quota.release_free_solo(eng, thing_of(job))
         # 验收任务书没二选一是写错，不是放不下：挂起单件，任务书改了自动解除（老泵里保持留队，到时限照旧叫停不动）
         if step_mode and why.endswith(placing.UI_ASK):
             emit(root, st, "ui 没二选一", "{}：{}".format(job, why), job=job, level="suspend", step_mode=step_mode)
@@ -6445,6 +6450,7 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
             if width_counts(spec):
                 flow_ctx["left"] = max(0, int(flow_ctx.get("left", 0)) - 1)
         return "launched", ""
+    quota.release_free_solo(eng, thing_of(job))
     return "skip", ""
 
 

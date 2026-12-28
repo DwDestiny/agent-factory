@@ -289,6 +289,138 @@ idle; sfidle2=$?
 rm -f "$EN/freea" "$CF/cooldown/freea" "$CF/cooldown/freea.solo-trial"; clnq; rm -rf _tmp/factory/solo1 _tmp/factory/solo2 _tmp/factory/solo3 _tmp/factory/solo4 "$T/soloroot"
 [ "$solo_race$solo_cleanup" = 00 ] && [ "$solo_late$solo_ghost" = 00 ] && [ "$sa1$sa2$sp1$sw1$sw2" = 00000 ] && [ "$sfone$sfalt$sfnodouble$sfnomix" = 0000 ] && [ "$sa3$sa4$sp2$sfreuse" = 0000 ]; ok "免费引擎解冻首件单飞试跑：并发选人 3 轮稳定只放一件进 freea 且同步占位落盘，解冻 600 秒后才来的 4 件同样只放一件；cooldown/ 不把占位和阶梯计数当工人；第二件改派异家；首件成功后清占位恢复并发；新冷却/超 TTL 清旧占位（race=${solo_race} clean=${solo_cleanup} late=${solo_late} ghost=${solo_ghost} ${sf_first}/${sf_second}）$sa1$sa2$sp1$sw1$sw2/$sfone$sfalt$sfnodouble$sfnomix/$sa3$sa4$sp2$sfreuse" $?
 
+# 2e. 免费单飞占位释放与跨项目首试通过共享（v015b3）
+# 2e1. --max 1 已满 / placement_check 放不下时，未真正起进程的己方 .solo-trial 立刻释放，不留幽灵；
+#      release_free_solo 带活名只删自己的，绝不误删别的活正在跑的占位。
+#      （负向核对：max_n 检查放回 choose_engine 之后，g1max 留下幽灵占位，红；放不下不 release，g1place 留下幽灵占位，红）
+printf '#!/usr/bin/env bash\n# 收费：免费\necho 0 > "$3/rc"; printf "报告\\n" > "$3/stdout.txt"\n' > "$EN/freea"
+chmod +x "$EN/freea"
+rm -rf "$CF/cooldown/freea" "$CF/cooldown/freea.solo-trial" "$CF/free-streak"
+mkdir -p "$CF/cooldown"; echo "$(( $(date +%s) - 2 )) 免费额度用完" > "$CF/cooldown/freea"
+clnq
+printf '角色：调研\n优先：9\n引擎：engb 自检\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查一\n' | qb g1maxa
+printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查二\n' | qb g1maxb
+outside FAC_ENGINES='freea engb' bash "$F" add g1maxa > "$T/add-g1a" 2>&1; g1a=$?
+outside FAC_ENGINES='freea engb' bash "$F" add g1maxb > "$T/add-g1b" 2>&1; g1b=$?
+rm -rf _tmp/factory/start-m2   # 开工探针的 out-freea/rc=0 不是真首件跑通，别让它冒充成功
+outside FAC_ENGINES='freea engb' bash "$F" pump --step --max 1 > "$T/g1maxstep" 2>&1; g1c=$?
+waitfor '[ -f _tmp/factory/g1maxa/out-engb/rc ]' 30; g1d=$?
+[ ! -e "$CF/cooldown/freea.solo-trial" ]; g1e=$?
+[ -f .factory/queue/g1maxb/brief.md ]; g1f=$?
+[ ! -e _tmp/factory/g1maxb/out-freea ]; g1g=$?
+idle; clnq; rm -rf _tmp/factory/g1maxa _tmp/factory/g1maxb "$CF/free-streak"
+printf '角色：调研\n资源：cpu=999 mem=999\n时限：2 分钟\n\n# 放不下\n' | qb g1place
+outside FAC_ENGINES='freea engb' bash "$F" add g1place > "$T/add-g1p" 2>&1; g1h=$?
+rm -rf _tmp/factory/start-m2; rm -f "$CF/cooldown/freea.solo-trial"
+outside FAC_ENGINES='freea engb' bash "$F" pump --step --max 1 > "$T/g1placestep" 2>&1; g1i=$?
+[ ! -e "$CF/cooldown/freea.solo-trial" ]; g1j=$?
+[ -f .factory/queue/g1place/brief.md ] && [ ! -e _tmp/factory/g1place/out-freea ]; g1k=$?
+g1rel="$(FAC_ENGINES='freea engb' FAC_HOME="$CF" python3 - "$H" "$CF" <<'PYG1REL'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+cf = sys.argv[2]; p = os.path.join(cf, "cooldown", "freea.solo-trial")
+data = {"thawed": time.time() - 2, "claimed_at": time.time(), "ttl": 180, "job": "otherjob"}
+open(p, "w", encoding="utf-8").write(json.dumps(data) + "\n")
+r1 = quota.release_free_solo("freea", "mine")
+keep = os.path.exists(p)
+r2 = quota.release_free_solo("freea", "otherjob")
+gone = not os.path.exists(p)
+print("ok" if (not r1 and keep and r2 and gone) else "bad r1=%s keep=%s r2=%s gone=%s" % (r1, keep, r2, gone))
+PYG1REL
+)"; g1l=$?
+[ "$g1rel" = ok ]; g1m=$?
+clnq; rm -rf _tmp/factory/g1place; rm -f "$EN/freea" "$CF/cooldown/freea" "$CF/cooldown/freea.solo-trial"; rm -rf "$CF/free-streak"
+[ "$g1a$g1b$g1c$g1d$g1e$g1f$g1g$g1h$g1i$g1j$g1k$g1l$g1m" = 0000000000000 ]; g1r=$?
+[ "$g1r" = 0 ] || echo "--2e1 g1=$g1a$g1b$g1c$g1d$g1e$g1f$g1g$g1h$g1i$g1j$g1k$g1l$g1m rel=$g1rel--"
+ok "免费单飞占位：--max 1 名额已满时不再白写占位，placement_check 放不下/launch 未起时己方 .solo-trial 立刻释放不留幽灵，release_free_solo 按活名只删自己的不动别人的（${g1a}${g1b}${g1c}${g1d}${g1e}${g1f}${g1g}${g1h}${g1i}${g1j}${g1k}${g1l}${g1m}）" $g1r
+
+# 2e2. 跨项目首试通过：A 项目解冻后跑成 freea（rc=0）或全机共享 note_free_solo_ok 标记后，
+#      自身 _tmp/factory 没有 freea 记录的 B 项目不再被 solo 拦下，可直接并发用 freea；
+#      dispatch/projects 重复与不存在路径跳过；共享标记早于新解冻点自然失效；free-streak/ 与 *.ok 不产生幽灵工人。
+#      （负向核对：只扫当前项目 root/_tmp/factory 且不看共享标记，B 第二次选人被 solo 拦去 engb，红）
+g2out="$(FAC_ENGINES='freea engb' python3 - "$H" "$T/cross2" <<'PYG2'
+import json, os, shutil, sys, time
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, H + "/scripts"); import quota
+shutil.rmtree(base, ignore_errors=True)
+home = os.path.join(base, "home"); rootA = os.path.join(base, "projA"); rootB = os.path.join(base, "projB")
+for d in (os.path.join(home, "engines"), os.path.join(home, "cooldown"), os.path.join(home, "dispatch"),
+          os.path.join(rootA, "_tmp", "factory", "jobA", "out-freea"), os.path.join(rootB, "_tmp", "factory")):
+    os.makedirs(d, exist_ok=True)
+for name, cost in (("freea", "免费"), ("engb", "订阅")):
+    p = os.path.join(home, "engines", name)
+    open(p, "w", encoding="utf-8").write("#!/usr/bin/env bash\n# 收费：%s\necho 0 > \"$3/rc\"\n" % cost)
+    os.chmod(p, 0o755)
+os.environ["FAC_HOME"] = home; os.environ["FAC_ENGINES"] = "freea engb"
+now = time.time(); thawed = now - 2.0
+rcp = os.path.join(rootA, "_tmp", "factory", "jobA", "out-freea", "rc")
+open(rcp, "w", encoding="utf-8").write("0\n"); os.utime(rcp, (now, now))
+open(os.path.join(home, "cooldown", "freea"), "w", encoding="utf-8").write("%d 免费额度用完\n" % int(thawed))
+with open(os.path.join(home, "dispatch", "projects"), "w", encoding="utf-8") as f:
+    f.write("\n".join([rootA, rootA + "/", os.path.join(base, "gone"), rootB]) + "\n")
+r1 = quota.select_engine(rootB, "调研"); r2 = quota.select_engine(rootB, "调研")
+c1 = r1.get("engine") == "freea" and r2.get("engine") == "freea"
+c2 = not os.path.exists(os.path.join(home, "cooldown", "freea.solo-trial"))
+os.remove(rcp); os.remove(os.path.join(home, "dispatch", "projects"))
+mk = quota.note_free_solo_ok("freea", now=now)
+mp = os.path.join(home, "free-streak", "freea.ok")
+c3 = bool(mk) and os.path.isfile(mp)
+r3 = quota.select_engine(rootB, "调研"); r4 = quota.select_engine(rootB, "调研")
+c4 = r3.get("engine") == "freea" and r4.get("engine") == "freea"
+c5 = not quota._free_trial_succeeded_since(rootB, "freea", now + 5.0)
+quota.write_cooldown("freea", now + 900, "新冷却")
+c6 = os.path.isfile(mp) and not quota._free_trial_succeeded_since(rootB, "freea", now + 900)
+r5 = quota.select_engine(rootB, "调研")
+c7 = r5.get("engine") == "engb"
+open(os.path.join(home, "cooldown", "freea.solo-trial"), "w", encoding="utf-8").write("{}")
+open(os.path.join(home, "cooldown", "freea.ok"), "w", encoding="utf-8").write("1\n")
+open(os.path.join(home, "cooldown", "freea.free-streak"), "w", encoding="utf-8").write("1\n")
+c8 = (quota.cooldown_engines() == ["freea"] and not quota.is_cooldown_file("freea.solo-trial")
+      and not quota.is_cooldown_file("freea.ok") and not quota.is_cooldown_file("freea.free-streak"))
+conds = [c1, c2, c3, c4, c5, c6, c7, c8]
+print("ok" if all(conds) else "bad conds=%s r=%s/%s/%s/%s/%s" % (conds, r1.get("engine"), r2.get("engine"), r3.get("engine"), r4.get("engine"), r5.get("engine")))
+PYG2
+)"; g2=$?
+[ "$g2" = 0 ] && [ "$g2out" = ok ]; g2r=$?
+[ "$g2r" = 0 ] || echo "--2e2 g2=$g2 out=$g2out--"
+ok "跨项目免费首试通过共享：A 项目解冻后 rc=0 写进 dispatch/projects 的其余项目 B 也立刻恢复并发；note_free_solo_ok 全机标记同样生效，旧标记早于新解冻点自然失效；free-streak/ 与 *.ok 不产生幽灵工人 ${g2out}" $g2r
+
+# 2e3. freea 处短 solo（180s）、engb 处长 cooling（3600s）：select_engine 绝不回退去派恢复更晚的 engb，
+#      直接返回空引擎交由泵按 WAIT_STALL_KINDS 留队短等 freea 的 solo_until。
+#      （负向核对：兜底不认 solo 候选，回退选出 engb，红）
+g3out="$(FAC_ENGINES='freea engb' python3 - "$H" "$T/cool3" <<'PYG3'
+import json, os, shutil, sys, time
+H, base = sys.argv[1], sys.argv[2]
+sys.path.insert(0, H + "/scripts"); import quota
+shutil.rmtree(base, ignore_errors=True)
+home = os.path.join(base, "home"); root = os.path.join(base, "r")
+for d in (os.path.join(home, "engines"), os.path.join(home, "cooldown"), os.path.join(root, "_tmp", "factory")):
+    os.makedirs(d, exist_ok=True)
+for name, cost in (("freea", "免费"), ("engb", "订阅")):
+    p = os.path.join(home, "engines", name)
+    open(p, "w", encoding="utf-8").write("#!/usr/bin/env bash\n# 收费：%s\necho 0 > \"$3/rc\"\n" % cost)
+    os.chmod(p, 0o755)
+os.environ["FAC_HOME"] = home; os.environ["FAC_ENGINES"] = "freea engb"
+now = time.time()
+open(os.path.join(home, "cooldown", "freea"), "w", encoding="utf-8").write("%d 免费额度用完\n" % int(now - 2))
+open(os.path.join(home, "cooldown", "engb"), "w", encoding="utf-8").write("%d 长冷却\n" % int(now + 3600))
+open(os.path.join(home, "cooldown", "freea.solo-trial"), "w", encoding="utf-8").write(
+    json.dumps({"thawed": now - 2, "claimed_at": now, "ttl": 180, "job": "other"}) + "\n")
+r = quota.select_engine(root, "调研")
+ur = quota.unavailable_reasons(root, "调研")
+by = {x["engine"]: x for x in ur["items"]}
+c1 = r.get("engine") == ""
+c2 = by.get("freea", {}).get("kind") == "solo" and abs(by["freea"]["until"] - (now + 180)) <= 30
+c3 = by.get("engb", {}).get("kind") == "cooling" and by["engb"]["until"] >= now + 3500
+st = r.get("stderr") or []
+c4 = any("freea 先不选" in x for x in st) and any("engb 先不选" in x for x in st)
+print("ok" if all([c1, c2, c3, c4]) else "bad engine=%r items=%s stderr=%s" % (r.get("engine"), ur["items"], st))
+PYG3
+)"; g3=$?
+[ "$g3" = 0 ] && [ "$g3out" = ok ]; g3r=$?
+[ "$g3r" = 0 ] || echo "--2e3 g3=$g3 out=$g3out--"
+ok "短 solo 不回退长冷却：freea 短 solo（180s）+ engb 长 cooling（3600s）时 select_engine 返回空引擎留队短等 freea，绝不跳去长冷却 engb ${g3out}" $g3r
+
 # 3. 验收、审查照旧不给作者那一家：任务书写了作者那家（带理由）也换
 #    （负向核对：choose_engine 不看作者那家，两条都变成 enga，红）
 jj="$(FAC_ENGINES='enga engb' python3 - "$H" "$PWD" <<'PYJUDGE'

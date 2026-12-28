@@ -578,12 +578,12 @@ def cooldown_path(engine):
 
 def is_cooldown_file(name):
     """cooldown/ 里哪些条目是某家的冷却文件：跳过 recovered.log、隐藏文件、*.tmp/含 .tmp 的临时文件、
-    免费单飞占位 *.solo-trial、免费额度阶梯计数 *.free-streak（它不是工人；现在存在 free-streak/，这里再拦一道）。
+    免费单飞占位 *.solo-trial、免费额度阶梯计数 *.free-streak / 首试通过标记 *.ok（它不是工人；现在存在 free-streak/，这里再拦一道）。
     quota.py、dispatch.py、report.py、board.py 扫这个目录时统一用它，别把日志/占位/计数当工人列出来。"""
     if not isinstance(name, str) or not name:
         return False
     return not (name == RECOVERED_LOG or name.startswith(".") or ".tmp" in name or name.endswith(".log")
-                or name.endswith(".solo-trial") or name.endswith(".free-streak"))
+                or name.endswith(".solo-trial") or name.endswith(".free-streak") or name.endswith(".ok"))
 
 
 def cooldown_engines():
@@ -761,6 +761,29 @@ def _drop_solo_trial(engine):
         _drop_solo_trial_unlocked(engine)
 
 
+def release_free_solo(engine, job=""):
+    """释放己方刚写下、还没真正起进程的免费单飞占位；job 非空时只删这个活自己的占位，绝不误删别的活的。"""
+    if not engine:
+        return False
+    p = _solo_trial_path(engine)
+    with _solo_trial_lock():
+        if not os.path.exists(p):
+            return False
+        if job:
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                return False
+            if not isinstance(data, dict) or str(data.get("job") or "") != str(job):
+                return False
+        try:
+            os.unlink(p)
+        except OSError:
+            return False
+        return True
+
+
 def _solo_trial_active_unlocked(engine, thawed, now, ttl, succeeded):
     """返回仍有效的同步占位 (claimed_at, 到期时刻)；成功、换了新解冻点、超 TTL 或文件坏了都当场清掉。"""
     p = _solo_trial_path(engine)
@@ -898,17 +921,70 @@ def _free_trial_active_starts(root, engine, thawed):
     return starts
 
 
-def _free_trial_succeeded_since(root, engine, thawed):
-    """解冻后的首件试跑是不是已经正常跑通（out-<eng>/rc 写着 0，且是解冻后落盘的）。
-    跑通一件就把单飞窗口收掉，后面恢复平时的并发；读不到、看不出算没跑通（拦截类缺省算拦）。"""
-    if not root:
+def _free_streak_ok_path(engine):
+    return os.path.join(fac_home(), "free-streak", str(engine) + ".ok")
+
+
+def note_free_solo_ok(engine, now=None):
+    """记下全机共享的免费首试通过时刻（原子写 <FAC_HOME>/free-streak/<engine>.ok）。
+    写新冷却后旧标记早于新解冻点，按 >= thawed - 2.0 自然失效。"""
+    if not engine or _bad_cooldown_engine(str(engine)):
         return False
+    now = time.time() if now is None else float(now)
+    try:
+        _atomic_write(_free_streak_ok_path(engine), str(now) + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def _free_streak_ok_since(engine, thawed):
+    try:
+        with open(_free_streak_ok_path(engine), encoding="utf-8", errors="replace") as f:
+            raw = f.read().strip().split()
+        if not raw:
+            return False
+        ts = float(raw[0])
+    except (OSError, ValueError, IndexError):
+        return False
+    return math.isfinite(ts) and ts >= float(thawed) - 2.0
+
+
+def _free_trial_project_roots(root):
+    roots, seen = [], set()
+
+    def add(p):
+        p = str(p or "").strip()
+        if not p or p.startswith("#"):
+            return
+        try:
+            rp = os.path.realpath(p)
+        except OSError:
+            return
+        if rp in seen or not os.path.isdir(rp):
+            return
+        seen.add(rp)
+        roots.append(rp)
+
+    add(root)
+    try:
+        with open(os.path.join(fac_home(), "dispatch", "projects"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                add(line)
+    except OSError:
+        pass
+    return roots
+
+
+def _free_trial_succeeded_in_root(root, engine, thawed):
     base = os.path.join(root, "_tmp", "factory")
     try:
         jobs = os.listdir(base)
     except OSError:
         return False
     for job in jobs:
+        if job == "start-m2":
+            continue   # 开工 M2 探针不是真派工，它的 out-*/rc=0 不能冒充免费首试跑通
         outdir = os.path.join(base, job, "out-" + str(engine or ""))
         cands = [outdir]
         try:
@@ -929,6 +1005,20 @@ def _free_trial_succeeded_since(root, engine, thawed):
                     return True
             except (OSError, ValueError):
                 continue
+    return False
+
+
+def _free_trial_succeeded_since(root, engine, thawed):
+    """解冻后的首件试跑是不是已经正常跑通（out-<eng>/rc 写着 0，且是解冻后落盘的）。
+    除当前项目外，还认全机共享通过标记 free-streak/<eng>.ok 与 dispatch/projects 登记的其他项目根。
+    跑通一件就把单飞窗口收掉，后面恢复平时的并发；读不到、看不出算没跑通（拦截类缺省算拦）。"""
+    if not engine:
+        return False
+    if _free_streak_ok_since(engine, thawed):
+        return True
+    for r in _free_trial_project_roots(root):
+        if _free_trial_succeeded_in_root(r, engine, thawed):
+            return True
     return False
 
 
@@ -2133,6 +2223,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             msg.append(why_by[g])
     strict_ok = set(ok)   # 硬约束全过的这几家。下面没得选时还会放宽冷却、并发满再给一个：放宽来的不算“可用”，软亲和不认
     if not ok:
+        solo_waits = [until_by.get(g, 0) for g in cand
+                      if kind_by.get(g) == "solo" and until_by.get(g, 0) > now]
         q = []
         for g in cand:
             if _trial_active(g):
@@ -2153,6 +2245,11 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         live = [x for x in q if kind_by.get(x) != "cooling"]
         if live:
             q = live
+        elif q and solo_waits:
+            # 有未避开的短 solo 候选在等首件试跑：绝不回退去派恢复更晚的 cooling 引擎，
+            # 直接留空交由泵按 WAIT_STALL_KINDS 留队短等 solo_until
+            solo_until = min(solo_waits)
+            q = [x for x in q if kind_by.get(x) != "cooling" or (until_by.get(x, 0) > now and until_by[x] <= solo_until)]
         elif q:
             earliest = min((until_by.get(x, 0) for x in q if until_by.get(x, 0) > now), default=0)
             if earliest > 0:
