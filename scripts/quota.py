@@ -57,6 +57,7 @@ SINGLE_ACCOUNT_REASONS = ("单账号", "只用这个账号", "仅此账号")
 UPSTREAM_FAIL_KINDS = ("env", "quota", "rate", "engine_fault", "engine-fault", "upstream")
 LONG_COOLDOWN_S = 1800         # 异族均长冷却（缺省 30 分钟）才临时退回同家新会话审验
 LONG_COOLDOWN_NOTE = "异族均长冷却，临时退回同家新会话审验（异族恢复后自动切回）"
+PREFER_FALLBACK_NOTE = "异族暂不可用，按 FAC_CROSS_FAMILY=prefer 启用同家独立新会话审验"
 RECOVERED_LOG = "recovered.log"
 PROBE_COOLDOWN_S = 300.0       # 过期冷却每引擎最小探测间隔（秒）
 FREE_SOLO_TTL_S = 180.0
@@ -113,6 +114,28 @@ def stop_pct():
 def pick_mode():
     """FAC_PICK_MODE=efficiency|cost（缺省 efficiency）：效率优先先保稳态，cost 是纯成本排序。"""
     return "cost" if (_cfg("FAC_PICK_MODE") or "").strip().lower() == "cost" else "efficiency"
+
+
+def cross_family_mode(root=None):
+    """异族审验模式：FAC_CROSS_FAMILY=prefer|strict（缺省 prefer）。
+    读法：环境变量 > 项目 .factory/config（只认项目能写的键）> 本机 config（_cfg）> prefer；
+    归一化小写后 strict/严格/wait/等 算 strict，其余（含空串、prefer、非法值）一律 prefer。"""
+    raw = (os.environ.get("FAC_CROSS_FAMILY") or "").strip()
+    if not raw and root:
+        for k, v in places._read_config_kv(os.path.join(root, ".factory", "config"), allow=places.project_key):
+            if k == "FAC_CROSS_FAMILY":
+                raw = (v or "").strip()
+                break
+    if not raw:
+        raw = (_cfg("FAC_CROSS_FAMILY") or "").strip()
+    if raw.lower() in ("strict", "严格", "wait", "等"):
+        return "strict"
+    return "prefer"
+
+
+def is_same_family_fallback_note(note):
+    """这条 note 是不是 select_engine 显式给出的同家回退（长冷却或 prefer 模式）。"""
+    return bool(note) and (LONG_COOLDOWN_NOTE in note or PREFER_FALLBACK_NOTE in note)
 
 
 def free_max_lines():
@@ -2781,6 +2804,13 @@ def main(argv):
     p.add_argument("--engine", required=True)
     p.add_argument("--role", default="验收")
     p.add_argument("--priority", action="store_true")
+    p = sub.add_parser("cross-family-mode")
+    p.add_argument("--root", default="")
+    p = sub.add_parser("is-blocked")
+    p.add_argument("--root", required=True)
+    p.add_argument("--engine", required=True)
+    p.add_argument("--role", default="")
+    p.add_argument("--priority", action="store_true")
     p = sub.add_parser("alt")
     p.add_argument("--root", required=True)
     p.add_argument("--role", required=True)
@@ -2903,6 +2933,15 @@ def main(argv):
         thing = args.thing or (_thing_of(job) if job else "")
         print(" ".join(collect_authors(args.root, thing=thing, br=args.br, wt=args.wt, extra=args.extra, judge_job=args.judge)))
         return 0
+    if args.cmd == "cross-family-mode":
+        print(cross_family_mode(args.root))
+        return 0
+    if args.cmd == "is-blocked":
+        now = time.time()
+        capped, capped_why = _dyn_caps(args.root, now=now, engines=list_engines())
+        line, _kind, _until = engine_block_line(args.root, args.engine, role=args.role, priority=args.priority,
+                                                capped=capped, capped_why=capped_why, now=now)
+        return 0 if line else 1
     if args.cmd == "long-cooled":
         if not _long_cooldown_fallback_on():
             return 1
