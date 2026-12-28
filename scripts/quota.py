@@ -2178,7 +2178,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     # 没有任何异族立即可用（短/长冷却、95%/100% 停派、并发满、近限流、试跑锁、单飞、故障冷却，或被排除完）
     # 且没禁同家回退时，0 秒退回作者家族里立即可用的同家新会话并注明 PREFER_FALLBACK_NOTE；
     # strict 保留原有长冷却（≥30m）才退回、短冷却一律返回空引擎带 until 等待的纪律。
-    if role in JUDGE_ROLES and authfams and cand:
+    # prefer 下即便 cand 已被 exclude_engines 排除完（non_author 为空）也要能退回作者家的健康同家新会话。
+    if role in JUDGE_ROLES and authfams and (cand or (cross_family_mode(root) == "prefer" and not no_single_fallback)):
         non_author = [g for g in cand if places.family(g) not in authfams and g not in authfams]
         long_s = _long_cooldown_s()
         waits = []   # (engine, kind, until, line)：真在等时间（冷却/额度）且能说出恢复时刻的那几家
