@@ -1657,5 +1657,96 @@ CGX="$T/cg-mutex-home"; rm -rf "$CGX"; mkdir -p "$CGX"
 [ "$cg_mu" = 2 ] && has "$(cat "$T/cg_mutex.out")" '互斥' && [ ! -e "$CGX/codegraph-configured" ] && [ ! -e "$CGX/codegraph-declined" ] && [ "$cg_help" = 0 ] && has "$(cat "$T/cg_help.out")" '--setup-codegraph' && has "$(cat "$T/cg_help.out")" '--decline-codegraph'; cg_g4=$?
 [ "$cg_g4" = 0 ] || { echo "--codegraph mutex/help--"; echo "rc=$cg_mu help=$cg_help"; cat "$T/cg_mutex.out"; cat "$T/cg_help.out"; }
 ok "v015cgglobal：fac start --setup-codegraph 与 --decline-codegraph 互斥退 2，--help 用法列出两个选项" "$cg_g4"
+has "$(cat "$CGSH/codegraph-configured")" "bin: $CGSB/codegraph"; cg_bin_start=$?
+ok "v015cgglobal r2：fac start --setup-codegraph 成功写入 codegraph-configured 的 bin 绝对路径" "$cg_bin_start"
+# v015-cg-global-onboard r2：未知参数零副作用、install/init 失败不假成功、非 PATH 的 bin 生效且隔离空白 FAC_HOME
+CGV2="$T/cgv2"; rm -rf "$CGV2"; mkdir -p "$CGV2/a" "$CGV2/b"
+( cd "$CGP" && PATH="$CGSB:$CGNCG" FAC_HOME="$CGV2/a" FAC_ENGINES=none CG42_LOG="$CGV2/log_a" bash "$F" start --setup-codegraph --bogus > "$T/cgv2_a.out" 2>&1 ); cgv2_a=$?
+( cd "$CGP" && PATH="$CGSB:$CGNCG" FAC_HOME="$CGV2/b" FAC_ENGINES=none CG42_LOG="$CGV2/log_b" bash "$F" start --decline-codegraph --bogus > "$T/cgv2_b.out" 2>&1 ); cgv2_b=$?
+[ "$cgv2_a" = 2 ] && [ "$cgv2_b" = 2 ] && [ ! -e "$CGV2/log_a" ] && [ ! -e "$CGV2/log_b" ] && [ ! -e "$CGV2/a/codegraph-configured" ] && [ ! -e "$CGV2/a/codegraph-declined" ] && [ ! -e "$CGV2/b/codegraph-configured" ] && [ ! -e "$CGV2/b/codegraph-declined" ] && has "$(cat "$T/cgv2_a.out")" '不认识的参数' && has "$(cat "$T/cgv2_b.out")" '不认识的参数'; cgv2_ab=$?
+[ "$cgv2_ab" = 0 ] || { echo "--cgv2 unknown args--"; cat "$T/cgv2_a.out" "$T/cgv2_b.out"; }
+ok "v015cgglobal r2：--setup-codegraph/--decline-codegraph 与未知参数同传先退 2，不写标记也不跑安装" "$cgv2_ab"
+CGV2B="$T/cgv2b"; rm -rf "$CGV2B"; mkdir -p "$CGV2B/bin" "$CGV2B/home" "$CGV2B/iso-home"
+cat > "$CGV2B/bin/codegraph" <<'CGV2BF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codegraph 7.7.7"; exit 0; fi
+if [ "$1" = "install" ]; then echo "fake install fail" >&2; exit 7; fi
+if [ "$1" = "init" ]; then mkdir -p .codegraph; exit 0; fi
+exit 0
+CGV2BF
+chmod +x "$CGV2B/bin/codegraph"
+( cd "$CGP" && PATH="$CGV2B/bin:$CGNCG" FAC_HOME="$CGV2B/home" FAC_ENGINES=none bash "$F" start --setup-codegraph > "$T/cgv2b.out" 2>&1 ); cgv2b_rc=$?
+( cd "$CGP" && PATH="$CGNCG" HOME="$CGV2B/iso-home" FAC_HOME="$CGV2B/home" FAC_ENGINES=none bash "$F" start --status --json > "$T/cgv2b_sj" 2>&1 ); cgv2b_s=$?
+python3 - "$T/cgv2b_sj" <<'PYCGV2B'
+import json, sys
+p = json.load(open(sys.argv[1], encoding="utf-8")).get("codegraph_prompt") or {}
+assert p.get("configured") is False, p
+PYCGV2B
+cgv2b_c=$?
+[ "$cgv2b_rc" = 1 ] && [ "$cgv2b_s" = 0 ] && [ "$cgv2b_c" = 0 ] && [ ! -e "$CGV2B/home/codegraph-configured" ] && has "$(cat "$T/cgv2b.out")" '失败' && ! has "$(cat "$T/cgv2b.out")" '配置完成'; cgv2b_ok=$?
+[ "$cgv2b_ok" = 0 ] || { echo "--cgv2b install fail--"; echo "rc=$cgv2b_rc s=$cgv2b_s c=$cgv2b_c"; cat "$T/cgv2b.out"; head -20 "$T/cgv2b_sj"; }
+ok "v015cgglobal r2：codegraph install -y 退 7 时 fac start --setup-codegraph 退 1、不写 codegraph-configured 且 status configured=False" "$cgv2b_ok"
+CGV2C="$T/cgv2c"; rm -rf "$CGV2C"; mkdir -p "$CGV2C/bin" "$CGV2C/home"
+git clone -q "$T/cgproj.git" "$CGV2C/proj" 2>/dev/null || true
+cat > "$CGV2C/bin/codegraph" <<'CGV2CF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codegraph 8.8.8"; exit 0; fi
+if [ "$1" = "install" ]; then exit 0; fi
+if [ "$1" = "init" ]; then echo "fake init fail" >&2; exit 8; fi
+exit 0
+CGV2CF
+chmod +x "$CGV2C/bin/codegraph"
+( cd "$CGV2C/proj" && PATH="$CGV2C/bin:$CGNCG" FAC_HOME="$CGV2C/home" FAC_ENGINES=none bash "$F" start --setup-codegraph > "$T/cgv2c.out" 2>&1 ); cgv2c_rc=$?
+[ "$cgv2c_rc" = 1 ] && has "$(cat "$T/cgv2c.out")" '索引初始化失败' && ! has "$(cat "$T/cgv2c.out")" '配置完成'; cgv2c_ok=$?
+[ "$cgv2c_ok" = 0 ] || { echo "--cgv2c init fail--"; echo "rc=$cgv2c_rc"; cat "$T/cgv2c.out"; }
+ok "v015cgglobal r2：codegraph install -y 退 0 但 init 退 8 时 fac start --setup-codegraph 退 1 并明确提示索引初始化失败" "$cgv2c_ok"
+CGV2D="$T/cgv2d"; rm -rf "$CGV2D"; mkdir -p "$CGV2D/custom-bin" "$CGV2D/home1" "$CGV2D/home2" "$CGV2D/home3" "$CGV2D/iso-home/.local/bin"
+git clone -q "$T/cgproj.git" "$CGV2D/proj" 2>/dev/null || true
+cat > "$CGV2D/custom-bin/codegraph" <<'CGV2DF'
+#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codegraph 6.6.6"; exit 0; fi
+if [ "$1" = "install" ]; then exit 0; fi
+if [ "$1" = "init" ]; then mkdir -p .codegraph; exit 0; fi
+exit 0
+CGV2DF
+chmod +x "$CGV2D/custom-bin/codegraph"
+printf '#!/bin/sh\necho "codegraph 1.0.0"\n' > "$CGV2D/iso-home/.local/bin/codegraph"; chmod +x "$CGV2D/iso-home/.local/bin/codegraph"
+( cd "$CGV2D/proj" && PATH="$CGNCG" FAC_HOME="$CGV2D/home1" FAC_CODEGRAPH_BIN="$CGV2D/custom-bin/codegraph" FAC_ENGINES=none bash "$F" start --setup-codegraph > "$T/cgv2d_setup.out" 2>&1 ); cgv2d_setup=$?
+has "$(cat "$CGV2D/home1/codegraph-configured" 2>/dev/null)" "bin: $CGV2D/custom-bin/codegraph" && has "$(cat "$CGV2D/home1/codegraph-configured" 2>/dev/null)" 'mcp_installed: true'; cgv2d_file=$?
+( cd "$CGV2D/proj" && PATH="$CGNCG" HOME="$CGV2D/iso-home" FAC_HOME="$CGV2D/home1" FAC_ENGINES=none bash "$F" start --status --json > "$T/cgv2d_sj1" 2>&1 ); cgv2d_s1=$?
+printf 'configured_at: 2026-01-01T00:00:00Z\nscope: global\ncli_version: codegraph 6.6.6\nmcp_installed: true\nbin: %s\n' "$CGV2D/custom-bin/codegraph" > "$CGV2D/home2/codegraph-configured"
+( cd "$CGV2D/proj" && PATH="$CGNCG" HOME="$CGV2D/iso-home" FAC_HOME="$CGV2D/home2" FAC_ENGINES=none bash "$F" start --status --json > "$T/cgv2d_sj2" 2>&1 ); cgv2d_s2=$?
+( cd "$CGV2D/proj" && PATH="$CGNCG" HOME="$CGV2D/iso-home" FAC_HOME="$CGV2D/home3" FAC_CODEGRAPH_BIN="$CGV2D/custom-bin/codegraph" FAC_ENGINES=none bash "$F" start --status --json > "$T/cgv2d_sj3" 2>&1 ); cgv2d_s3=$?
+( cd "$CGV2D/proj" && PATH="$CGNCG" HOME="$CGV2D/iso-home" FAC_HOME="$CGV2D/home3" FAC_ENGINES=none bash "$F" start --status --json > "$T/cgv2d_sj4" 2>&1 ); cgv2d_s4=$?
+python3 - "$T/cgv2d_sj1" "$T/cgv2d_sj2" "$T/cgv2d_sj3" "$T/cgv2d_sj4" <<'PYCGV2D'
+import json, sys
+def p(path): return json.load(open(path, encoding="utf-8")).get("codegraph_prompt") or {}
+for path in sys.argv[1:3]:
+    q = p(path)
+    assert q.get("installed") is True and q.get("needed") is False and q.get("configured") is True, (path, q)
+q = p(sys.argv[3])
+assert q.get("installed") is True and q.get("needed") is False, q
+q = p(sys.argv[4])
+assert q.get("installed") is False and q.get("configured") is False, q
+PYCGV2D
+cgv2d_py=$?
+[ "$cgv2d_setup" = 0 ] && [ "$cgv2d_file" = 0 ] && [ "$cgv2d_s1" = 0 ] && [ "$cgv2d_s2" = 0 ] && [ "$cgv2d_s3" = 0 ] && [ "$cgv2d_s4" = 0 ] && [ "$cgv2d_py" = 0 ]; cgv2d_ok=$?
+[ "$cgv2d_ok" = 0 ] || { echo "--cgv2d non-path bin--"; echo "setup=$cgv2d_setup file=$cgv2d_file s=$cgv2d_s1/$cgv2d_s2/$cgv2d_s3/$cgv2d_s4 py=$cgv2d_py"; cat "$T/cgv2d_setup.out"; head -40 "$T/cgv2d_sj1" "$T/cgv2d_sj2" "$T/cgv2d_sj3" "$T/cgv2d_sj4"; }
+ok "v015cgglobal r2：非 PATH 的 codegraph 经 FAC_CODEGRAPH_BIN 或 codegraph-configured bin 生效（installed=True/needed=False/configured=True），空白 FAC_HOME 不裸扫宿主 ~/.local/bin" "$cgv2d_ok"
+CGV2E="$T/cgv2e"; rm -rf "$CGV2E"; mkdir -p "$CGV2E/home" "$CGV2E/iso-home"
+printf 'configured_at: 2026-01-01T00:00:00Z\nscope: global\ncli_version: x\nmcp_installed: false\n' > "$CGV2E/home/codegraph-configured"
+( cd "$CGP" && PATH="$CGNCG" HOME="$CGV2E/iso-home" FAC_HOME="$CGV2E/home" FAC_ENGINES=none bash "$F" start --status --json > "$T/cgv2e_sj1" 2>&1 ); cgv2e_s1=$?
+: > "$CGV2E/home/codegraph-configured"
+( cd "$CGP" && PATH="$CGNCG" HOME="$CGV2E/iso-home" FAC_HOME="$CGV2E/home" FAC_ENGINES=none bash "$F" start --status --json > "$T/cgv2e_sj2" 2>&1 ); cgv2e_s2=$?
+python3 - "$T/cgv2e_sj1" "$T/cgv2e_sj2" <<'PYCGV2E'
+import json, sys
+for path in sys.argv[1:3]:
+    q = json.load(open(path, encoding="utf-8")).get("codegraph_prompt") or {}
+    assert q.get("configured") is False, (path, q)
+PYCGV2E
+cgv2e_py=$?
+[ "$cgv2e_s1" = 0 ] && [ "$cgv2e_s2" = 0 ] && [ "$cgv2e_py" = 0 ]; cgv2e_ok=$?
+[ "$cgv2e_ok" = 0 ] || { echo "--cgv2e mcp false--"; echo "s=$cgv2e_s1/$cgv2e_s2 py=$cgv2e_py"; head -40 "$T/cgv2e_sj1" "$T/cgv2e_sj2"; }
+ok "v015cgglobal r2：codegraph-configured 写 mcp_installed: false 或空文件都不算 configured=True" "$cgv2e_ok"
 cd "$T/r" || true
 rm -rf "$CGP" "$T/cgproj.git" "$CGH" "$CGB" "$CGNCG" "$CGHI" "$CGHD" "$CGDECL" "$CGSB" "$CGSH" "$CGSP" "$CGX"

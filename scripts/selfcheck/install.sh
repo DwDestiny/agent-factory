@@ -315,6 +315,65 @@ cg15_m="$(grep -n '^codegraph install -y$' "$CGP15/log" 2>/dev/null | head -1 | 
 [ "$n15cgpty_rc" = 0 ] && [ -n "$cg15_i" ] && [ -n "$cg15_m" ] && [ "$cg15_i" -lt "$cg15_m" ] && [ -f "$CGP15/fac/codegraph-configured" ] && has "$(cat "$CGP15/fac/codegraph-configured")" 'scope: global' && has "$(cat "$CGP15/fac/codegraph-configured")" 'mcp_installed: true' && has "$(cat "$CGP15/fac/codegraph-configured")" 'cli_version: codegraph 9.9.9'; n15cgpty_ok=$?
 [ "$n15cgpty_ok" = 0 ] || { echo "--codegraph PTY setup--"; echo "rc=$n15cgpty_rc log=$cg15_log"; head -40 "$T/o15cgpty" 2>/dev/null; cat "$CGP15/fac/codegraph-configured" 2>/dev/null; }
 ok "install.mjs PTY 交互输入 y 一次授权：先跑安装脚本再跑 codegraph install -y，原子落盘 codegraph-configured（全程离线假 curl）" $n15cgpty_ok
+has "$(cat "$CGP15/fac/codegraph-configured")" "bin: $CGP15/home/.local/bin/codegraph"; n15cgbin_ok=$?
+ok "v015cgglobal r2：install.mjs 成功写入 codegraph-configured 的 bin 为 codegraph 绝对路径" $n15cgbin_ok
+CGP15F="$T/cg15ptyf"; rm -rf "$CGP15F"; mkdir -p "$CGP15F/bin" "$CGP15F/home" "$CGP15F/fac" "$CGP15F/xdg" "$CGP15F/cc"
+cat > "$CGP15F/bin/curl" <<'CURL15F'
+#!/bin/sh
+if [ "$1" = "--version" ]; then echo "curl 8.0.0"; exit 0; fi
+cat <<'INST15F'
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/codegraph" <<'CG15F'
+#!/bin/sh
+echo "codegraph $*" >> "$CG_LOG"
+if [ "$1" = "--version" ]; then echo "codegraph 7.7.7"; exit 0; fi
+if [ "$1" = "install" ]; then echo "fake install fail" >&2; exit 7; fi
+exit 0
+CG15F
+chmod +x "$HOME/.local/bin/codegraph"
+echo "install-script" >> "$CG_LOG"
+INST15F
+CURL15F
+chmod +x "$CGP15F/bin/curl"
+python3 - "$H/scripts/install.mjs" "$CGP15F" "$NCG" "$U" "$T/o15cgptyf" <<'PYCG15F'
+import os, pty, select, subprocess, sys, time
+install, base, nocg, up, out = sys.argv[1:6]
+m, s = pty.openpty()
+env = dict(os.environ, HOME=os.path.join(base, "home"), XDG_CONFIG_HOME=os.path.join(base, "xdg"),
+           FAC_HOME=os.path.join(base, "fac"), CLAUDE_CONFIG_DIR=os.path.join(base, "cc"),
+           FACTORY_REPO="file://" + up, PATH=os.path.join(base, "bin") + ":" + nocg,
+           CG_LOG=os.path.join(base, "log"))
+for k in ("FAC_NONINTERACTIVE", "FAC_INSTALL_CODEGRAPH", "FAC_CODEGRAPH"):
+    env.pop(k, None)
+p = subprocess.Popen(["node", install], stdin=s, stdout=s, stderr=s, cwd=base, env=env, close_fds=True)
+os.close(s)
+os.write(m, b"y\n")
+buf = b""
+deadline = time.time() + 60
+while time.time() < deadline:
+    r, _, _ = select.select([m], [], [], 0.2)
+    if r:
+        try:
+            d = os.read(m, 4096)
+        except OSError:
+            break
+        if not d:
+            break
+        buf += d
+    elif p.poll() is not None:
+        break
+if p.poll() is None:
+    p.kill()
+rc = p.wait()
+os.close(m)
+open(out, "wb").write(buf)
+sys.exit(0 if rc == 0 else 2)
+PYCG15F
+n15cgptyf_rc=$?
+cg15f_log="$(cat "$CGP15F/log" 2>/dev/null || :)"
+[ "$n15cgptyf_rc" = 0 ] && [ -n "$cg15f_log" ] && printf '%s\n' "$cg15f_log" | grep -qxF 'codegraph install -y' && has "$(cat "$T/o15cgptyf")" '失败' && has "$(cat "$T/o15cgptyf")" '未写入' && [ ! -e "$CGP15F/fac/codegraph-configured" ]; n15cgptyf_ok=$?
+[ "$n15cgptyf_ok" = 0 ] || { echo "--codegraph PTY setup fail--"; echo "rc=$n15cgptyf_rc log=$cg15f_log"; head -40 "$T/o15cgptyf" 2>/dev/null; ls -la "$CGP15F/fac" 2>/dev/null; }
+ok "v015cgglobal r2：install.mjs PTY 输入 y 后 codegraph install -y 退 7，明确打印失败告警且不写 codegraph-configured" $n15cgptyf_ok
 
 # 升版收尾已登记项目只读对齐汇总（update.sh 调 adopt.py --summary-all）
 UPS="$T/up_sum"; mkdir -p "$UPS/home/.config/factory/dispatch" "$UPS/lag/.factory/pump"
