@@ -103,7 +103,7 @@ setup_cap_host() {
 case "$job" in
   *cap1-short*) sleep "${CAP_SHORT_S:-8}" ;;
   *cap2-long*) sleep "${CAP_LONG_S:-150}" ;;
-  *slow*) sleep 1 ;;
+  *slow*) sleep "${CAP_SLOW_S:-1}" ;;
   *) sleep 0.5 ;;
 esac
 printf '报告\n' > "$out/stdout.txt"
@@ -469,6 +469,7 @@ PY
 rm -rf .factory/queue .factory/pump "$CF/leases"
 
 # 35b. 同一轮连派两件也要等租约入账再估下一件：受控假场所 4 核已占 1 核（扣 10% 保留阈值后只够一件 2 核），两件 2 核只起一件
+#      CAP_SLOW_S=10：防慢机 macOS 上 1 秒跑完提前释租约导致 cnt=2 假红
 setup_cap_host
 sleep 600 & HOLDPID=$!   # 伪造的占用挂在这个占位进程上，不用自检自己的进程号
 python3 - "$H" "$HOLDPID" <<'PYL'
@@ -480,7 +481,7 @@ row={"kind":"worker","cpu":1,"mem":0.2,"pid":pid,"proc_start":placing.process_st
 with placing.lease_lock(): placing.write_lease(row)
 PYL
 qjob pcap1-slow 作者 zcode 2 ""; qjob pcap2-slow 作者 zcode 2 ""
-start_cap_pump 4
+CAP_SLOW_S=10 start_cap_pump 4
 waitfor 'ls "$CF/leases" 2>/dev/null | grep -q "pcap.*-slow-zcode"'; a=$?
 base=$(pump_settled); wait_pump_settled "$base"; w=$?
 cnt=$(grep -c '^派：pcap' "$T/pump.out" 2>/dev/null); cnt=${cnt:-0}
