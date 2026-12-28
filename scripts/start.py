@@ -2015,12 +2015,12 @@ def _codegraph_mcp_wired(home=None):
             return True
     except OSError:
         pass
-    root = os.path.expanduser("~")
-    candidates = ("~/.claude.json", "~/.gemini/config/mcp_config.json",
-                  "~/.pi/agent/mcp.json", "~/.config/opencode/opencode.jsonc",
-                  "~/.cursor/mcp.json")
+    root = os.path.abspath(home) if home else os.path.expanduser("~")
+    candidates = (".claude.json", ".gemini/config/mcp_config.json",
+                  ".pi/agent/mcp.json", ".config/opencode/opencode.jsonc",
+                  ".cursor/mcp.json")
     for rel in candidates:
-        path = os.path.expanduser(rel)
+        path = os.path.join(root, rel)
         try:
             if os.path.isfile(path):
                 with open(path, encoding="utf-8", errors="replace") as f:
@@ -2078,7 +2078,7 @@ def _print_codegraph_status(p):
     print("  安装：%s" % p.get("install_cmd"), file=out)
     print("  或：%s" % p.get("npm_cmd"), file=out)
     print("  本机全局配置：用户授权后运行 %s（或暂不启用 %s）" % (p.get("setup_cmd"), p.get("decline_cmd")), file=out)
-    print("  暂不启用：设 FAC_CODEGRAPH=off；或交互式 fac start 选 2 写 %s" % p.get("decline_file"), file=out)
+    print("  主控请先向用户确认是否启用本机全局 CodeGraph 配置；用户暂不启用时设 FAC_CODEGRAPH=off，或交互式 fac start 选 2 写 %s" % p.get("decline_file"), file=out)
 
 
 def _print_codegraph_confirm_block(p):
@@ -2097,7 +2097,7 @@ def ask_codegraph_action(p):
     print("【可选增强待确认】项目画像为 Tier %s，未安装 codegraph CLI" % p.get("tier"), file=out)
     print("  CodeGraph 是 100% 本地免费开源（MIT）代码知识图谱：给工人注入调用链简报、拆活符号耦合预警与增量测试扩面。", file=out)
     print("  1) 授权完成本机全局 CodeGraph 配置（安装本地 CLI + 全局接入各 AI 助手 MCP + 为当前仓建本地索引）", file=out)
-    print("  2) 暂不安装，本机不再提示（写入 %s）" % p.get("decline_file"), file=out)
+    print("  2) 暂不安装，本机全局不再提示（写入 %s）" % p.get("decline_file"), file=out)
     print("  3) 跳过本次", file=out)
     while True:
         print("请选择 [1/2/3，直接回车默认 3]：", end="", file=out, flush=True)
@@ -2147,7 +2147,11 @@ def _install_codegraph():
     if p.returncode != 0:
         print("安装脚本退出 %s；可改用：%s" % (p.returncode, CODEGRAPH_NPM_CMD))
         return False
-    rc, so, se = run(["codegraph", "--version"], timeout=10)
+    cg_bin = _resolve_codegraph_bin()
+    if not cg_bin:
+        print("安装脚本已跑完，但没找到 codegraph 可执行文件；可改用：%s" % CODEGRAPH_NPM_CMD)
+        return False
+    rc, so, se = run([cg_bin, "--version"], timeout=10)
     if rc == 0:
         print("已安装 codegraph：%s" % (so.strip().splitlines()[0] if so.strip() else "codegraph --version 通过"))
         return True
@@ -2158,15 +2162,16 @@ def _install_codegraph():
 def _resolve_codegraph_bin():
     p = shutil.which("codegraph")
     if p:
-        return p
+        return os.path.abspath(p)
     for cand in ("~/.local/bin/codegraph", "~/.codegraph/bin/codegraph"):
         ap = os.path.expanduser(cand)
         if os.path.isfile(ap) and os.access(ap, os.X_OK):
-            return ap
+            return os.path.abspath(ap)
     return None
 
 
 def _write_codegraph_configured(path, cli_ver, mcp_ok):
+    tmp = ""
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = "%s.tmp.%d.%d" % (path, os.getpid(), time.time_ns())
@@ -2175,10 +2180,11 @@ def _write_codegraph_configured(path, cli_ver, mcp_ok):
         os.replace(tmp, path)
         return True
     except OSError as e:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
         print("写不进 %s：%s" % (path, e))
         return False
 
@@ -2197,9 +2203,11 @@ def _setup_codegraph_global(root):
     # 全局 MCP 接入
     mcp_ok = False
     try:
-        proc = subprocess.run([cg_bin, "install", "-y"], cwd=root)
+        proc = subprocess.run([cg_bin, "install", "-y"], cwd=root, stdin=subprocess.DEVNULL)
         mcp_ok = (proc.returncode == 0)
-        if not mcp_ok:
+        if mcp_ok:
+            print("codegraph install -y 完成：已接入本机全局 MCP")
+        else:
             print("codegraph install -y 退出 %s（单步告警已容忍，继续记录）" % proc.returncode)
     except OSError as e:
         print("运行 codegraph install -y 失败：%s" % e)
@@ -2220,10 +2228,10 @@ def _setup_codegraph_global(root):
         tier = prof.get("tier")
     except Exception:
         tier = None
-    is_git = os.path.isdir(os.path.join(root, ".git"))
+    is_git = os.path.exists(os.path.join(root, ".git"))
     if is_git and tier in (1, 2) and not os.path.isdir(os.path.join(root, ".codegraph")):
         try:
-            proc2 = subprocess.run([cg_bin, "init", "-y", "--local-only", "."], cwd=root)
+            proc2 = subprocess.run([cg_bin, "init", "-y", "--local-only", "."], cwd=root, stdin=subprocess.DEVNULL)
             index_status = "已完成" if proc2.returncode == 0 else "失败（退出 %s）" % proc2.returncode
         except OSError as e:
             index_status = "失败：%s" % e
@@ -2245,7 +2253,7 @@ def _handle_codegraph_human(root, p=None):
         if choice == "install":
             _setup_codegraph_global(root)
         elif choice == "decline":
-            if _write_codegraph_declined(p.get("decline_file"), "用户在 fac start 选择暂不安装本地 CodeGraph CLI"):
+            if _write_codegraph_declined(p.get("decline_file"), "用户在 fac start 选择暂不启用本机全局 CodeGraph 配置"):
                 print("已记：本机不再提示 CodeGraph 安装（%s）" % p.get("decline_file"))
         else:
             print("已跳过本次 CodeGraph 安装；以后要装：%s" % p.get("install_cmd"))
@@ -2368,10 +2376,10 @@ def main(argv):
         elif x.startswith("--auto-issue="):
             auto_issue = x.split("=", 1)[1]; i += 1
         elif x in ("-h", "--help"):
-            print("用法：fac start [--json] [--小活] [--status] [--user <用户原话>] [--auto-issue ask|auto|off]")
+            print("用法：fac start [--json] [--小活] [--status] [--user <用户原话>] [--auto-issue ask|auto|off] [--setup-codegraph|--decline-codegraph]")
             return 0
         else:
-            print("不认识的参数：%s。用法：fac start [--json] [--小活] [--status] [--user <用户原话>] [--auto-issue ask|auto|off]" % x, file=sys.stderr)
+            print("不认识的参数：%s。用法：fac start [--json] [--小活] [--status] [--user <用户原话>] [--auto-issue ask|auto|off] [--setup-codegraph|--decline-codegraph]" % x, file=sys.stderr)
             return 2
     if auto_issue is not None and auto_issue not in ("ask", "auto", "off"):
         print("--auto-issue 只能是 ask、auto 或 off（收到：%s）" % auto_issue, file=sys.stderr)

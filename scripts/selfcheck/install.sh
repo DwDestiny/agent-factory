@@ -247,6 +247,75 @@ PATH="$CB:$NCG" HOME="$T/home15cg2" XDG_CONFIG_HOME="$T/xdg15cg2" CLAUDE_CONFIG_
 [ "$n15cg_all" = 0 ] || { echo "--codegraph install hint--"; head -30 "$T/o15cg" "$T/o15cg3" "$T/o15cg2"; }
 ok "首次安装完成给 CodeGraph 可选增强引导：PATH 无 codegraph 非交互（含 stdin 管道保持打开）不阻塞并输出中英文提示/官方安装命令/FAC_CODEGRAPH=off；PATH 有假 codegraph 时静默不输出" $n15cg_all
 
+# v015-cg-global-onboard 补充：本机全局免打扰静默、非交互全局配置提示、PTY 一次授权完成全局配置
+CGD15="$T/cg15decl"; rm -rf "$CGD15"; mkdir -p "$CGD15/home" "$CGD15/xdg" "$CGD15/fac"
+printf 'declined_at: 2026-01-01T00:00:00Z\nreason: 自检夹具\n' > "$CGD15/fac/codegraph-declined"
+PATH="$NCG" HOME="$CGD15/home" XDG_CONFIG_HOME="$CGD15/xdg" FAC_HOME="$CGD15/fac" CLAUDE_CONFIG_DIR="$CGD15/cc" FACTORY_REPO="file://$U" "$H/scripts/compat/timeout" 20 node "$H/scripts/install.mjs" < /dev/null > "$T/o15cgd" 2>&1; n15cgd=$?
+[ "$n15cgd" = 0 ] && has "$(cat "$T/o15cgd")" '装好了' && ! has "$(cat "$T/o15cgd")" '可选增强' && [ ! -e "$CGD15/fac/codegraph-configured" ]; n15cgd_ok=$?
+[ "$n15cgd_ok" = 0 ] || { echo "--codegraph declined hint--"; head -30 "$T/o15cgd"; }
+ok "install.mjs 遇到本机 codegraph-declined 时静默不输出可选增强（即使 PATH 无 codegraph，也不写 codegraph-configured）" $n15cgd_ok
+has "$(cat "$T/o15cg")" 'codegraph install -y' && has "$(cat "$T/o15cg")" 'fac start --setup-codegraph' && has "$(cat "$T/o15cg")" '本机全局配置' && [ ! -e "$T/xdg15cg/factory/codegraph-configured" ]; n15cg_glob_ok=$?
+[ "$n15cg_glob_ok" = 0 ] || { echo "--codegraph global hint--"; head -30 "$T/o15cg"; }
+ok "install.mjs 非交互无 codegraph 时提示本机全局配置（codegraph install -y / fac start --setup-codegraph），未授权不写 codegraph-configured" $n15cg_glob_ok
+CGP15="$T/cg15pty"; rm -rf "$CGP15"; mkdir -p "$CGP15/bin" "$CGP15/home" "$CGP15/fac" "$CGP15/xdg" "$CGP15/cc"
+cat > "$CGP15/bin/curl" <<'CURL15'
+#!/bin/sh
+if [ "$1" = "--version" ]; then echo "curl 8.0.0"; exit 0; fi
+cat <<'INST15'
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/codegraph" <<'CG15'
+#!/bin/sh
+echo "codegraph $*" >> "$CG_LOG"
+if [ "$1" = "--version" ]; then echo "codegraph 9.9.9"; exit 0; fi
+exit 0
+CG15
+chmod +x "$HOME/.local/bin/codegraph"
+echo "install-script" >> "$CG_LOG"
+INST15
+CURL15
+chmod +x "$CGP15/bin/curl"
+python3 - "$H/scripts/install.mjs" "$CGP15" "$NCG" "$U" "$T/o15cgpty" <<'PYCG15'
+import os, pty, select, subprocess, sys, time
+install, base, nocg, up, out = sys.argv[1:6]
+m, s = pty.openpty()
+env = dict(os.environ, HOME=os.path.join(base, "home"), XDG_CONFIG_HOME=os.path.join(base, "xdg"),
+           FAC_HOME=os.path.join(base, "fac"), CLAUDE_CONFIG_DIR=os.path.join(base, "cc"),
+           FACTORY_REPO="file://" + up, PATH=os.path.join(base, "bin") + ":" + nocg,
+           CG_LOG=os.path.join(base, "log"))
+for k in ("FAC_NONINTERACTIVE", "FAC_INSTALL_CODEGRAPH", "FAC_CODEGRAPH"):
+    env.pop(k, None)
+p = subprocess.Popen(["node", install], stdin=s, stdout=s, stderr=s, cwd=base, env=env, close_fds=True)
+os.close(s)
+os.write(m, b"y\n")
+buf = b""
+deadline = time.time() + 60
+while time.time() < deadline:
+    r, _, _ = select.select([m], [], [], 0.2)
+    if r:
+        try:
+            d = os.read(m, 4096)
+        except OSError:
+            break
+        if not d:
+            break
+        buf += d
+    elif p.poll() is not None:
+        break
+if p.poll() is None:
+    p.kill()
+rc = p.wait()
+os.close(m)
+open(out, "wb").write(buf)
+sys.exit(0 if rc == 0 else 2)
+PYCG15
+n15cgpty_rc=$?
+cg15_log="$(cat "$CGP15/log" 2>/dev/null || :)"
+cg15_i="$(grep -n '^install-script$' "$CGP15/log" 2>/dev/null | head -1 | cut -d: -f1)"
+cg15_m="$(grep -n '^codegraph install -y$' "$CGP15/log" 2>/dev/null | head -1 | cut -d: -f1)"
+[ "$n15cgpty_rc" = 0 ] && [ -n "$cg15_i" ] && [ -n "$cg15_m" ] && [ "$cg15_i" -lt "$cg15_m" ] && [ -f "$CGP15/fac/codegraph-configured" ] && has "$(cat "$CGP15/fac/codegraph-configured")" 'scope: global' && has "$(cat "$CGP15/fac/codegraph-configured")" 'mcp_installed: true' && has "$(cat "$CGP15/fac/codegraph-configured")" 'cli_version: codegraph 9.9.9'; n15cgpty_ok=$?
+[ "$n15cgpty_ok" = 0 ] || { echo "--codegraph PTY setup--"; echo "rc=$n15cgpty_rc log=$cg15_log"; head -40 "$T/o15cgpty" 2>/dev/null; cat "$CGP15/fac/codegraph-configured" 2>/dev/null; }
+ok "install.mjs PTY 交互输入 y 一次授权：先跑安装脚本再跑 codegraph install -y，原子落盘 codegraph-configured（全程离线假 curl）" $n15cgpty_ok
+
 # 升版收尾已登记项目只读对齐汇总（update.sh 调 adopt.py --summary-all）
 UPS="$T/up_sum"; mkdir -p "$UPS/home/.config/factory/dispatch" "$UPS/lag/.factory/pump"
 printf '0.9.0\n' > "$UPS/lag/.factory/pump/synced-version"

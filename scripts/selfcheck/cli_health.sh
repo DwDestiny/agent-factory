@@ -1586,5 +1586,76 @@ cg_int_rc=$?
 [ "$cg_q" = 0 ] && [ "$cg_r" = 0 ] && [ "$cg_s" = 0 ] && cg_assert "$T/cg_sj5" no && cg_assert "$T/cg_hj5" no && cg_human_no "$(cat "$T/cg_h5")" || cg_p=1
 [ "$cg_p" = 0 ] || { echo "--CodeGraph 提示哪条红了--"; for x in sj s hj h sni sj2 s2 hj2 h2 sj3 hj3 h3 sj4 hj4 h4 cg_int.out sj5 hj5 h5; do [ -f "$T/cg_$x" ] && { echo "# $x"; head -12 "$T/cg_$x"; }; done; }
 ok "v015b3-cg-onboarding：Tier 1 缺 codegraph 时 fac start --status(--json)、fac start 非交互、fac health(--json) 均提示 codegraph_prompt.needed=True/【可选增强待确认】与安装命令；假 codegraph、FAC_CODEGRAPH=off、codegraph-declined、交互选 2 写盘后 needed=False 且不再提示（离线）" "$cg_p"
+# v015-cg-global-onboard 补充：codegraph_prompt 全局字段、一键 setup/decline、互斥与只读
+python3 - "$T/cg_sj" "$CGH" <<'PYCG42G'
+import json, os, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+p = d.get("codegraph_prompt")
+assert isinstance(p, dict), p
+assert p.get("scope") == "global", p
+assert p.get("mcp_cmd") == "codegraph install -y", p
+assert p.get("init_cmd") == "codegraph init -y --local-only .", p
+assert p.get("setup_cmd") == "fac start --setup-codegraph", p
+assert p.get("decline_cmd") == "fac start --decline-codegraph", p
+assert p.get("configure_file") == os.path.join(sys.argv[2], "codegraph-configured"), p
+assert p.get("configured") is False, p
+PYCG42G
+cg_g1=$?
+[ "$cg_g1" = 0 ] || { echo "--codegraph global fields--"; head -80 "$T/cg_sj"; }
+ok "v015cgglobal：codegraph_prompt 带本机全局字段 scope/mcp_cmd/init_cmd/setup_cmd/decline_cmd/configure_file/configured" "$cg_g1"
+[ ! -e "$CGH/codegraph-configured" ] && [ ! -e "$CGH/codegraph-declined" ]; cg_ro=$?
+ok "v015cgglobal：fac start --status 与非交互未授权路径保持只读，不写 codegraph-configured/codegraph-declined" "$cg_ro"
+CGDECL="$T/cg-global-decl"; rm -rf "$CGDECL"; mkdir -p "$CGDECL"
+( cd "$CGP" && PATH="$CGNCG" FAC_HOME="$CGDECL" FAC_ENGINES=none bash "$F" start --decline-codegraph > "$T/cg_decl.out" 2>&1 ); cg_decl_rc=$?
+( cd "$CGP" && PATH="$CGNCG" FAC_HOME="$CGDECL" FAC_ENGINES=none bash "$F" start --status --json > "$T/cg_decl_sj" 2>&1 ); cg_decl_s=$?
+( cd "$CGP" && FAKE_MAIN=success TMPDIR="$T" PATH="$CGNCG" FAC_HOME="$CGDECL" bash "$F" health --json > "$T/cg_decl_hj" 2>&1 ); cg_decl_h=$?
+python3 - "$T/cg_decl_sj" "$T/cg_decl_hj" <<'PYCG42D'
+import json, sys
+for path in sys.argv[1:3]:
+    p = json.load(open(path, encoding="utf-8")).get("codegraph_prompt") or {}
+    assert p.get("needed") is False and p.get("declined") is True, (path, p)
+PYCG42D
+cg_decl_p=$?
+[ "$cg_decl_rc" = 0 ] && [ "$cg_decl_s" = 0 ] && [ "$cg_decl_h" = 0 ] && [ "$cg_decl_p" = 0 ] && [ -f "$CGDECL/codegraph-declined" ] && has "$(cat "$CGDECL/codegraph-declined")" 'declined_at: 20' && has "$(cat "$CGDECL/codegraph-declined")" 'reason:' && has "$(cat "$T/cg_decl.out")" '已记：本机全局不再提示' && [ ! -e "$CGDECL/codegraph-configured" ]; cg_g2=$?
+[ "$cg_g2" = 0 ] || { echo "--codegraph decline cmd--"; echo "rc=$cg_decl_rc s=$cg_decl_s h=$cg_decl_h p=$cg_decl_p"; cat "$T/cg_decl.out"; head -20 "$T/cg_decl_sj"; head -20 "$T/cg_decl_hj"; }
+ok "v015cgglobal：fac start --decline-codegraph 原子写 codegraph-declined，之后 start --status --json 与 health --json 均 needed=False" "$cg_g2"
+CGSB="$T/cg-setup-bin"; CGSH="$T/cg-setup-home"; CGSP="$T/cg-setup-proj"; CGSL="$T/cg_setup.log"
+rm -rf "$CGSB" "$CGSH" "$CGSP" "$CGSL"; mkdir -p "$CGSB" "$CGSH"
+cat > "$CGSB/codegraph" <<'CGSH42'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CG42_LOG"
+if [ "$1" = "--version" ]; then echo "codegraph 9.9.9"; exit 0; fi
+if [ "$1" = "init" ]; then mkdir -p .codegraph; exit 0; fi
+exit 0
+CGSH42
+chmod +x "$CGSB/codegraph"
+git clone -q "$T/cgproj.git" "$CGSP" 2>/dev/null || true
+printf 'declined_at: 2026-01-01T00:00:00Z\nreason: 旧免打扰\n' > "$CGSH/codegraph-declined"
+( cd "$CGSP" && PATH="$CGSB:$CGNCG" FAC_HOME="$CGSH" FAC_ENGINES=none CG42_LOG="$CGSL" bash "$F" start --setup-codegraph > "$T/cg_setup.out" 2>&1 ); cg_su=$?
+python3 - "$CGSH/codegraph-configured" <<'PYCG42S'
+import sys
+t = open(sys.argv[1], encoding="utf-8").read()
+assert "configured_at: 20" in t and "scope: global" in t and "cli_version: codegraph 9.9.9" in t and "mcp_installed: true" in t, t
+PYCG42S
+cg_su_p=$?
+( cd "$CGSP" && PATH="$CGNCG" FAC_HOME="$CGSH" FAC_ENGINES=none bash "$F" start --status --json > "$T/cg_setup_sj" 2>&1 ); cg_su_s=$?
+python3 - "$T/cg_setup_sj" "$CGSH" <<'PYCG42S2'
+import json, os, sys
+p = json.load(open(sys.argv[1], encoding="utf-8")).get("codegraph_prompt") or {}
+assert p.get("configured") is True, p
+assert p.get("configure_file") == os.path.join(sys.argv[2], "codegraph-configured"), p
+PYCG42S2
+cg_su_c=$?
+cg_setup_log="$(cat "$CGSL" 2>/dev/null || :)"
+printf '%s\n' "$cg_setup_log" | grep -qxF 'install -y' && printf '%s\n' "$cg_setup_log" | grep -qxF 'init -y --local-only .'; cg_su_log=$?
+[ "$cg_su" = 0 ] && [ "$cg_su_p" = 0 ] && [ "$cg_su_s" = 0 ] && [ "$cg_su_c" = 0 ] && [ "$cg_su_log" = 0 ] && [ ! -e "$CGSH/codegraph-declined" ] && has "$(cat "$T/cg_setup.out")" 'CodeGraph 本机全局配置完成' && has "$(cat "$T/cg_setup.out")" '当前仓索引：已完成'; cg_g3=$?
+[ "$cg_g3" = 0 ] || { echo "--codegraph setup cmd--"; echo "rc=$cg_su p=$cg_su_p s=$cg_su_s c=$cg_su_c log=$cg_su_log"; cat "$CGSL" 2>/dev/null; cat "$T/cg_setup.out"; head -30 "$T/cg_setup_sj"; cat "$CGSH/codegraph-configured" 2>/dev/null; }
+ok "v015cgglobal：fac start --setup-codegraph 调 codegraph install -y 与 Tier 1 仓 init -y --local-only .，原子写 codegraph-configured、清旧 declined，configured=True" "$cg_g3"
+CGX="$T/cg-mutex-home"; rm -rf "$CGX"; mkdir -p "$CGX"
+( cd "$CGP" && PATH="$CGSB:$CGNCG" FAC_HOME="$CGX" FAC_ENGINES=none bash "$F" start --setup-codegraph --decline-codegraph > "$T/cg_mutex.out" 2>&1 ); cg_mu=$?
+( cd "$CGP" && PATH="$CGNCG" FAC_HOME="$CGX" FAC_ENGINES=none bash "$F" start --help > "$T/cg_help.out" 2>&1 ); cg_help=$?
+[ "$cg_mu" = 2 ] && has "$(cat "$T/cg_mutex.out")" '互斥' && [ ! -e "$CGX/codegraph-configured" ] && [ ! -e "$CGX/codegraph-declined" ] && [ "$cg_help" = 0 ] && has "$(cat "$T/cg_help.out")" '--setup-codegraph' && has "$(cat "$T/cg_help.out")" '--decline-codegraph'; cg_g4=$?
+[ "$cg_g4" = 0 ] || { echo "--codegraph mutex/help--"; echo "rc=$cg_mu help=$cg_help"; cat "$T/cg_mutex.out"; cat "$T/cg_help.out"; }
+ok "v015cgglobal：fac start --setup-codegraph 与 --decline-codegraph 互斥退 2，--help 用法列出两个选项" "$cg_g4"
 cd "$T/r" || true
-rm -rf "$CGP" "$T/cgproj.git" "$CGH" "$CGB" "$CGNCG" "$CGHI" "$CGHD"
+rm -rf "$CGP" "$T/cgproj.git" "$CGH" "$CGB" "$CGNCG" "$CGHI" "$CGHD" "$CGDECL" "$CGSB" "$CGSH" "$CGSP" "$CGX"

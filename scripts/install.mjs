@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Input: --codex、--antigravity、--beta、--demo、--help（可选）。Output: 装到对应主管的 skills/factory；--demo 本地试玩；--help 用法。Pos: npx 入口；已装过就交给 update.sh。不覆盖别人的目录。
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, mkdirSync, accessSync, constants, readSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, mkdirSync, accessSync, constants, readSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,14 +31,33 @@ function facHomeDir() {
   if (xdg) return join(xdg, "factory");
   return join(homedir(), ".config", "factory");
 }
+function codegraphFallbackBins() {
+  return [join(homedir(), ".local", "bin", "codegraph"), join(homedir(), ".codegraph", "bin", "codegraph")];
+}
 function codegraphInstalled() {
   const ver = spawnSync("codegraph", ["--version"], { stdio: "ignore", timeout: 3000 });
   if (!ver.error) return true;
   if (ver.error && ver.error.code !== "ENOENT") return true;
-  for (const p of [join(homedir(), ".local", "bin", "codegraph"), join(homedir(), ".codegraph", "bin", "codegraph")]) {
+  for (const p of codegraphFallbackBins()) {
     try { accessSync(p, constants.X_OK); return true; } catch (e) { }
   }
   return false;
+}
+function resolveCodegraphBin() {
+  const v = spawnSync("codegraph", ["--version"], { encoding: "utf8", timeout: 3000 });
+  if (!v.error) {
+    const ver = (v.stdout || "").trim().split("\n")[0] || "unknown";
+    return { bin: "codegraph", version: ver };
+  }
+  for (const p of codegraphFallbackBins()) {
+    try {
+      accessSync(p, constants.X_OK);
+      const r = spawnSync(p, ["--version"], { encoding: "utf8", timeout: 3000 });
+      const ver = (!r.error && (r.stdout || "").trim().split("\n")[0]) || "unknown";
+      return { bin: p, version: ver };
+    } catch (e) { }
+  }
+  return { bin: "codegraph", version: "unknown" };
 }
 function codegraphOnboardingHint() {
   try {
@@ -55,7 +74,7 @@ function codegraphOnboardingHint() {
       return;
     }
     console.log("\n" + zh + "\n" + en);
-    process.stdout.write("是否现在完成本机全局 CodeGraph 配置（安装本地 CLI + 全局接入各 AI 助手 MCP + 原子写 " + join(facHomeDir(), "codegraph-configured") + "）？Complete global CodeGraph setup now? [y/N] ");
+    process.stdout.write("是否现在完成本机全局 CodeGraph 配置（安装本地 CLI + 运行 codegraph install -y 接入全局 MCP + 原子写 " + join(facHomeDir(), "codegraph-configured") + "）？Complete global CodeGraph setup now? [y/N] ");
     const answer = readLineFromStdin().toLowerCase();
     if (answer === "y" || answer === "yes") {
       const curl = spawnSync("curl", ["--version"], { stdio: "ignore", timeout: 3000 });
@@ -66,16 +85,17 @@ function codegraphOnboardingHint() {
       const r = spawnSync("sh", ["-c", CODEGRAPH_INSTALL], { stdio: "inherit" });
       if (r.status !== 0) console.log("安装脚本退出 " + (r.status === null ? "异常" : r.status) + "；可改用：" + CODEGRAPH_NPM);
       else {
-        let cgBin = "codegraph";
-        for (const p of [join(homedir(), ".local", "bin", "codegraph"), join(homedir(), ".codegraph", "bin", "codegraph")]) {
-          try { accessSync(p, constants.X_OK); cgBin = p; break; } catch (e) { }
-        }
-        const r2 = spawnSync(cgBin, ["install", "-y"], { stdio: "inherit" });
+        const cg = resolveCodegraphBin();
+        const r2 = spawnSync(cg.bin, ["install", "-y"], { stdio: "inherit" });
         const mcpOk = r2.status === 0;
         try {
           mkdirSync(facHomeDir(), { recursive: true });
-          writeFileSync(join(facHomeDir(), "codegraph-configured"), "configured_at: " + new Date().toISOString() + "\nscope: global\ncli_version: unknown\nmcp_installed: " + (mcpOk ? "true" : "false") + "\n");
+          const configured = join(facHomeDir(), "codegraph-configured");
+          const tmp = configured + ".tmp." + process.pid + "." + Date.now();
+          writeFileSync(tmp, "configured_at: " + new Date().toISOString() + "\nscope: global\ncli_version: " + cg.version + "\nmcp_installed: " + (mcpOk ? "true" : "false") + "\n");
+          renameSync(tmp, configured);
           try { unlinkSync(join(facHomeDir(), "codegraph-declined")); } catch (e) { }
+          console.log("已写本机全局 CodeGraph 配置：" + configured + "（MCP " + (mcpOk ? "ok" : "有告警") + "）");
         } catch (e) { }
       }
     } else {
