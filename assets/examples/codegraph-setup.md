@@ -54,3 +54,7 @@ fac fulltest      # 分级链路按图谱入边只升不降
 ```
 
 工人拿到的简报不超过 45 行、3,200 字节，本机工作树里另有只读的 `_ref/codegraph-context.md`（已进 `info/exclude`，`git status` 保持干净）。两样只有相对路径、符号名、行号和 `caller -> callee` 方向；发出前过 `sanitize` 扫描，命中疑似密钥就整份丢弃。
+
+## 本机全局配置（一次授权）
+
+用户授权后运行 `fac start --setup-codegraph`：安装 CLI → `codegraph install -y` 接入全局 MCP → 原子写 `<FAC_HOME>/codegraph-configured`；Tier 1 仓额外跑 `codegraph init -y --local-only .`。暂不用运行 `fac start --decline-codegraph`（写 `codegraph-declined`，本机全局不再提示）。

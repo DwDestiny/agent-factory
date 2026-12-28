@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Input: --codex、--antigravity、--beta、--demo、--help（可选）。Output: 装到对应主管的 skills/factory；--demo 本地试玩；--help 用法。Pos: npx 入口；已装过就交给 update.sh。不覆盖别人的目录。
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, mkdirSync, accessSync, constants, readSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, mkdirSync, accessSync, constants, readSync, writeFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,21 +24,38 @@ function readLineFromStdin() {
   }
   return Buffer.from(bytes).toString("utf8").trim();
 }
+function facHomeDir() {
+  const env = process.env.FAC_HOME;
+  if (env) return env;
+  const xdg = process.env.XDG_CONFIG_HOME;
+  if (xdg) return join(xdg, "factory");
+  return join(homedir(), ".config", "factory");
+}
+function codegraphInstalled() {
+  const ver = spawnSync("codegraph", ["--version"], { stdio: "ignore", timeout: 3000 });
+  if (!ver.error) return true;
+  if (ver.error && ver.error.code !== "ENOENT") return true;
+  for (const p of [join(homedir(), ".local", "bin", "codegraph"), join(homedir(), ".codegraph", "bin", "codegraph")]) {
+    try { accessSync(p, constants.X_OK); return true; } catch (e) { }
+  }
+  return false;
+}
 function codegraphOnboardingHint() {
   try {
-    const ver = spawnSync("codegraph", ["--version"], { stdio: "ignore", timeout: 3000 });
-    if (!ver.error || ver.error.code !== "ENOENT") return;   // 已安装或探测非缺命令：静默
+    const declinedFile = join(facHomeDir(), "codegraph-declined");
+    if (existsSync(declinedFile)) return;   // 本机已记全局免打扰：静默
+    if (codegraphInstalled()) return;   // 已安装：静默
     const zh = "可选增强：CodeGraph 是 100% 本地免费开源（MIT）代码知识图谱，可给工人注入调用链简报、拆活符号耦合预警与增量测试扩面。";
     const en = "Optional enhancement: CodeGraph is a 100% local, free, open-source (MIT) code knowledge graph for call-chain briefs, symbol coupling warnings, and incremental test scoping.";
     const cmds = "安装 / Install: " + CODEGRAPH_INSTALL + " 或 / or " + CODEGRAPH_NPM;
     const off = "暂不启用 / Disable: FAC_CODEGRAPH=off";
     const interactive = process.stdin.isTTY && process.stdout.isTTY && process.env.FAC_NONINTERACTIVE !== "1" && process.env.FAC_INSTALL_CODEGRAPH !== "0";
     if (!interactive) {
-      console.log("\n" + zh + "\n" + en + "\n" + cmds + "\n" + off);
+      console.log("\n" + zh + "\n" + en + "\n" + cmds + "\n" + off + "\n本机全局配置 / Global setup: codegraph install -y（或装后运行 / or after install run: fac start --setup-codegraph）");
       return;
     }
     console.log("\n" + zh + "\n" + en);
-    process.stdout.write("是否现在下载安装本地 CodeGraph CLI？Install local CodeGraph CLI now? [y/N] ");
+    process.stdout.write("是否现在完成本机全局 CodeGraph 配置（安装本地 CLI + 全局接入各 AI 助手 MCP + 原子写 " + join(facHomeDir(), "codegraph-configured") + "）？Complete global CodeGraph setup now? [y/N] ");
     const answer = readLineFromStdin().toLowerCase();
     if (answer === "y" || answer === "yes") {
       const curl = spawnSync("curl", ["--version"], { stdio: "ignore", timeout: 3000 });
@@ -48,6 +65,19 @@ function codegraphOnboardingHint() {
       }
       const r = spawnSync("sh", ["-c", CODEGRAPH_INSTALL], { stdio: "inherit" });
       if (r.status !== 0) console.log("安装脚本退出 " + (r.status === null ? "异常" : r.status) + "；可改用：" + CODEGRAPH_NPM);
+      else {
+        let cgBin = "codegraph";
+        for (const p of [join(homedir(), ".local", "bin", "codegraph"), join(homedir(), ".codegraph", "bin", "codegraph")]) {
+          try { accessSync(p, constants.X_OK); cgBin = p; break; } catch (e) { }
+        }
+        const r2 = spawnSync(cgBin, ["install", "-y"], { stdio: "inherit" });
+        const mcpOk = r2.status === 0;
+        try {
+          mkdirSync(facHomeDir(), { recursive: true });
+          writeFileSync(join(facHomeDir(), "codegraph-configured"), "configured_at: " + new Date().toISOString() + "\nscope: global\ncli_version: unknown\nmcp_installed: " + (mcpOk ? "true" : "false") + "\n");
+          try { unlinkSync(join(facHomeDir(), "codegraph-declined")); } catch (e) { }
+        } catch (e) { }
+      }
     } else {
       console.log("未安装。以后要装可运行：\n  " + CODEGRAPH_INSTALL + "\n  " + CODEGRAPH_NPM);
     }

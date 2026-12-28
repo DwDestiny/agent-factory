@@ -3545,7 +3545,7 @@ except Exception as e:
     p = {"needed": False, "reason": "代码图谱画像探测失败：%s" % str(e)[:160]}
 print(json.dumps(p, ensure_ascii=False, sort_keys=True))
 if p.get("needed"):
-    print("【可选增强待确认】项目画像为 Tier %s，未安装 codegraph CLI：CodeGraph 是 100%% 本地免费开源（MIT）代码知识图谱，可给工人注入调用链简报、拆活符号耦合预警与增量测试扩面；安装：%s（或 %s）；暂不启用：FAC_CODEGRAPH=off，或写 %s 不再提示" % (p.get("tier"), p.get("install_cmd"), p.get("npm_cmd"), p.get("decline_file")))
+    print("【可选增强待确认】项目画像为 Tier %s，未安装 codegraph CLI：CodeGraph 是 100%% 本地免费开源（MIT）代码知识图谱，可给工人注入调用链简报、拆活符号耦合预警与增量测试扩面；安装：%s（或 %s）；暂不启用：FAC_CODEGRAPH=off，或写 %s 不再提示；本机全局配置：用户授权后运行 fac start --setup-codegraph（或暂不启用 fac start --decline-codegraph）" % (p.get("tier"), p.get("install_cmd"), p.get("npm_cmd"), p.get("decline_file")))
 PYCG
 )"
   cgp_json="$(printf '%s\n' "$cgp_out" | sed -n '1p')"

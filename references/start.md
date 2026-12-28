@@ -1,7 +1,7 @@
 # 开工
 
 `fac start [--json] [--小活] [--status]` 一次一步、重跑幂等；停哪步照做（`scripts/start.py`）；`--status` 只读，看开工与规划四步进度，代替 `fac start`。
-`fac start` 报出【可选增强待确认】（缺 codegraph）时，主控须先向用户确认是否安装或暂不用，不要静默降级了事。
+`fac start` 报出【可选增强待确认】（缺 codegraph）时，主控须先向用户确认；本机全局配置：获用户授权后跑 `fac start --setup-codegraph` 一次配齐 CLI/全局 MCP/索引，暂不用跑 `fac start --decline-codegraph`。
 
 | 编号 | 做什么 | 过了的样子 |
 |---|---|---|

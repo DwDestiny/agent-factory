@@ -39,6 +39,8 @@ STEP_NAMES = {
 }
 CODEGRAPH_INSTALL_CMD = "curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh"
 CODEGRAPH_NPM_CMD = "npm i -g @colbymchenry/codegraph"
+CODEGRAPH_MCP_CMD = "codegraph install -y"
+CODEGRAPH_INIT_CMD = "codegraph init -y --local-only ."
 
 
 def now_iso():
@@ -2003,12 +2005,44 @@ def codegraph_decline_file():
     return os.path.join(fac_home(), "codegraph-declined")
 
 
+def codegraph_configured_file():
+    return os.path.join(fac_home(), "codegraph-configured")
+
+
+def _codegraph_mcp_wired(home=None):
+    try:
+        if os.path.exists(codegraph_configured_file()):
+            return True
+    except OSError:
+        pass
+    root = os.path.expanduser("~")
+    candidates = ("~/.claude.json", "~/.gemini/config/mcp_config.json",
+                  "~/.pi/agent/mcp.json", "~/.config/opencode/opencode.jsonc",
+                  "~/.cursor/mcp.json")
+    for rel in candidates:
+        path = os.path.expanduser(rel)
+        try:
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    if "codegraph" in f.read():
+                        return True
+        except OSError:
+            pass
+    return False
+
+
 def _codegraph_prompt(root):
     """只读轻量提示：Tier 1/2、未关 FAC_CODEGRAPH、缺 codegraph CLI 且未记免打扰时 needed=True；异常安全回退。"""
     decline_file = codegraph_decline_file()
+    configured = _codegraph_mcp_wired()
     out = {"needed": False, "tier": None, "installed": False, "declined": False,
            "install_cmd": CODEGRAPH_INSTALL_CMD, "npm_cmd": CODEGRAPH_NPM_CMD,
-           "decline_file": decline_file, "reason": ""}
+           "decline_file": decline_file, "reason": "",
+           "scope": "global", "configured": configured,
+           "configure_file": codegraph_configured_file(),
+           "mcp_cmd": CODEGRAPH_MCP_CMD, "init_cmd": CODEGRAPH_INIT_CMD,
+           "setup_cmd": "fac start --setup-codegraph",
+           "decline_cmd": "fac start --decline-codegraph"}
     try:
         import codegraph
         prof = codegraph.profile_project(root)
@@ -2029,7 +2063,9 @@ def _codegraph_prompt(root):
         else:
             reason = prof.get("hint") or prof.get("degraded_reason") or ""
         out.update({"needed": needed, "tier": tier, "installed": installed,
-                    "declined": declined, "reason": reason})
+                    "declined": declined, "reason": reason,
+                    "configured": _codegraph_mcp_wired(),
+                    "configure_file": codegraph_configured_file()})
     except Exception as e:
         out["reason"] = "代码图谱画像探测失败：%s" % str(e)[:160]
     return out
@@ -2041,6 +2077,7 @@ def _print_codegraph_status(p):
     print("  CodeGraph 是 100% 本地免费开源（MIT）代码知识图谱：给工人注入调用链简报、拆活符号耦合预警与增量测试扩面。", file=out)
     print("  安装：%s" % p.get("install_cmd"), file=out)
     print("  或：%s" % p.get("npm_cmd"), file=out)
+    print("  本机全局配置：用户授权后运行 %s（或暂不启用 %s）" % (p.get("setup_cmd"), p.get("decline_cmd")), file=out)
     print("  暂不启用：设 FAC_CODEGRAPH=off；或交互式 fac start 选 2 写 %s" % p.get("decline_file"), file=out)
 
 
@@ -2050,6 +2087,7 @@ def _print_codegraph_confirm_block(p):
     print("  CodeGraph 是 100% 本地免费开源（MIT）代码知识图谱：给工人注入调用链简报、拆活符号耦合预警与增量测试扩面。", file=out)
     print("  安装：%s" % p.get("install_cmd"), file=out)
     print("  或：%s" % p.get("npm_cmd"), file=out)
+    print("  本机全局配置：用户授权后运行 %s（或暂不启用 %s）" % (p.get("setup_cmd"), p.get("decline_cmd")), file=out)
     print("  主控请先向用户确认是否安装 codegraph CLI；用户暂不启用时写 %s 或设 FAC_CODEGRAPH=off。" % p.get("decline_file"), file=out)
 
 
@@ -2058,7 +2096,7 @@ def ask_codegraph_action(p):
     out = sys.stdout
     print("【可选增强待确认】项目画像为 Tier %s，未安装 codegraph CLI" % p.get("tier"), file=out)
     print("  CodeGraph 是 100% 本地免费开源（MIT）代码知识图谱：给工人注入调用链简报、拆活符号耦合预警与增量测试扩面。", file=out)
-    print("  1) 现在下载安装本地 codegraph CLI", file=out)
+    print("  1) 授权完成本机全局 CodeGraph 配置（安装本地 CLI + 全局接入各 AI 助手 MCP + 为当前仓建本地索引）", file=out)
     print("  2) 暂不安装，本机不再提示（写入 %s）" % p.get("decline_file"), file=out)
     print("  3) 跳过本次", file=out)
     while True:
@@ -2117,6 +2155,86 @@ def _install_codegraph():
     return False
 
 
+def _resolve_codegraph_bin():
+    p = shutil.which("codegraph")
+    if p:
+        return p
+    for cand in ("~/.local/bin/codegraph", "~/.codegraph/bin/codegraph"):
+        ap = os.path.expanduser(cand)
+        if os.path.isfile(ap) and os.access(ap, os.X_OK):
+            return ap
+    return None
+
+
+def _write_codegraph_configured(path, cli_ver, mcp_ok):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = "%s.tmp.%d.%d" % (path, os.getpid(), time.time_ns())
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("configured_at: %s\nscope: global\ncli_version: %s\nmcp_installed: %s\n" % (now_iso(), cli_ver, "true" if mcp_ok else "false"))
+        os.replace(tmp, path)
+        return True
+    except OSError as e:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        print("写不进 %s：%s" % (path, e))
+        return False
+
+
+def _setup_codegraph_global(root):
+    root = os.path.abspath(root)
+    cg_bin = _resolve_codegraph_bin()
+    if not cg_bin:
+        if not _install_codegraph():
+            print("可改用：%s" % CODEGRAPH_NPM_CMD)
+            return 1
+        cg_bin = _resolve_codegraph_bin()
+    if not cg_bin:
+        print("未找到 codegraph CLI；可改用：%s" % CODEGRAPH_NPM_CMD)
+        return 1
+    # 全局 MCP 接入
+    mcp_ok = False
+    try:
+        proc = subprocess.run([cg_bin, "install", "-y"], cwd=root)
+        mcp_ok = (proc.returncode == 0)
+        if not mcp_ok:
+            print("codegraph install -y 退出 %s（单步告警已容忍，继续记录）" % proc.returncode)
+    except OSError as e:
+        print("运行 codegraph install -y 失败：%s" % e)
+    rc, so, se = run([cg_bin, "--version"], timeout=10)
+    cli_ver = (so.strip().splitlines()[0] if (rc == 0 and so.strip()) else "unknown")
+    _write_codegraph_configured(codegraph_configured_file(), cli_ver, mcp_ok)
+    # 清理旧 decline
+    try:
+        os.unlink(codegraph_decline_file())
+    except OSError:
+        pass
+    # 当前仓本地索引
+    index_status = "跳过（非 Tier 1/2 或非 git 仓或已有 .codegraph）"
+    tier = None
+    try:
+        import codegraph as _cg
+        prof = _cg.profile_project(root)
+        tier = prof.get("tier")
+    except Exception:
+        tier = None
+    is_git = os.path.isdir(os.path.join(root, ".git"))
+    if is_git and tier in (1, 2) and not os.path.isdir(os.path.join(root, ".codegraph")):
+        try:
+            proc2 = subprocess.run([cg_bin, "init", "-y", "--local-only", "."], cwd=root)
+            index_status = "已完成" if proc2.returncode == 0 else "失败（退出 %s）" % proc2.returncode
+        except OSError as e:
+            index_status = "失败：%s" % e
+    print("CodeGraph 本机全局配置完成")
+    print("  CLI 版本：%s" % cli_ver)
+    print("  全局 MCP：%s" % ("ok" if mcp_ok else "有告警/失败"))
+    print("  全局配置标记：%s" % codegraph_configured_file())
+    print("  当前仓索引：%s" % index_status)
+    return 0
+
+
 def _handle_codegraph_human(root, p=None):
     if p is None:
         p = _codegraph_prompt(root)
@@ -2125,7 +2243,7 @@ def _handle_codegraph_human(root, p=None):
     if sys.stdin.isatty() and os.environ.get("FAC_NONINTERACTIVE") != "1":
         choice = ask_codegraph_action(p)
         if choice == "install":
-            _install_codegraph()
+            _setup_codegraph_global(root)
         elif choice == "decline":
             if _write_codegraph_declined(p.get("decline_file"), "用户在 fac start 选择暂不安装本地 CodeGraph CLI"):
                 print("已记：本机不再提示 CodeGraph 安装（%s）" % p.get("decline_file"))
@@ -2166,6 +2284,23 @@ def main(argv):
         if i + 1 < len(args):
             root = os.path.abspath(args[i + 1])
         del args[i:i + 2]
+    setup_cg = False
+    decline_cg = False
+    if "--setup-codegraph" in args:
+        setup_cg = True
+        args = [a for a in args if a != "--setup-codegraph"]
+    if "--decline-codegraph" in args:
+        decline_cg = True
+        args = [a for a in args if a != "--decline-codegraph"]
+    if setup_cg and decline_cg:
+        print("参数互斥：--setup-codegraph 与 --decline-codegraph 不能同时使用", file=sys.stderr)
+        return 2
+    if setup_cg:
+        return _setup_codegraph_global(root)
+    if decline_cg:
+        if _write_codegraph_declined(codegraph_decline_file(), "用户选择暂不启用 CodeGraph"):
+            print("已记：本机全局不再提示 CodeGraph（%s）" % codegraph_decline_file())
+        return 0
     if args and args[0] == "gate":
         # 内部用：start.py gate --job <活名> [--role <角色>] [--source add|queue|pump] [--user <原话>] [--brief <文件>]
         job, role, source, uq, brief = "", "", "pump", "", ""
