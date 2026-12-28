@@ -1134,7 +1134,135 @@ has "$fCRout" "ALL_OK" && fCRok=0 || fCRok=1
 chmod 755 "$fCR/wt/_ref" 2>/dev/null || true
 rm -rf "$fCR"
 
-# fCG4. 回归 2：不打桩 flow.symbol_coupling_warnings，假 codegraph CLI 给 status 与跨地盘调用边，实跑真实 pump.queue_add；
+# fCG4. 回归 3：新建关联工作树未建独立 .codegraph 时，fac 图谱简报与只读参考用 ensure 同步后的新鲜状态（不沿用 sync 前 worktreeMismatch）；
+#        未设 FAC_CODEGRAPH_TIMEOUT_S 时 ensure 默认至少 10 秒，显式设 2 秒时仍按 2 秒；
+#        （负向核对：status_res 改回同步前 st，简报与只读参考退回 新鲜：否 + worktreeMismatch，红）
+fCB="$T/cg4brief"; rm -rf "$fCB"; mkdir -p "$fCB/bin" "$fCB/root/scripts"
+git -C "$fCB/root" init -q
+printf 'def a():\n    return 1\n' > "$fCB/root/scripts/a.py"
+git -C "$fCB/root" add scripts/a.py
+git -C "$fCB/root" -c user.name=t -c user.email=t@t commit -q -m init
+mkdir -p "$fCB/root/.codegraph"; printf 'snapshot\n' > "$fCB/root/.codegraph/index.db"
+git -C "$fCB/root" worktree add -q -b fcbwt "$fCB/wt" HEAD
+cat > "$fCB/bin/codegraph" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+with open(os.environ["FCB_LOG"], "a") as f: f.write(json.dumps(a) + "\n")
+if a[:1] == ["status"]:
+    if os.path.isdir(".codegraph"):
+        print(json.dumps({"ok": True, "pendingChanges": {"added": 0, "modified": 0, "removed": 0}, "worktreeMismatch": None, "index": {"state": "complete"}}))
+    else:
+        print(json.dumps({"ok": True, "pendingChanges": {"added": 1, "modified": 0, "removed": 0}, "worktreeMismatch": "工作树与索引不一致", "index": {"state": "missing"}}))
+    sys.exit(0)
+if a[:1] == ["sync"]:
+    os.makedirs(".codegraph", exist_ok=True)
+    with open(os.path.join(".codegraph", "index.db"), "w") as f: f.write("synced\n")
+    sys.exit(0)
+sys.exit(2)
+PY
+chmod +x "$fCB/bin/codegraph"
+fCBout="$(FCB_LOG="$fCB/log" python3 - "$H" "$fCB" <<'PY' 2>&1
+import json, os, shutil, subprocess, sys
+H, base = sys.argv[1], sys.argv[2]
+root, wt = base + "/root", base + "/wt"
+def need(name, cond, detail=""):
+    if not cond: raise AssertionError(name + "：" + str(detail)[:800])
+    print("过 " + name)
+fac_src = open(H + "/scripts/fac", encoding="utf-8").read().splitlines()
+mark = "python3 - \"$HERE\" \"$ROOT\" \"$wt\" \"$role\" \"$BASE\" <<'PY' || true"
+si = next((i for i, l in enumerate(fac_src) if l.strip() == mark), -1)
+need("找得到 scripts/fac 里的代码图谱注入段", si >= 0, mark)
+ei = next((j for j in range(si + 1, len(fac_src)) if fac_src[j].strip() == "PY"), -1)
+need("找得到注入段结尾", ei > si, ei)
+src = "\n".join(fac_src[si + 1:ei]) + "\n"
+snippet, buggy = base + "/fac-cg.py", base + "/fac-cg-bug.py"
+open(snippet, "w", encoding="utf-8").write(src)
+spy = base + "/spy"; os.makedirs(spy, exist_ok=True)
+open(spy + "/codegraph.py", "w", encoding="utf-8").write(
+    "import importlib.util, json, os\n"
+    "spec = importlib.util.spec_from_file_location('_real_cg', os.environ['FCB_REAL_CG'])\n"
+    "real = importlib.util.module_from_spec(spec); spec.loader.exec_module(real)\n"
+    "def _log(kind, kw):\n"
+    "    with open(os.environ['FCB_SPY_LOG'], 'a') as f: f.write(json.dumps([kind, kw]) + '\\n')\n"
+    "def status(root, wt=None, **kw):\n"
+    "    _log('status', {'timeout_s': kw.get('timeout_s')}); return real.status(root, wt, **kw)\n"
+    "def ensure_worktree_index(root, wt=None, **kw):\n"
+    "    _log('ensure', {'timeout_s': kw.get('timeout_s')}); return real.ensure_worktree_index(root, wt, **kw)\n"
+    "def affected(root, wt=None, *a, **kw):\n"
+    "    _log('affected', {'timeout_s': kw.get('timeout_s')}); return real.affected(root, wt, *a, **kw)\n"
+    "def impact(root, *a, **kw):\n"
+    "    _log('impact', {'timeout_s': kw.get('timeout_s')}); return real.impact(root, *a, **kw)\n")
+def reset_wt():
+    shutil.rmtree(wt + "/.codegraph", ignore_errors=True)
+    shutil.rmtree(wt + "/_ref", ignore_errors=True)
+def run_fac(snip, here, **extra):
+    reset_wt()
+    env = dict(os.environ)
+    env["FAC_CODEGRAPH"] = "codegraph"
+    env.pop("FAC_CODEGRAPH_BRIEF", None)
+    env.pop("FAC_CODEGRAPH_TIMEOUT_S", None)
+    env["FAC_CODEGRAPH_BIN"] = base + "/bin/codegraph"
+    env["FCB_LOG"] = base + "/log"
+    env["FCB_REAL_CG"] = H + "/scripts/codegraph.py"
+    env["FCB_SPY_LOG"] = base + "/spy.log"
+    env["PYTHONPATH"] = H + "/scripts"
+    for k, v in extra.items():
+        if v is None: env.pop(k, None)
+        else: env[k] = v
+    p = subprocess.run([sys.executable, snip, here, root, wt, "作者", "main"], cwd=root, env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+def ref_text():
+    p = wt + "/_ref/codegraph-context.md"
+    return open(p, encoding="utf-8").read() if os.path.isfile(p) else ""
+def sync_count():
+    try: return sum(1 for x in open(base + "/log", encoding="utf-8") if json.loads(x) == ["sync"])
+    except OSError: return 0
+def spy_calls():
+    try: return [json.loads(x) for x in open(base + "/spy.log", encoding="utf-8")]
+    except OSError: return []
+# 正：真实 scripts/fac 注入段 + 真实 codegraph.py + 假 CLI；新建工作树从 worktreeMismatch 经 ensure 同步变成新鲜完整
+rc, out, err = run_fac(snippet, H + "/scripts")
+need("正跑退 0", rc == 0, (rc, out[-400:], err[-400:]))
+need("任务书简报显示提供方 codegraph、新鲜是、完整是，且无 worktreeMismatch",
+     "提供方：codegraph；新鲜：是；完整：是" in out and "worktreeMismatch" not in out, out[-600:])
+need("落盘只读参考同样新鲜完整且无 worktreeMismatch",
+     "提供方：codegraph；新鲜：是；完整：是" in ref_text() and "worktreeMismatch" not in ref_text(), ref_text()[-600:])
+need("ensure 确实拷贝并 sync 落盘 .codegraph", os.path.isdir(wt + "/.codegraph") and sync_count() == 1, (os.path.isdir(wt + "/.codegraph"), sync_count()))
+# 负：status_res 改回同步前 st，简报与只读参考都退回 新鲜：否 + worktreeMismatch
+old = '"status_res": ens if isinstance(ens, dict) and ens.get("provider") else st'
+need("负向替换在注入段命中且只命中 1 处", src.count(old) == 1, src.count(old))
+open(buggy, "w", encoding="utf-8").write(src.replace(old, '"status_res": st'))
+rc2, out2, err2 = run_fac(buggy, H + "/scripts")
+need("负向：同步前 st 会让简报退回 新鲜：否 与 worktreeMismatch",
+     rc2 == 0 and "新鲜：否" in out2 and "worktreeMismatch" in out2 and "新鲜：是" not in out2, (rc2, out2[-600:], err2[-300:]))
+need("负向：只读参考也退回 新鲜：否 与 worktreeMismatch",
+     "新鲜：否" in ref_text() and "worktreeMismatch" in ref_text(), ref_text()[-600:])
+# 超时：用只记参数的薄包装转发真实 codegraph.py；默认（未设/空串）ensure 至少 10 秒，显式 2 秒仍严格 2 秒
+def spy_run(**extra):
+    if os.path.exists(base + "/spy.log"): os.unlink(base + "/spy.log")
+    rc, out, err = run_fac(snippet, spy, **extra)
+    calls = spy_calls()
+    return rc, out, err, [kw["timeout_s"] for k, kw in calls if k == "ensure"], [kw["timeout_s"] for k, kw in calls if k == "status"]
+rc3, out3, err3, ens_to, st_to = spy_run()
+need("未设 FAC_CODEGRAPH_TIMEOUT_S：ensure 超时至少 10 秒（status 仍 3 秒）",
+     rc3 == 0 and len(ens_to) == 1 and ens_to[0] >= 10.0 and st_to == [3.0], (rc3, ens_to, st_to, err3[-300:]))
+rc4, out4, err4, ens_to, st_to = spy_run(FAC_CODEGRAPH_TIMEOUT_S="")
+need("FAC_CODEGRAPH_TIMEOUT_S 为空串：ensure 超时至少 10 秒", rc4 == 0 and len(ens_to) == 1 and ens_to[0] >= 10.0, (rc4, ens_to, err4[-300:]))
+rc5, out5, err5, ens_to, st_to = spy_run(FAC_CODEGRAPH_TIMEOUT_S="2")
+need("显式 FAC_CODEGRAPH_TIMEOUT_S=2：ensure 与 status 都严格用 2 秒，不拉长到 10 秒",
+     rc5 == 0 and ens_to == [2.0] and st_to == [2.0], (rc5, ens_to, st_to, err5[-300:]))
+print("ALL_OK")
+PY
+)"
+echo "$fCBout" | tail -14
+has "$fCBout" "ALL_OK" && fCBok=0 || fCBok=1
+[ "$fCBok" = 0 ]; ok "fCG4 回归·新建关联工作树（主仓已有 .codegraph、工作树尚无）实跑 scripts/fac 注入段 × 真实 codegraph.py × 假 CLI：简报与只读参考均为 新鲜：是/完整：是 且无 worktreeMismatch；status_res 改回同步前 st 时退回 新鲜：否+worktreeMismatch；未设/空串超时 ensure≥10 秒，显式 FAC_CODEGRAPH_TIMEOUT_S=2 严格 2 秒" $fCBok
+git -C "$fCB/root" worktree remove --force "$fCB/wt" >/dev/null 2>&1 || true
+rm -rf "$fCB"
+
+# fCG5. 回归 2：不打桩 flow.symbol_coupling_warnings，假 codegraph CLI 给 status 与跨地盘调用边，实跑真实 pump.queue_add；
 #        job -> peer 与 peer -> job 两个方向都打印【符号耦合提醒】且退 0；FAC_CODEGRAPH=off 时零提醒
 # （负向核对：pump 传 list 形态 specs 时取不到活名，两个方向都不打印，红）
 fCR2="$T/cg4"; rm -rf "$fCR2"; mkdir -p "$fCR2/bin" "$fCR2/edges"
@@ -1152,7 +1280,7 @@ sys.exit(2)
 PY
 chmod +x "$fCR2/bin/codegraph"
 rm -rf .factory/queue .factory/pump/state.json _tmp/factory/job _tmp/factory/peer _tmp/factory/cg-cache
-fCG4out="$(PATH="$fCR2/bin:$PATH" FCG_EDGES="$fCR2/edges/now.json" python3 - "$H" "$fCR2" <<'PY' 2>&1
+fCG5out="$(PATH="$fCR2/bin:$PATH" FCG_EDGES="$fCR2/edges/now.json" python3 - "$H" "$fCR2" <<'PY' 2>&1
 import contextlib, io, json, os, shutil, sys
 H, base = sys.argv[1], sys.argv[2]
 root = os.getcwd()
@@ -1197,7 +1325,7 @@ need("FAC_CODEGRAPH=off 零提醒且退 0", rc == 0 and "【符号耦合提醒�
 print("ALL_OK")
 PY
 )"
-echo "$fCG4out" | tail -8
-has "$fCG4out" "ALL_OK" && fCG4ok=0 || fCG4ok=1
-[ "$fCG4ok" = 0 ]; ok "fCG4 回归·真实 pump.queue_add × 真实 flow.symbol_coupling_warnings：假 codegraph CLI 给跨地盘边，job->peer 与 peer->job 双向均打印【符号耦合提醒】且退 0，FAC_CODEGRAPH=off 零提醒" $fCG4ok
+echo "$fCG5out" | tail -8
+has "$fCG5out" "ALL_OK" && fCG5ok=0 || fCG5ok=1
+[ "$fCG5ok" = 0 ]; ok "fCG5 回归·真实 pump.queue_add × 真实 flow.symbol_coupling_warnings：假 codegraph CLI 给跨地盘边，job->peer 与 peer->job 双向均打印【符号耦合提醒】且退 0，FAC_CODEGRAPH=off 零提醒" $fCG5ok
 rm -rf "$fCR2" .factory/queue/job .factory/queue/peer _tmp/factory/job _tmp/factory/peer _tmp/factory/cg-cache
