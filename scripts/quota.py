@@ -2174,21 +2174,27 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     snap = _dyn_snapshot(root, now)
     capped, capped_why = _dyn_caps(root, now, engines=all_names, snapshot=snap)
     fallback_note = ""
-    # 异族全处于长冷却（或 95%/100% 停派且重置还很久）：审验角色临时退回作者家族的新会话，异族一恢复就切回；
-    # 短冷却（< 长冷却阈值）时无论 1 家还是多家、no_single_fallback 真假，都绝不切回作者家族，也不放宽强派还在歇的异族，返回等待
+    # 异族审验（审查/验收/走查）：FAC_CROSS_FAMILY=prefer（缺省）下，异族立即可用就优先派异族；
+    # 没有任何异族立即可用（短/长冷却、95%/100% 停派、并发满、近限流、试跑锁、单飞、故障冷却，或被排除完）
+    # 且没禁同家回退时，0 秒退回作者家族里立即可用的同家新会话并注明 PREFER_FALLBACK_NOTE；
+    # strict 保留原有长冷却（≥30m）才退回、短冷却一律返回空引擎带 until 等待的纪律。
     if role in JUDGE_ROLES and authfams and cand:
         non_author = [g for g in cand if places.family(g) not in authfams and g not in authfams]
         long_s = _long_cooldown_s()
         waits = []   # (engine, kind, until, line)：真在等时间（冷却/额度）且能说出恢复时刻的那几家
+        any_non_author_avail = False
         for g in non_author:
             line, kind, until = engine_block_line(root, g, role=role, priority=priority, capped=capped,
                                                   capped_why=capped_why, now=now)
+            if not line:
+                any_non_author_avail = True
             if line and kind in ("cooling", "quota95") and until and until > now:
                 waits.append((g, kind, until, line))
         all_waiting = bool(non_author) and len(waits) == len(non_author)
         all_long = all_waiting and all((until - now) >= long_s - 1.0 for _g, _k, until, _line in waits)
-        if all_waiting and not (all_long and _long_cooldown_fallback_on() and not no_single_fallback):
-            # 全部非作者异族都在短冷却/短额度等待：不切回作者家族，也不把还在歇的异族放宽强派；
+
+        def waiting_result():
+            # 全部非作者异族都在冷却/额度等待：不切回作者家族，也不把还在歇的异族放宽强派；
             # 返回空引擎并带上最早恢复的那家及恢复时刻，让上层等或换别处
             g0, kind0, until0, line0 = min(waits, key=lambda x: x[2])
             clock0 = enginefault.cooling_clock(until0, now)
@@ -2197,8 +2203,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             msg.append(wmsg)
             return {"engine": "", "note": "", "why": "\n".join(msg), "stderr": msg, "kinds": {}, "until": until0}
 
-        if all_long and _long_cooldown_fallback_on() and not no_single_fallback:
-            author_avail = []
+        def author_fallback_available():
+            out = []
             for g in all_names:
                 if g in ex_set:
                     continue
@@ -2210,12 +2216,34 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                                                         capped_why=capped_why, now=now)
                 if line:
                     continue
-                author_avail.append(g)
-            if author_avail:
-                cand = author_avail
-                eff_authfams = set()
-                fallback_note = LONG_COOLDOWN_NOTE
-                msg.append("{}：{}".format(fallback_note, " ".join(author_avail)))
+                out.append(g)
+            return out
+
+        cf_mode = cross_family_mode(root)
+        if cf_mode == "strict":
+            if all_waiting and not (all_long and _long_cooldown_fallback_on() and not no_single_fallback):
+                return waiting_result()
+            if all_long and _long_cooldown_fallback_on() and not no_single_fallback:
+                author_avail = author_fallback_available()
+                if author_avail:
+                    cand = author_avail
+                    eff_authfams = set()
+                    fallback_note = LONG_COOLDOWN_NOTE
+                    msg.append("{}：{}".format(fallback_note, " ".join(author_avail)))
+        else:   # prefer（缺省）
+            if not any_non_author_avail:
+                if no_single_fallback:
+                    if all_waiting:
+                        return waiting_result()
+                else:
+                    author_avail = author_fallback_available()
+                    if author_avail:
+                        cand = author_avail
+                        eff_authfams = set()
+                        fallback_note = PREFER_FALLBACK_NOTE
+                        msg.append("{}：{}".format(fallback_note, " ".join(author_avail)))
+                    elif all_waiting:
+                        return waiting_result()
     ok = []
     why_by = {}
     kind_by = {}
@@ -2753,7 +2781,9 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
     if role in JUDGE_ROLES:
         authfams = {places.family(x) for x in auths if x}
         if places.family(alt) in authfams:
-            # 同家替派只在单家族或异族全长冷却允许同家审验时发生；否则绝不把作者家族塞给审验
+            if cross_family_mode(root) != "strict":
+                return alt   # prefer：select_engine 给出的健康同家候选直接放行
+            # strict：同家替派只在单家族或异族全长冷却允许同家审验时发生；否则绝不把作者家族塞给审验
             fams = {places.family(g) for g in list_engines() if g}
             if len(fams) > 1 and not _long_cooldown_fallback_on():
                 return ""
