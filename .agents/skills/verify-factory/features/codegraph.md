@@ -11,11 +11,13 @@
 | `fac split --graph` × 并行任务间的 1 跳跨地盘调用边给符号耦合预警；没探成的原因写在 `graph.degraded_reason` | 本文件覆盖 |
 | `impact` / `impact_chains` × 图谱给的测试只增不减；改到未覆盖语言回退全量；图谱信号只升不降（L1→L2、跨仓→L3） | 本文件覆盖，链路口径见 `impact-autocheck.md` |
 | 脱敏简报与只读参考 × `scripts/codegraph_brief.py`：简报不超过 45 行 3200 B；像环境变量赋值、连接串、跳过扫描标记的项整份丢弃；参考文件 `_ref/codegraph-context.md` 只读，空内容或熔断时删旧文件 | 本文件覆盖 |
+| 本机全局一次授权引导 × `fac start --setup-codegraph` / `--decline-codegraph` 与 `install.mjs`：写 `<FAC_HOME>/codegraph-configured`（`bin:` 强制绝对路径 `os.path.isabs` + `realpath` 普通可执行文件校验）或 `codegraph-declined`；未授权只读提示 | 本文件覆盖 |
+| worktree 同步后新鲜度简报 × `scripts/fac` 注入段（`fCG4`）：新建关联工作树先 `ensure_worktree_index` 再出简报与只读参考（同步后 `新鲜：是/完整：是`），未设 `FAC_CODEGRAPH_TIMEOUT_S` 时 ensure 默认超时 10s | 本文件覆盖 |
 | 真 `codegraph` / `spannercg` CLI 的索引质量、新鲜度判断是否准 | 替身盖不住；自检只用假 CLI 验接法和护栏 |
 
 ## 怎么到这里
 
-`scripts/codegraph.py` 是图谱核心，给统一信封（`provider`、`ok`、`fresh`、`complete`、`degraded_reason`、`covered_files`、`uncovered_files`）；接入方是 `scripts/repo-check.py`、`scripts/flow.py`、`scripts/impact.py`、`scripts/impact_chains.py`。`scripts/dispatch.py`、`patrol.py`、`proto.py` 不加载图谱模块。配置分两处：项目 `.factory/config` 写 `FAC_CODEGRAPH`、`FAC_CODEGRAPH_AUTO_INIT`、`FAC_CODEGRAPH_DEPTH`、`FAC_CODEGRAPH_BRIEF`；本机 `~/.config/factory/config` 写 `FAC_CODEGRAPH_BIN`、`FAC_CODEGRAPH_TIMEOUT_S` 和 `FAC_SPANNERCG_*`，写进项目配置不生效。全文见 `assets/examples/codegraph-setup.md`。
+`scripts/codegraph.py` 是图谱核心，给统一信封（`provider`、`ok`、`fresh`、`complete`、`degraded_reason`、`covered_files`、`uncovered_files`）；接入方是 `scripts/repo-check.py`、`scripts/flow.py`、`scripts/impact.py`、`scripts/impact_chains.py`。`scripts/dispatch.py`、`patrol.py`、`proto.py` 不加载图谱模块。配置分两处：项目 `.factory/config` 写 `FAC_CODEGRAPH`、`FAC_CODEGRAPH_AUTO_INIT`、`FAC_CODEGRAPH_DEPTH`、`FAC_CODEGRAPH_BRIEF`；本机 `~/.config/factory/config` 写 `FAC_CODEGRAPH_BIN`、`FAC_CODEGRAPH_TIMEOUT_S` 和 `FAC_SPANNERCG_*`，写进项目配置不生效。全文见 `assets/examples/codegraph-setup.md`。本机全局一次授权走 `fac start --setup-codegraph`（安装 CLI、`codegraph install -y` 接入全局 MCP、原子写 `<FAC_HOME>/codegraph-configured`，记 `mcp_installed` 与 `bin:` 绝对路径）或 `fac start --decline-codegraph`（写 `codegraph-declined`，本机不再提示）；`install.mjs` 交互确认同样落这份全局配置。读取 `codegraph-configured` 的 `bin:` 时强制 `os.path.isabs` 与 `realpath` 普通可执行文件校验，相对路径不生效。任务书注入段先 `ensure_worktree_index` 同步 worktree 索引再取状态，同步后新鲜度简报（`fCG4`）按同步后状态给 `新鲜：是/完整：是`；未设 `FAC_CODEGRAPH_TIMEOUT_S` 时 ensure 默认超时 10 秒，显式配置则严格按配置值。
 
 ## 怎么操作
 
@@ -25,8 +27,8 @@
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF_PROJECT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
 cd "$FACTORY_ROOT"
 ./fac selfcheck --only codegraph > "$VF_EV/codegraph.out" 2>&1; [ $? = 0 ]
-grep -q '片「代码知识图谱双后端与集成自检（codegraph）」共 14 项，全过' "$VF_EV/codegraph.out"
-grep -c '^  过' "$VF_EV/codegraph.out" | grep -qx 14
+grep -qE '片「代码知识图谱双后端与集成自检（codegraph）」共 [0-9]+ 项，全过' "$VF_EV/codegraph.out"
+[ "$(grep -c '^  过' "$VF_EV/codegraph.out")" -ge 19 ]
 grep -q 'FAC_CODEGRAPH=off：五个入口都退 provider=none，零子进程' "$VF_EV/codegraph.out"
 grep -q '图谱 tests 只增不减，未覆盖语言回退全量' "$VF_EV/codegraph.out"
 grep -q '图谱信号只升不降' "$VF_EV/codegraph.out"
@@ -42,3 +44,4 @@ grep -q '共耗时' "$VF_EV/codegraph.out" && ! grep -q '^  没过' "$VF_EV/code
 - 画像里 Tier 3、两个后端都缺时，原因写在 `hint`，到 `status()` 的信封里才挪进 `degraded_reason`。
 - 简报里“两词”的条目（如 `import os`）会被按“路径 符号名”解析照实渲染；它不是密钥，但别把简报当成“绝无源码片段”的证明。
 - 图谱只扩面：`impact.py` 的清单不会比关掉图谱时短，`impact_chains.py` 的档只会升不会降。
+- `<FAC_HOME>/codegraph-configured` 的 `bin:` 必须是绝对路径的普通可执行文件；相对路径（如 `./evilcg`）即使存在也不生效，避免按当前项目目录执行。
