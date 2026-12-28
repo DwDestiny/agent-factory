@@ -228,6 +228,24 @@ PY15
 n15c_ok=$?
 [ "$n15c" = 0 ] && [ "$n15c_ok" = 0 ]; n15d_ok=$?
 ok "install.mjs --demo --fast --no-open --json 输出纯 JSON（可 json.loads，不含 gh 引导污染）" $n15d_ok
+# CodeGraph 首次安装引导（纯追加）：PATH 无 codegraph 时非交互（stdin 非 TTY）不阻塞，输出中英文提示与安装/关闭方法；PATH 有假 codegraph 时静默
+NCG="$T/nocg15"; rm -rf "$NCG"; mkdir -p "$NCG"; ifs15="$IFS"; IFS=:
+for d15 in $PATH; do [ -d "$d15" ] || continue; for f15 in "$d15"/*; do [ -f "$f15" ] && [ -x "$f15" ] || continue; b15="${f15##*/}"; case "$b15" in codegraph|spannercg) continue;; esac; [ -e "$NCG/$b15" ] && continue; ln -s "$f15" "$NCG/$b15" 2>/dev/null || :; done; done
+IFS="$ifs15"; mkdir -p "$T/home15cg" "$T/xdg15cg"
+PATH="$NCG" HOME="$T/home15cg" XDG_CONFIG_HOME="$T/xdg15cg" CLAUDE_CONFIG_DIR="$T/cc15cg" FACTORY_REPO="file://$U" "$H/scripts/compat/timeout" 20 node "$H/scripts/install.mjs" < /dev/null > "$T/o15cg" 2>&1; n15cg=$?
+FIFO15="$T/cg15.fifo"; rm -f "$FIFO15"; mkfifo "$FIFO15"; sleep 30 > "$FIFO15" & w15=$!
+mkdir -p "$T/home15cg3" "$T/xdg15cg3"
+PATH="$NCG" HOME="$T/home15cg3" XDG_CONFIG_HOME="$T/xdg15cg3" CLAUDE_CONFIG_DIR="$T/cc15cg3" FACTORY_REPO="file://$U" "$H/scripts/compat/timeout" 15 node "$H/scripts/install.mjs" < "$FIFO15" > "$T/o15cg3" 2>&1; n15cg3=$?
+kill $w15 2>/dev/null; wait $w15 2>/dev/null
+[ "$n15cg3" = 0 ] && has "$(cat "$T/o15cg3")" '可选增强' && has "$(cat "$T/o15cg3")" 'FAC_CODEGRAPH=off'; n15cg3_ok=$?
+[ "$n15cg" = 0 ] && has "$(cat "$T/o15cg")" '可选增强' && has "$(cat "$T/o15cg")" 'CodeGraph' && has "$(cat "$T/o15cg")" 'Optional enhancement' && has "$(cat "$T/o15cg")" 'curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh' && has "$(cat "$T/o15cg")" 'npm i -g @colbymchenry/codegraph' && has "$(cat "$T/o15cg")" 'FAC_CODEGRAPH=off'; n15cg_ok=$?
+CB="$T/cg15bin"; mkdir -p "$CB" "$T/home15cg2" "$T/xdg15cg2"
+printf '#!/bin/sh\necho "codegraph 1.0.0"\n' > "$CB/codegraph"; chmod +x "$CB/codegraph"
+PATH="$CB:$NCG" HOME="$T/home15cg2" XDG_CONFIG_HOME="$T/xdg15cg2" CLAUDE_CONFIG_DIR="$T/cc15cg2" FACTORY_REPO="file://$U" "$H/scripts/compat/timeout" 20 node "$H/scripts/install.mjs" < /dev/null > "$T/o15cg2" 2>&1; n15cg2=$?
+[ "$n15cg2" = 0 ] && has "$(cat "$T/o15cg2")" '装好了' && ! has "$(cat "$T/o15cg2")" '可选增强' && ! has "$(cat "$T/o15cg2")" 'CodeGraph CLI'; n15cg2_ok=$?
+[ "$n15cg_ok" = 0 ] && [ "$n15cg3_ok" = 0 ] && [ "$n15cg2_ok" = 0 ]; n15cg_all=$?
+[ "$n15cg_all" = 0 ] || { echo "--codegraph install hint--"; head -30 "$T/o15cg" "$T/o15cg3" "$T/o15cg2"; }
+ok "首次安装完成给 CodeGraph 可选增强引导：PATH 无 codegraph 非交互（含 stdin 管道保持打开）不阻塞并输出中英文提示/官方安装命令/FAC_CODEGRAPH=off；PATH 有假 codegraph 时静默不输出" $n15cg_all
 
 # 升版收尾已登记项目只读对齐汇总（update.sh 调 adopt.py --summary-all）
 UPS="$T/up_sum"; mkdir -p "$UPS/home/.config/factory/dispatch" "$UPS/lag/.factory/pump"

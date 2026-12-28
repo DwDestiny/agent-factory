@@ -1494,3 +1494,97 @@ mut_has=0; has "$(cat "$T/bc_mut.err")" 'plan 桶文字' && mut_has=1
 [ "$bcp_bad" = 0 ] || { echo "--brief-check plan 桶哪条红了--"; echo "# pp.err"; cat "$T/bc_pp.err"; echo "# pn.err"; cat "$T/bc_pn.err"; echo "# mut.err"; cat "$T/bc_mut.err"; }
 ok "v015b3-plan-bucket：brief-check plan 桶余量 < 500 B 且地盘含 references/plan/ 时退出 0、stderr 含 plan 桶文字提醒且不误打主桶 38000 提醒；余量 >= 500 B 时不打 plan 提醒；撤掉 plan 分支后 big 仓不再打 plan 提醒（撤修必红）" "$bcp_bad"
 rm -rf "$BCP"
+
+# 42. v015b3-cg-onboarding：消除 CodeGraph 静默降级——Tier 1 缺 codegraph 时 start --status/start/health 正反向（离线）
+CGP="$T/cgproj"; CGH="$T/cg-home"; CGB="$T/cgbin"; CGNCG="$T/cg-nocg"; CGHI="$T/cg-home-int"; CGHD="$T/cg-home-decl"
+rm -rf "$CGP" "$T/cgproj.git" "$CGH" "$CGB" "$CGNCG" "$CGHI" "$CGHD"
+mkdir -p "$CGB"
+git init -q --bare "$T/cgproj.git"; git clone -q "$T/cgproj.git" "$CGP" 2>/dev/null
+(
+  cd "$CGP" || exit 1
+  printf '_tmp/\n' > .gitignore
+  for i in $(seq -w 1 60); do printf 'def f%s():\n    return %s\n' "$i" "$i" > "m$i.py"; done
+  git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
+) || true
+mkdir -p "$CGNCG"; ifs42="$IFS"; IFS=:
+for d42 in $PATH; do [ -d "$d42" ] || continue; for f42 in "$d42"/*; do [ -f "$f42" ] && [ -x "$f42" ] || continue; b42="${f42##*/}"; case "$b42" in codegraph|spannercg) continue;; esac; [ -e "$CGNCG/$b42" ] && continue; ln -s "$f42" "$CGNCG/$b42" 2>/dev/null || :; done; done
+IFS="$ifs42"
+printf '#!/bin/sh\necho "codegraph 1.2.3"\n' > "$CGB/codegraph"; chmod +x "$CGB/codegraph"
+cg_assert() { python3 - "$1" "$2" <<'PYCG42'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+p = d.get("codegraph_prompt")
+assert isinstance(p, dict), p
+want = sys.argv[2] == "yes"
+assert p.get("needed") is want, (want, p)
+if want:
+    assert p.get("tier") == 1 and p.get("installed") is False and p.get("declined") is False, p
+    assert p.get("install_cmd") == "curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh", p
+    assert p.get("npm_cmd") == "npm i -g @colbymchenry/codegraph", p
+    assert p.get("decline_file", "").endswith("/codegraph-declined"), p
+PYCG42
+}
+cg_human_yes() { has "$1" '【可选增强待确认】' && has "$1" 'curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh' && has "$1" 'FAC_CODEGRAPH=off'; }
+cg_human_no() { ! has "$1" '【可选增强待确认】'; }
+mkdir -p "$CGH"
+( cd "$CGP" && PATH="$CGNCG" FAC_HOME="$CGH" FAC_ENGINES=none bash "$F" start --status --json > "$T/cg_sj" 2>&1 ); cg_a=$?
+( cd "$CGP" && PATH="$CGNCG" FAC_HOME="$CGH" FAC_ENGINES=none bash "$F" start --status > "$T/cg_s" 2>&1 ); cg_b=$?
+( cd "$CGP" && FAKE_MAIN=success TMPDIR="$T" PATH="$CGNCG" FAC_HOME="$CGH" bash "$F" health --json > "$T/cg_hj" 2>&1 ); cg_c=$?
+( cd "$CGP" && FAKE_MAIN=success TMPDIR="$T" PATH="$CGNCG" FAC_HOME="$CGH" bash "$F" health > "$T/cg_h" 2>&1 ); cg_d=$?
+FIFO42="$T/cg42.fifo"; rm -f "$FIFO42"; mkfifo "$FIFO42"; sleep 30 > "$FIFO42" & w42=$!
+( cd "$CGP" && PATH="$CGNCG" FAC_HOME="$CGH" FAC_ENGINES=none FAC_AUTO_ISSUE=off "$H/scripts/compat/timeout" 20 bash "$F" start < "$FIFO42" > "$T/cg_sni" 2>&1 ); cg_e=$?
+kill $w42 2>/dev/null; wait $w42 2>/dev/null
+cg_p=0
+[ "$cg_a" = 0 ] && [ "$cg_b" = 0 ] && [ "$cg_c" = 0 ] && [ "$cg_d" = 0 ] && { [ "$cg_e" = 0 ] || [ "$cg_e" = 1 ]; } || cg_p=1
+cg_assert "$T/cg_sj" yes || cg_p=1
+cg_assert "$T/cg_hj" yes || cg_p=1
+cg_human_yes "$(cat "$T/cg_s")" || cg_p=1
+cg_human_yes "$(cat "$T/cg_h")" || cg_p=1
+cg_human_yes "$(cat "$T/cg_sni")" && has "$(cat "$T/cg_sni")" '主控请先向用户确认' || cg_p=1
+# 放假 codegraph 到 PATH：needed=False 且不再提示
+( cd "$CGP" && PATH="$CGB:$CGNCG" FAC_HOME="$CGH" FAC_ENGINES=none bash "$F" start --status --json > "$T/cg_sj2" 2>&1 ); cg_f=$?
+( cd "$CGP" && PATH="$CGB:$CGNCG" FAC_HOME="$CGH" FAC_ENGINES=none bash "$F" start --status > "$T/cg_s2" 2>&1 ); cg_g=$?
+( cd "$CGP" && FAKE_MAIN=success TMPDIR="$T" PATH="$CGB:$CGNCG" FAC_HOME="$CGH" bash "$F" health --json > "$T/cg_hj2" 2>&1 ); cg_h=$?
+( cd "$CGP" && FAKE_MAIN=success TMPDIR="$T" PATH="$CGB:$CGNCG" FAC_HOME="$CGH" bash "$F" health > "$T/cg_h2" 2>&1 ); cg_i=$?
+[ "$cg_f" = 0 ] && [ "$cg_g" = 0 ] && [ "$cg_h" = 0 ] && [ "$cg_i" = 0 ] && cg_assert "$T/cg_sj2" no && cg_assert "$T/cg_hj2" no && cg_human_no "$(cat "$T/cg_s2")" && cg_human_no "$(cat "$T/cg_h2")" || cg_p=1
+# FAC_CODEGRAPH=off：needed=False 且不再提示
+( cd "$CGP" && FAC_CODEGRAPH=off PATH="$CGNCG" FAC_HOME="$CGH" FAC_ENGINES=none bash "$F" start --status --json > "$T/cg_sj3" 2>&1 ); cg_j=$?
+( cd "$CGP" && FAC_CODEGRAPH=off FAKE_MAIN=success TMPDIR="$T" PATH="$CGNCG" FAC_HOME="$CGH" bash "$F" health --json > "$T/cg_hj3" 2>&1 ); cg_k=$?
+( cd "$CGP" && FAC_CODEGRAPH=off FAKE_MAIN=success TMPDIR="$T" PATH="$CGNCG" FAC_HOME="$CGH" bash "$F" health > "$T/cg_h3" 2>&1 ); cg_l=$?
+[ "$cg_j" = 0 ] && [ "$cg_k" = 0 ] && [ "$cg_l" = 0 ] && cg_assert "$T/cg_sj3" no && cg_assert "$T/cg_hj3" no && cg_human_no "$(cat "$T/cg_h3")" || cg_p=1
+# 建 $FAC_HOME/codegraph-declined：needed=False 且不再提示
+mkdir -p "$CGHD"; printf 'declined_at: 2026-01-01T00:00:00Z\nreason: 自检夹具\n' > "$CGHD/codegraph-declined"
+( cd "$CGP" && PATH="$CGNCG" FAC_HOME="$CGHD" FAC_ENGINES=none bash "$F" start --status --json > "$T/cg_sj4" 2>&1 ); cg_m=$?
+( cd "$CGP" && FAKE_MAIN=success TMPDIR="$T" PATH="$CGNCG" FAC_HOME="$CGHD" bash "$F" health --json > "$T/cg_hj4" 2>&1 ); cg_n=$?
+( cd "$CGP" && FAKE_MAIN=success TMPDIR="$T" PATH="$CGNCG" FAC_HOME="$CGHD" bash "$F" health > "$T/cg_h4" 2>&1 ); cg_o=$?
+[ "$cg_m" = 0 ] && [ "$cg_n" = 0 ] && [ "$cg_o" = 0 ] && cg_assert "$T/cg_sj4" no && cg_assert "$T/cg_hj4" no && cg_human_no "$(cat "$T/cg_h4")" || cg_p=1
+# 交互 stdin 选 2：写 codegraph-declined（带时间与原因），之后 needed=False 且不再提示
+mkdir -p "$CGHI"
+python3 - "$F" "$CGP" "$CGHI" "$CGNCG" "$T/cg_int.out" <<'PYCG42'
+import os, pty, subprocess, sys
+fac, cwd, home, nocg, out = sys.argv[1:6]
+m, s = pty.openpty()
+env = dict(os.environ, PATH=nocg, FAC_HOME=home, FAC_ENGINES="none", FAC_AUTO_ISSUE="off")
+for k in ("FAC_NONINTERACTIVE", "FAC_CODEGRAPH", "FAC_CODEGRAPH_BIN", "FAC_SPANNERCG_BIN", "FAC_SPANNERCG_ENDPOINT"):
+    env.pop(k, None)
+p = subprocess.Popen(["bash", fac, "start"], cwd=cwd, env=env, stdin=s, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+os.close(s)
+os.write(m, b"2\n")
+try:
+    buf, _ = p.communicate(timeout=60)
+except subprocess.TimeoutExpired:
+    p.kill(); buf, _ = p.communicate()
+os.close(m)
+open(out, "wb").write(buf)
+sys.exit(0 if p.returncode in (0, 1) else 2)
+PYCG42
+cg_int_rc=$?
+[ "$cg_int_rc" = 0 ] && has "$(cat "$T/cg_int.out")" '请选择' && has "$(cat "$T/cg_int.out")" '已记：本机不再提示' && [ -f "$CGHI/codegraph-declined" ] && has "$(cat "$CGHI/codegraph-declined")" 'declined_at: 20' && has "$(cat "$CGHI/codegraph-declined")" 'reason:' && has "$(cat "$CGHI/codegraph-declined")" 'CodeGraph' || cg_p=1
+( cd "$CGP" && PATH="$CGNCG" FAC_HOME="$CGHI" FAC_ENGINES=none bash "$F" start --status --json > "$T/cg_sj5" 2>&1 ); cg_q=$?
+( cd "$CGP" && FAKE_MAIN=success TMPDIR="$T" PATH="$CGNCG" FAC_HOME="$CGHI" bash "$F" health --json > "$T/cg_hj5" 2>&1 ); cg_r=$?
+( cd "$CGP" && FAKE_MAIN=success TMPDIR="$T" PATH="$CGNCG" FAC_HOME="$CGHI" bash "$F" health > "$T/cg_h5" 2>&1 ); cg_s=$?
+[ "$cg_q" = 0 ] && [ "$cg_r" = 0 ] && [ "$cg_s" = 0 ] && cg_assert "$T/cg_sj5" no && cg_assert "$T/cg_hj5" no && cg_human_no "$(cat "$T/cg_h5")" || cg_p=1
+[ "$cg_p" = 0 ] || { echo "--CodeGraph 提示哪条红了--"; for x in sj s hj h sni sj2 s2 hj2 h2 sj3 hj3 h3 sj4 hj4 h4 cg_int.out sj5 hj5 h5; do [ -f "$T/cg_$x" ] && { echo "# $x"; head -12 "$T/cg_$x"; }; done; }
+ok "v015b3-cg-onboarding：Tier 1 缺 codegraph 时 fac start --status(--json)、fac start 非交互、fac health(--json) 均提示 codegraph_prompt.needed=True/【可选增强待确认】与安装命令；假 codegraph、FAC_CODEGRAPH=off、codegraph-declined、交互选 2 写盘后 needed=False 且不再提示（离线）" "$cg_p"
+cd "$T/r" || true
+rm -rf "$CGP" "$T/cgproj.git" "$CGH" "$CGB" "$CGNCG" "$CGHI" "$CGHD"

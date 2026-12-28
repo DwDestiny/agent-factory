@@ -37,6 +37,8 @@ STEP_NAMES = {
     "M1": "工具齐", "M2": "工人能用", "P1": "仓库接好", "P2": "提示词不打架",
     "P3": "目标", "P4": "这一版做什么", "P5": "验收手段", "P6": "试跑一件",
 }
+CODEGRAPH_INSTALL_CMD = "curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh"
+CODEGRAPH_NPM_CMD = "npm i -g @colbymchenry/codegraph"
 
 
 def now_iso():
@@ -1997,6 +1999,143 @@ def ask_auto_issue_mode():
         print("没听懂：%s；写 1/2/3（或 ask/auto/off），直接回车默认 ask" % choice, file=out)
 
 
+def codegraph_decline_file():
+    return os.path.join(fac_home(), "codegraph-declined")
+
+
+def _codegraph_prompt(root):
+    """只读轻量提示：Tier 1/2、未关 FAC_CODEGRAPH、缺 codegraph CLI 且未记免打扰时 needed=True；异常安全回退。"""
+    decline_file = codegraph_decline_file()
+    out = {"needed": False, "tier": None, "installed": False, "declined": False,
+           "install_cmd": CODEGRAPH_INSTALL_CMD, "npm_cmd": CODEGRAPH_NPM_CMD,
+           "decline_file": decline_file, "reason": ""}
+    try:
+        import codegraph
+        prof = codegraph.profile_project(root)
+        tier, mode, provider = prof.get("tier"), prof.get("mode"), prof.get("provider") or "none"
+        installed = bool(prof.get("codegraph_bin"))
+        declined = os.path.exists(decline_file)
+        needed = tier in (1, 2) and mode != "off" and provider == "none" and not declined
+        if needed:
+            reason = prof.get("hint") or prof.get("degraded_reason") or "未检测到 codegraph CLI"
+        elif declined:
+            reason = "已记 %s，不再提示" % decline_file
+        elif mode == "off":
+            reason = "FAC_CODEGRAPH=off"
+        elif tier not in (1, 2):
+            reason = "项目画像 Tier %s 不需要 CodeGraph" % tier
+        elif provider != "none":
+            reason = "已有可用图谱后端：%s" % provider
+        else:
+            reason = prof.get("hint") or prof.get("degraded_reason") or ""
+        out.update({"needed": needed, "tier": tier, "installed": installed,
+                    "declined": declined, "reason": reason})
+    except Exception as e:
+        out["reason"] = "代码图谱画像探测失败：%s" % str(e)[:160]
+    return out
+
+
+def _print_codegraph_status(p):
+    out = sys.stdout
+    print("【可选增强待确认】项目画像为 Tier %s，未安装 codegraph CLI（当前用内置基线，不会静默略过）" % p.get("tier"), file=out)
+    print("  CodeGraph 是 100% 本地免费开源（MIT）代码知识图谱：给工人注入调用链简报、拆活符号耦合预警与增量测试扩面。", file=out)
+    print("  安装：%s" % p.get("install_cmd"), file=out)
+    print("  或：%s" % p.get("npm_cmd"), file=out)
+    print("  暂不启用：设 FAC_CODEGRAPH=off；或交互式 fac start 选 2 写 %s" % p.get("decline_file"), file=out)
+
+
+def _print_codegraph_confirm_block(p):
+    out = sys.stdout
+    print("【可选增强待确认】项目画像为 Tier %s，未安装 codegraph CLI（不会偷偷下载）" % p.get("tier"), file=out)
+    print("  CodeGraph 是 100% 本地免费开源（MIT）代码知识图谱：给工人注入调用链简报、拆活符号耦合预警与增量测试扩面。", file=out)
+    print("  安装：%s" % p.get("install_cmd"), file=out)
+    print("  或：%s" % p.get("npm_cmd"), file=out)
+    print("  主控请先向用户确认是否安装 codegraph CLI；用户暂不启用时写 %s 或设 FAC_CODEGRAPH=off。" % p.get("decline_file"), file=out)
+
+
+def ask_codegraph_action(p):
+    """交互终端三选一：安装 / 本机不再提示 / 跳过本次（只在交互终端调用）。"""
+    out = sys.stdout
+    print("【可选增强待确认】项目画像为 Tier %s，未安装 codegraph CLI" % p.get("tier"), file=out)
+    print("  CodeGraph 是 100% 本地免费开源（MIT）代码知识图谱：给工人注入调用链简报、拆活符号耦合预警与增量测试扩面。", file=out)
+    print("  1) 现在下载安装本地 codegraph CLI", file=out)
+    print("  2) 暂不安装，本机不再提示（写入 %s）" % p.get("decline_file"), file=out)
+    print("  3) 跳过本次", file=out)
+    while True:
+        print("请选择 [1/2/3，直接回车默认 3]：", end="", file=out, flush=True)
+        try:
+            raw = sys.stdin.readline()
+        except (OSError, KeyboardInterrupt):
+            raw = ""
+        choice = (raw or "").strip().lower()
+        if choice in ("", "3", "skip"):
+            return "skip"
+        if choice in ("1", "install"):
+            return "install"
+        if choice in ("2", "decline"):
+            return "decline"
+        print("没听懂：%s；写 1/2/3（或 install/decline/skip），直接回车默认 3" % choice, file=out)
+
+
+def _write_codegraph_declined(decline_file, reason):
+    tmp = ""
+    try:
+        os.makedirs(os.path.dirname(decline_file), exist_ok=True)
+        tmp = "%s.tmp.%d.%d" % (decline_file, os.getpid(), time.time_ns())
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("declined_at: %s\nreason: %s\n" % (now_iso(), reason))
+        os.replace(tmp, decline_file)
+        return True
+    except OSError as e:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        print("写不进 %s：%s" % (decline_file, e))
+        return False
+
+
+def _install_codegraph():
+    if not shutil.which("curl"):
+        print("没找到 curl，请手动安装：%s" % CODEGRAPH_NPM_CMD)
+        return False
+    print("正在运行官方安装脚本：%s" % CODEGRAPH_INSTALL_CMD)
+    try:
+        p = subprocess.run(["sh", "-c", CODEGRAPH_INSTALL_CMD], stdin=subprocess.DEVNULL)
+    except OSError as e:
+        print("安装命令执行失败：%s；可改用：%s" % (e, CODEGRAPH_NPM_CMD))
+        return False
+    if p.returncode != 0:
+        print("安装脚本退出 %s；可改用：%s" % (p.returncode, CODEGRAPH_NPM_CMD))
+        return False
+    rc, so, se = run(["codegraph", "--version"], timeout=10)
+    if rc == 0:
+        print("已安装 codegraph：%s" % (so.strip().splitlines()[0] if so.strip() else "codegraph --version 通过"))
+        return True
+    print("安装脚本已跑完，但 codegraph --version 未通过（%s）；可改用：%s" % ((se or so or ("退出 %s" % rc)).strip()[:160], CODEGRAPH_NPM_CMD))
+    return False
+
+
+def _handle_codegraph_human(root, p=None):
+    if p is None:
+        p = _codegraph_prompt(root)
+    if not p.get("needed"):
+        return p
+    if sys.stdin.isatty() and os.environ.get("FAC_NONINTERACTIVE") != "1":
+        choice = ask_codegraph_action(p)
+        if choice == "install":
+            _install_codegraph()
+        elif choice == "decline":
+            if _write_codegraph_declined(p.get("decline_file"), "用户在 fac start 选择暂不安装本地 CodeGraph CLI"):
+                print("已记：本机不再提示 CodeGraph 安装（%s）" % p.get("decline_file"))
+        else:
+            print("已跳过本次 CodeGraph 安装；以后要装：%s" % p.get("install_cmd"))
+    else:
+        _print_codegraph_confirm_block(p)
+    return p
+
+
 def _plan_progress(root):
     plan_dir = os.path.join(root, ".factory", "plan")
     steps = ("define", "worth", "map", "design")
@@ -2108,6 +2247,8 @@ def main(argv):
         data["plan"] = plan_map
         data["plan_progress"] = plan_list
         data["readonly"] = True
+        cg_prompt = _codegraph_prompt(root)
+        data["codegraph_prompt"] = cg_prompt
         if uq:
             data["readonly_note"] = "只读模式不记用户原话"
         if as_json:
@@ -2124,7 +2265,10 @@ def main(argv):
             if first_fail:
                 print(describe(first_fail, with_warning=False))
             _print_step_warnings(data)
+            if cg_prompt.get("needed"):
+                _print_codegraph_status(cg_prompt)
         return 0
+    cg_prompt = _codegraph_prompt(root)
     if issue_report is not None:
         if auto_issue is not None:
             try:
@@ -2148,6 +2292,8 @@ def main(argv):
             else:
                 issue_report.set_mode("ask")
                 print("提示：自动上报工厂 Bug 默认 ask（非交互模式）；可用 --auto-issue ask|auto|off 修改")
+    if not as_json:
+        _handle_codegraph_human(root, cg_prompt)
     _record_started_project(root)
     if uq:
         ok, why = record_user(root, uq)
@@ -2158,6 +2304,7 @@ def main(argv):
         data, first_fail = evaluate(root, tier=tier, run_expensive=False, gate_mode=False, save=False)
         if as_json:
             data["auto_issue_mode"] = auto_issue_mode()
+            data["codegraph_prompt"] = _codegraph_prompt(root)
             print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
         else:
             print("开工流程按用户原话放行；还没补的步骤：%s" % (
@@ -2179,6 +2326,7 @@ def main(argv):
         append_bypass(root, "开工", "开工", "急：" + os.environ["FAC_URGENT"].strip())
     if as_json:
         data["auto_issue_mode"] = auto_issue_mode()
+        data["codegraph_prompt"] = _codegraph_prompt(root)
         print(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
     else:
         if not first_fail:
