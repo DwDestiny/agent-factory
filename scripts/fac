@@ -1977,7 +1977,8 @@ try:
         except Exception:
             pass
         sys.exit(0)
-    ens = codegraph.ensure_worktree_index(root, wt, timeout_s=timeout_s, auto_init=auto_init, env=env)
+    ens_timeout_s = max(timeout_s, 10.0) if str(to).strip() == "" else timeout_s
+    ens = codegraph.ensure_worktree_index(root, wt, timeout_s=ens_timeout_s, auto_init=auto_init, env=env)
     if not isinstance(ens, dict) or ens.get("ok") is False:
         why = str((ens or {}).get("degraded_reason") or "") if isinstance(ens, dict) else "返回值不是字典"
         sys.stderr.write("【代码图谱降级】worktree 索引未就绪，跳过受影响/影响查询" + ("：" + why[:200] if why else "") + "\n")
@@ -1991,7 +1992,7 @@ try:
     imp = None
     if cov:
         imp = codegraph.impact(root, cov[:20], depth=depth, wt=wt, timeout_s=timeout_s, env=env)
-    graph_data = {"status_res": st, "affected_res": aff, "impact_res": imp}
+    graph_data = {"status_res": ens if isinstance(ens, dict) and ens.get("provider") else st, "affected_res": aff, "impact_res": imp}
     checked = codegraph_brief.render_brief_checked(graph_data, role=role, root=root, max_lines=45, max_bytes=4096)
     text = (checked or {}).get("text") or ""
     if text:
