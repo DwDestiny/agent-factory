@@ -3,7 +3,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, mkdirSync, accessSync, constants, readSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = process.env.FACTORY_REPO || "https://github.com/DwDestiny/agent-factory.git";
@@ -43,18 +43,30 @@ function codegraphInstalled() {
   }
   return false;
 }
+function findOnPath(name) {
+  const dirs = (process.env.PATH || "").split(delimiter);
+  for (const d of dirs) {
+    if (!d) continue;
+    const p = resolve(d, name);
+    try { accessSync(p, constants.X_OK); return p; } catch (e) { }
+  }
+  return "";
+}
 function resolveCodegraphBin() {
-  const v = spawnSync("codegraph", ["--version"], { encoding: "utf8", timeout: 3000 });
-  if (!v.error) {
-    const ver = (v.stdout || "").trim().split("\n")[0] || "unknown";
-    return { bin: "codegraph", version: ver };
+  const onPath = findOnPath("codegraph");
+  if (onPath) {
+    const v = spawnSync(onPath, ["--version"], { encoding: "utf8", timeout: 3000 });
+    if (!v.error) {
+      const ver = (v.stdout || "").trim().split("\n")[0] || "unknown";
+      return { bin: onPath, version: ver };
+    }
   }
   for (const p of codegraphFallbackBins()) {
     try {
       accessSync(p, constants.X_OK);
       const r = spawnSync(p, ["--version"], { encoding: "utf8", timeout: 3000 });
       const ver = (!r.error && (r.stdout || "").trim().split("\n")[0]) || "unknown";
-      return { bin: p, version: ver };
+      return { bin: resolve(p), version: ver };
     } catch (e) { }
   }
   return { bin: "codegraph", version: "unknown" };
@@ -87,15 +99,19 @@ function codegraphOnboardingHint() {
       else {
         const cg = resolveCodegraphBin();
         const r2 = spawnSync(cg.bin, ["install", "-y"], { stdio: "inherit" });
-        const mcpOk = r2.status === 0;
+        if (r2.error || r2.status !== 0) {
+          const why = r2.error ? r2.error.message : ("退出 " + (r2.status === null ? "异常" : r2.status));
+          console.log("codegraph install -y 失败（" + why + "）；未写入 " + join(facHomeDir(), "codegraph-configured"));
+          return;
+        }
         try {
           mkdirSync(facHomeDir(), { recursive: true });
           const configured = join(facHomeDir(), "codegraph-configured");
           const tmp = configured + ".tmp." + process.pid + "." + Date.now();
-          writeFileSync(tmp, "configured_at: " + new Date().toISOString() + "\nscope: global\ncli_version: " + cg.version + "\nmcp_installed: " + (mcpOk ? "true" : "false") + "\n");
+          writeFileSync(tmp, "configured_at: " + new Date().toISOString() + "\nscope: global\ncli_version: " + cg.version + "\nmcp_installed: true\nbin: " + resolve(cg.bin) + "\n");
           renameSync(tmp, configured);
           try { unlinkSync(join(facHomeDir(), "codegraph-declined")); } catch (e) { }
-          console.log("已写本机全局 CodeGraph 配置：" + configured + "（MCP " + (mcpOk ? "ok" : "有告警") + "）");
+          console.log("已写本机全局 CodeGraph 配置：" + configured + "（MCP ok）");
         } catch (e) { }
       }
     } else {
