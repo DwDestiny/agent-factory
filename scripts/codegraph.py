@@ -31,12 +31,31 @@ def _setting(root, key, env=None):
             k, _, val = s.partition("=")
             if k.strip() == key: return val.strip()
     return ""
+def _fac_home(env=None):
+    e = _env(env); v = str(e.get("FAC_HOME", "") or "").strip()
+    if v: return v
+    xdg = str(e.get("XDG_CONFIG_HOME", "") or "").strip()
+    if xdg: return os.path.join(xdg, "factory")
+    return os.path.join(os.path.expanduser("~"), ".config", "factory")
+def _configured_codegraph_bin(env=None):
+    try:
+        with open(os.path.join(_fac_home(env), "codegraph-configured"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                k, sep, v = line.partition(":")
+                if sep and k.strip() == "bin":
+                    p = v.strip()
+                    if p and os.path.isfile(p) and os.access(p, os.X_OK): return p
+    except OSError: pass
+    return ""
 def _bin(env, key, name):
     e = _env(env); v = str(e.get(key, "") or "").strip(); path = str(e.get("PATH", "") or "")
     if v:
         if os.path.isfile(v) and os.access(v, os.X_OK): return v
         return shutil.which(v, path=path) or ""
-    return shutil.which(name, path=path) or ""
+    found = shutil.which(name, path=path) or ""
+    if not found and key == "FAC_CODEGRAPH_BIN" and name == "codegraph":
+        found = _configured_codegraph_bin(env)
+    return found
 def _dedupe(items):
     out, seen = [], set()
     for x in items or []:
