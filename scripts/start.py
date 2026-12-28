@@ -2170,8 +2170,10 @@ def _read_codegraph_configured_bin():
                 k, sep, v = line.partition(":")
                 if sep and k.strip() == "bin":
                     p = v.strip()
-                    if p and os.path.isfile(p) and os.access(p, os.X_OK):
-                        return os.path.abspath(p)
+                    if p and os.path.isabs(p):
+                        rp = os.path.realpath(p)
+                        if os.path.isfile(rp) and os.access(rp, os.X_OK):
+                            return rp
     except OSError:
         pass
     return None
@@ -2248,7 +2250,6 @@ def _setup_codegraph_global(root):
     except OSError:
         pass
     # 当前仓本地索引
-    index_status = "跳过（非 Tier 1/2 或非 git 仓或已有 .codegraph）"
     tier = None
     try:
         import codegraph as _cg
@@ -2257,7 +2258,13 @@ def _setup_codegraph_global(root):
     except Exception:
         tier = None
     is_git = os.path.exists(os.path.join(root, ".git"))
-    if is_git and tier in (1, 2) and not os.path.isdir(os.path.join(root, ".codegraph")):
+    if not is_git:
+        index_status = "跳过（非 git 仓）"
+    elif os.path.isdir(os.path.join(root, ".codegraph")):
+        index_status = "跳过（已有 .codegraph）"
+    elif tier not in (1, 2):
+        index_status = "跳过（非 Tier 1/2）"
+    else:
         try:
             proc2 = subprocess.run([cg_bin, "init", "-y", "--local-only", "."], cwd=root, stdin=subprocess.DEVNULL)
         except OSError as e:

@@ -44,7 +44,9 @@ def _configured_codegraph_bin(env=None):
                 k, sep, v = line.partition(":")
                 if sep and k.strip() == "bin":
                     p = v.strip()
-                    if p and os.path.isfile(p) and os.access(p, os.X_OK): return p
+                    if not p or not os.path.isabs(p): continue
+                    rp = os.path.realpath(p)
+                    if os.path.isfile(rp) and os.access(rp, os.X_OK): return p
     except OSError: pass
     return ""
 def _bin(env, key, name):
