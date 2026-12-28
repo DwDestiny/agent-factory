@@ -2,6 +2,18 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.15.0 · 2026-12-28
+
+> 正式版（用户批准提前转，原话「直接推一个正式版把」「别等了，塞进去加紧发版吧」，跳过 3 天测试观察期）：整合 0.15.0-beta.1 ～ 0.15.0-beta.3 全部能力、本机全局一次授权 CodeGraph 配置、默认异族优先不空等审验调度（FAC_CROSS_FAMILY=prefer|strict）及三路发版前体验安全收口。感谢社区贡献者 [@Pidan0](https://github.com/Pidan0)（PR #189、#190、#191、#192 与 #71）。
+
+- **审验默认异族优先不空等（`FAC_CROSS_FAMILY=prefer|strict`，PR `#235`）**：异族立即可用优先派异族，冷却/停派/并发满/近限流/试跑锁/放不下时 0 秒启用同家独立新会话并标「同家验收」（点名审验 `#200` 与高风险合并用户原话红线不变，`FAC_CROSS_FAMILY=strict` 可按项目/全局切回严格等待）；修复 `fac accept` 同家替补跳过并发满与额度停派引擎。
+- **可选代码知识图谱（`codegraph` v1.6.7 + `spannercg`）与本机全局一次授权引导**：三级画像选档平滑降级、worktree 索引隔离与同步后新鲜度简报（默认超时 10s）、增量 CI 与 L1→L2/L3 单调扩面、`fac split --graph` 符号耦合预警、脱敏 ≤45 行调用链简报（静态前缀 SHA256 恒等、主桶 0 增长）；新增 `fac start --setup-codegraph` / `--decline-codegraph` 与 `install.mjs` 全局一次授权配置（写 `<FAC_HOME>/codegraph-configured` 并强制 `bin:` 绝对路径校验）。
+- **拆活硬闸、健康度守卫与升版对齐（感谢 `@Pidan0`，PR `#189`～`#192`，关 `#181`、`#187`、`#188` 第一层）**；
+- **开放控制协议 `#150` Phase 2**（`fac proto --unix` 多连接 UDS 与 `--http` 环回 Token/Origin 校验 SSE）；
+- **GitHub 私有中转仓与新手强引导（PR `#71`、`#194`）**（1 项目 = 1 主控会话、`fac start --status`、`fac tidy` 三档工作树审计）；
+- **远端通道/配额韧性与双平台 CI 治理**（SSH mux 自愈、免费阶梯冷却与原子单飞、等额度重探异家、远端 CI 失败摘录、审验上下文摘要、单源 `skip_check.py`、巡检安全统计去噪、`.agent/skills/verify-factory` 软链、`pstep`/`pump` 拆分与 `portability.py` heredoc 拦截）；
+- **三路发版前体验安全收口（`v015-trial-cg-sec`）**：`<FAC_HOME>/codegraph-configured` 的 `bin:` 强制绝对路径防相对路径执行，细化已有 `.codegraph` 跳过提示。
+
 ## 0.15.0-beta.3 · 2026-12-28
 
 > 测试版：CodeGraph 真实 CLI 契约对齐与显式安装确认、免费引擎单飞占位与巡检安全统计去噪、远端 CI 失败摘录与沙箱上下文补齐，以及验证单源化、桶余量治理与双平台自检提速。
