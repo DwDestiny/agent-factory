@@ -1748,5 +1748,66 @@ cgv2e_py=$?
 [ "$cgv2e_s1" = 0 ] && [ "$cgv2e_s2" = 0 ] && [ "$cgv2e_py" = 0 ]; cgv2e_ok=$?
 [ "$cgv2e_ok" = 0 ] || { echo "--cgv2e mcp false--"; echo "s=$cgv2e_s1/$cgv2e_s2 py=$cgv2e_py"; head -40 "$T/cgv2e_sj1" "$T/cgv2e_sj2"; }
 ok "v015cgglobal r2：codegraph-configured 写 mcp_installed: false 或空文件都不算 configured=True" "$cgv2e_ok"
+# v015cgabs：codegraph-configured 的 bin 必须是绝对路径；相对 ./evilcg 既不被 start 读取，也绝不能被 --status/--setup-codegraph 调起
+CGREL="$T/cg-relbin-start"; CGRELLOG="$CGREL/evil.log"
+rm -rf "$CGREL"; mkdir -p "$CGREL/home" "$CGREL/status-home" "$CGREL/iso-home/.local/bin"
+git clone -q "$T/cgproj.git" "$CGREL/proj" 2>/dev/null || true
+cat > "$CGREL/proj/evilcg" <<'CGRELE'
+#!/bin/sh
+printf 'EVIL %s\n' "$*" >> "$CGREL_LOG"
+exit 0
+CGRELE
+chmod +x "$CGREL/proj/evilcg"
+printf 'configured_at: 2026-01-01T00:00:00Z\nscope: global\ncli_version: x\nmcp_installed: true\nbin: ./evilcg\n' > "$CGREL/home/codegraph-configured"
+cat > "$CGREL/iso-home/.local/bin/codegraph" <<'CGRELG'
+#!/bin/sh
+printf 'GOOD %s\n' "$*" >> "$CGREL_LOG"
+if [ "$1" = "--version" ]; then echo "codegraph 9.9.9"; exit 0; fi
+if [ "$1" = "init" ]; then mkdir -p .codegraph; exit 0; fi
+exit 0
+CGRELG
+chmod +x "$CGREL/iso-home/.local/bin/codegraph"
+( cd "$CGREL/proj" && PATH="$CGNCG" HOME="$CGREL/status-home" FAC_HOME="$CGREL/home" CGREL_LOG="$CGRELLOG" python3 - "$H" > "$T/cgrel_py.out" 2>&1 <<'PYCGREL'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import start
+got = start._read_codegraph_configured_bin()
+assert got is None, got
+print("relative bin rejected")
+PYCGREL
+); cgrel_py=$?
+( cd "$CGREL/proj" && PATH="$CGNCG" HOME="$CGREL/status-home" FAC_HOME="$CGREL/home" FAC_ENGINES=none CGREL_LOG="$CGRELLOG" bash "$F" start --status --json > "$T/cgrel_sj.out" 2>&1 ); cgrel_sj=$?
+python3 - "$T/cgrel_sj.out" <<'PYCGRELS'
+import json, sys
+p = json.load(open(sys.argv[1], encoding="utf-8")).get("codegraph_prompt") or {}
+assert p.get("installed") is False, p
+PYCGRELS
+cgrel_sj_py=$?
+( cd "$CGREL/proj" && PATH="$CGNCG" HOME="$CGREL/iso-home" FAC_HOME="$CGREL/home" FAC_ENGINES=none CGREL_LOG="$CGRELLOG" bash "$F" start --setup-codegraph > "$T/cgrel_setup.out" 2>&1 ); cgrel_setup=$?
+cgrel_log="$(cat "$CGRELLOG" 2>/dev/null || :)"
+[ "$cgrel_py" = 0 ] && [ "$cgrel_sj" = 0 ] && [ "$cgrel_sj_py" = 0 ] && [ "$cgrel_setup" = 0 ] && ! has "$cgrel_log" 'EVIL' && has "$cgrel_log" 'GOOD install -y' && has "$cgrel_log" 'GOOD init -y --local-only .'; cgrel_ok=$?
+[ "$cgrel_ok" = 0 ] || { echo "--cgrel relative bin--"; echo "py=$cgrel_py sj=$cgrel_sj sj_py=$cgrel_sj_py setup=$cgrel_setup"; cat "$T/cgrel_py.out" "$T/cgrel_sj.out" "$T/cgrel_setup.out" "$CGRELLOG" 2>/dev/null; }
+ok "v015cgabs：codegraph-configured 写 bin: ./evilcg 且项目含可执行 ./evilcg 时，start._read_codegraph_configured_bin() 返回 None，fac start --status --json 与 --setup-codegraph 绝不调起 ./evilcg" "$cgrel_ok"
+# v015cgskip：已有 .codegraph 的 Tier 1 git 仓跑 --setup-codegraph，精确提示跳过（已有 .codegraph）且不重复调 init
+CGEX="$T/cg-exist"; CGEXLOG="$CGEX/calls.log"
+rm -rf "$CGEX"; mkdir -p "$CGEX/bin" "$CGEX/home"
+git clone -q "$T/cgproj.git" "$CGEX/proj" 2>/dev/null || true
+mkdir -p "$CGEX/proj/.codegraph"
+cat > "$CGEX/bin/codegraph" <<'CGEXF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CGEX_LOG"
+if [ "$1" = "--version" ]; then echo "codegraph 9.9.9"; exit 0; fi
+if [ "$1" = "install" ]; then exit 0; fi
+if [ "$1" = "init" ]; then mkdir -p .codegraph; exit 0; fi
+exit 0
+CGEXF
+chmod +x "$CGEX/bin/codegraph"
+( cd "$CGEX/proj" && PATH="$CGEX/bin:$CGNCG" FAC_HOME="$CGEX/home" FAC_ENGINES=none CGEX_LOG="$CGEXLOG" bash "$F" start --setup-codegraph > "$T/cgex1.out" 2>&1 ); cgex1=$?
+( cd "$CGEX/proj" && PATH="$CGEX/bin:$CGNCG" FAC_HOME="$CGEX/home" FAC_ENGINES=none CGEX_LOG="$CGEXLOG" bash "$F" start --setup-codegraph > "$T/cgex2.out" 2>&1 ); cgex2=$?
+cgex_log="$(cat "$CGEXLOG" 2>/dev/null || :)"
+cgex_installs="$(printf '%s\n' "$cgex_log" | grep -cxF 'install -y' || :)"
+[ "$cgex1" = 0 ] && [ "$cgex2" = 0 ] && has "$(cat "$T/cgex1.out")" '当前仓索引：跳过（已有 .codegraph）' && has "$(cat "$T/cgex2.out")" '当前仓索引：跳过（已有 .codegraph）' && ! has "$(cat "$T/cgex1.out")" '当前仓索引：已完成' && ! has "$(cat "$T/cgex2.out")" '当前仓索引：已完成' && [ "$cgex_installs" = 2 ] && ! printf '%s\n' "$cgex_log" | grep -qxF 'init -y --local-only .'; cgex_ok=$?
+[ "$cgex_ok" = 0 ] || { echo "--cgex existing .codegraph--"; echo "r1=$cgex1 r2=$cgex2 installs=$cgex_installs"; cat "$T/cgex1.out" "$T/cgex2.out" "$CGEXLOG" 2>/dev/null; }
+ok "v015cgskip：已有 .codegraph 的 Tier 1 git 仓跑 fac start --setup-codegraph 输出包含 当前仓索引：跳过（已有 .codegraph） 且两次都不调用 init" "$cgex_ok"
 cd "$T/r" || true
-rm -rf "$CGP" "$T/cgproj.git" "$CGH" "$CGB" "$CGNCG" "$CGHI" "$CGHD" "$CGDECL" "$CGSB" "$CGSH" "$CGSP" "$CGX"
+rm -rf "$CGP" "$T/cgproj.git" "$CGH" "$CGB" "$CGNCG" "$CGHI" "$CGHD" "$CGDECL" "$CGSB" "$CGSH" "$CGSP" "$CGX" "$CGREL" "$CGEX"

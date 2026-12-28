@@ -427,6 +427,57 @@ def s_v167_cycles():
     assert junk["ok"] is False and junk["provider"] == "none" and "合法 JSON" in junk["degraded_reason"], junk
     return "cycles 退出码 1 的合法 cycles JSON 仍 ok=True 并保留环；退出码 2、非法 JSON 仍降级 ok=False"
 
+def s_configured_bin_abs():
+    # 负向核对：撤掉 codegraph.py 的 os.path.isabs(p) 后，下面项目内 ./evilcg 会被 _configured_codegraph_bin/status 调起（marker 出现），这条必红
+    use()
+    root = repo("cg-relbin", {("m%02d.py" % i): "def f():\n    return %d\n" % i for i in range(60)})
+    marker = os.path.join(T, "cg-relbin-evil.called")
+    for p in (marker,):
+        try: os.unlink(p)
+        except OSError: pass
+    evil = "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\nexit 0\n" % marker
+    for path in (os.path.join(root, "evilcg"), os.path.join(T, "evilcg")):
+        with open(path, "w", encoding="utf-8") as f: f.write(evil)
+        os.chmod(path, 0o755)
+    home = os.path.join(T, "cg-relbin-home"); os.makedirs(home, exist_ok=True)
+    cfg = os.path.join(home, "codegraph-configured")
+    def write_cfg(binval):
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write("configured_at: 2026-01-01T00:00:00Z\nscope: global\ncli_version: x\nmcp_installed: true\nbin: %s\n" % binval)
+    nopath = os.path.join(T, "cg-relbin-nocg"); os.makedirs(nopath, exist_ok=True)
+    seen = set()
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        d = os.path.abspath(d) if d else d
+        if not d or not os.path.isdir(d): continue
+        for fn in os.listdir(d):
+            if fn in ("codegraph", "spannercg") or fn in seen: continue
+            src = os.path.join(d, fn)
+            if os.path.isfile(src) and os.access(src, os.X_OK):
+                try: os.symlink(src, os.path.join(nopath, fn))
+                except OSError: pass
+                seen.add(fn)
+    old_cwd, old_path, old_home = os.getcwd(), os.environ.get("PATH", ""), os.environ.get("FAC_HOME")
+    os.environ["PATH"] = nopath
+    os.environ["FAC_HOME"] = home
+    try:
+        os.chdir(root)
+        for badbin in ("./evilcg", "evilcg", "../evilcg"):
+            write_cfg(badbin)
+            assert codegraph._configured_codegraph_bin() == "", badbin
+            codegraph.status(root)
+            assert not os.path.exists(marker), (badbin, open(marker, encoding="utf-8").read() if os.path.exists(marker) else "")
+        good = os.path.join(BIN, "codegraph")
+        write_cfg(good)
+        assert codegraph._configured_codegraph_bin() == good, codegraph._configured_codegraph_bin()
+        st = codegraph.status(root)
+        assert st["provider"] == "codegraph" and st["ok"], st
+    finally:
+        os.chdir(old_cwd)
+        os.environ["PATH"] = old_path
+        if old_home is None: os.environ.pop("FAC_HOME", None)
+        else: os.environ["FAC_HOME"] = old_home
+    return "相对 bin（./evilcg、evilcg、../evilcg）均拒绝且 ./evilcg 零执行；绝对路径 bin 正常识别并出 provider=codegraph"
+
 CHECKS = [
     ("项目画像分级：小仓/纯 Shell 仓 Tier 3 零落盘，大仓选 Tier 1", s_tier),
     ("FAC_CODEGRAPH=off：五个入口都退 provider=none，零子进程", s_off),
@@ -446,6 +497,7 @@ CHECKS = [
     ("真实 v1.6.7 affected：逐行文件 stdin + affectedTests", s_v167_affected),
     ("真实 v1.6.7 impact：-f 路径调用与 ID 边还原", s_v167_impact),
     ("真实 v1.6.7 cycles：退 1 保留环，退 2/坏 JSON 降级", s_v167_cycles),
+    ("codegraph-configured bin 必须绝对路径：相对路径拒执行、绝对路径正常识别", s_configured_bin_abs),
 ]
 for label, fn in CHECKS:
     try:
