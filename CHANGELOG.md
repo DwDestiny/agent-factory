@@ -2,6 +2,27 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.15.0-beta.3 · 2026-12-28
+
+> 测试版：CodeGraph 真实 CLI 契约对齐与显式安装确认、免费引擎单飞占位与巡检安全统计去噪、远端 CI 失败摘录与沙箱上下文补齐，以及验证单源化、桶余量治理与双平台自检提速。
+
+- **CodeGraph 真实 CLI 对齐与显式安装确认（PR `#229`）**：
+  - `scripts/codegraph.py` 与 `scripts/codegraph_brief.py` 对齐真实 `colbymchenry/codegraph` v1.6.7 契约（`status --json` 识别 `pendingChanges`/`worktreeMismatch`/`rebuildInProgress`/`index.state`、`ensure_worktree_index` 首次建库先走 `codegraph init -y --local-only`、`affected --stdin` 改喂逐行相对路径并合并 `affectedTests`、`impact` 查文件按 `-f <path> --json <basename>` 还原 `definitions[].edges` 节点 ID、`cycles --json` 接受检出环依赖的退出码 `1` 与合法 JSON），同步补齐 `scripts/selfcheck/codegraph.sh`、`scripts/selfcheck/flow.sh` 离线回归与 `assets/examples/codegraph-setup.md` 安装命令；
+  - 消除 CodeGraph 静默降级：`scripts/install.mjs` 新增未装 CLI 时的交互 `[y/N]` 确认与非交互双语安装说明、`scripts/start.py` 与 `references/start.md` 在 `fac start`/`--status`/`--json` 输出 `codegraph_prompt`（交互三选一支持立即安装或写入 `<FAC_HOME>/codegraph-declined` 免打扰，非交互/AI 主控打印 `【可选增强待确认】`）、`scripts/fac` 的 `fac health`/`--json` 同步非阻断提示，并在 `scripts/selfcheck/install.sh` 与 `scripts/selfcheck/cli_health.sh` 补离线正反向回归。
+- **远端 CI 诊断、沙箱上下文、调度与巡检去噪（PR `#220`、`#221`、`#223`、`#229`）**：
+  - `scripts/pump.py` 新增 `ci_extract_failure_excerpt()`（`CI_TAIL_LINES=30`，统一 `_GHA_PREFIX_RE`）：远端 CI 失败日志优先保留 `没过 `、`没过:`、`-- ac ... --`、`##[error]`、Traceback 与异常行，排除 `过 ` 与 `0 failed` 误匹配，多作业轮转分桶并附截断提示，短日志（`<= CI_LOG_LINES`）完整保留；同步清理 `scripts/selfcheck/autocheck.sh` 绿测标题里的字面错误注解避免 GitHub Actions 误挂红叉；
+  - `scripts/pump.py` 新增 `brief_task_summary()`：派生审验与返工任务书（`gen_brief()` / `write_rework()`）时自动内嵌脱敏后的作者任务摘要（起因/要做）与未过步骤的审查/验收结论，远程无 `_tmp/factory` 沙箱不再缺上下文；
+  - `scripts/patrol.py` 的 `_security_burst_count` 去掉文件名通配词 `"gate"`（不再误扫 `scripts/fac` 写出的全新检出测试日志 `gate-*.log` 与 `ui-gate*.log`），且对 `.tsv`（如 `blocked.tsv`）仅核对闸门列与附加说明列、不核对第 3 列作业/分支名，消除正常合入后触发假 `security_burst` 与 `巡检阻塞` 叫醒（同步补齐 `scripts/selfcheck/dloop.sh` 正反向回归与 `.agents/skills/verify-factory/features/patrol.md` 口径）。
+  - `scripts/quota.py` 与 `scripts/pump.py` 修复免费引擎 `solo-trial` 三重自锁：`try_start` 中 `max_n` 前移至选人前且未落地退出时通过 `release_free_solo()` 释放己方占位；`_free_trial_succeeded_since()` 跨项目共享 `<FAC_HOME>/free-streak/<eng>.ok`（`note_free_solo_ok()` 忽略 `start-m2` 探针）；全员受阻存在短 `solo` 候选时不误回退长冷却引擎（`WAIT_STALL_KINDS` 纳入 `"solo"`），并在 `scripts/selfcheck/pick.sh` 补 3 组回归。
+- **验证单源化、常设规则口径与桶余量治理（PR `#220`、`#221`）**：
+  - 新增纯标准库单一真源 `scripts/skip_check.py`，统一承接 `scripts/fac` 的 `hold_skips()` 与 `.agents/skills/verify-factory/ctl` 的 `check-skip`，消除双份跳过项核对漂移并在 `scripts/selfcheck/gates2b.sh` 补齐正反向回归；
+  - 统一 `assets/templates/header.md`、`scripts/engines/safety-header.md`、`assets/craft/test.md` 与 `assets/templates/brief-author.md` 的测试范围口径（工人按任务书判据跑对应范围 1 遍，全量回归留给 CI）；
+  - 零信息损失精简 `references/plan/*.md` 与 `assets/templates/plan/*.md`（`plan` 桶 `15,959 B → 14,784 B`，净缩减 `1,175 B`，距 `16,000 B` 上限余量 `1,216 B`），并在 `.factory/brief-check.sh` 抽离 `_territory_buckets()` 统一主桶与 `plan` 桶分类、新增 `plan` 桶 `<500 B` 余量预警、在 `scripts/selfcheck/cli_health.sh` 补齐主桶非空转实测夹具。
+- **双平台 CI 提速、自检去抖与验证地图对齐（PR `#220`、`#221`、`#222`、`#223`）**：
+  - 将慢分片 `scripts/selfcheck/pstep.sh`（76 项断言）拆为 `scripts/selfcheck/pstep.sh`（24 项）与 `scripts/selfcheck/pstep_b.sh`（52 项，公共无断言夹具抽入 `scripts/selfcheck/pstep_lib.sh` 并在 `scripts/selfcheck/partition.py` 列入 `INTERNAL`、`scripts/selfcheck/common.sh` 登记第 41 片），显著压缩 macOS CI 单片耗时；`scripts/selfcheck/cli_health.sh` 与 `scripts/selfcheck/pstep_b.sh` 改为动态读取 `common.sh` 估时，消除字面估时硬编码脆断；
+  - 修复 `scripts/selfcheck/ci.sh` 三处 `watch` 用例在慢机 macOS 上的竞态抖动，以及 `scripts/selfcheck/text.sh` `root_ok()` 在非 git 目录（如源码压缩包）误报只读参考目录已跟踪的问题；
+  - 同步修正 `.agents/skills/verify-factory/features/` 下 12 份功能地图的夹具操作与口径细节（含 `fulltest` r11 与巡园 #43/#44 发现项）。
+
 ## 0.15.0-beta.2 · 2026-12-27
 
 > 测试版：远程通道与配额调度韧性、审验回执与 CI 归档稳定化、跨平台门禁与巡园基建加固，以及主桶零信息损失瘦身。
