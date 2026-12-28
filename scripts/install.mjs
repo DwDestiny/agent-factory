@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Input: --codex、--antigravity、--beta、--demo、--help（可选）。Output: 装到对应主管的 skills/factory；--demo 本地试玩；--help 用法。Pos: npx 入口；已装过就交给 update.sh。不覆盖别人的目录。
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, mkdirSync, accessSync, constants } from "node:fs";
+import { existsSync, lstatSync, readFileSync, mkdirSync, accessSync, constants, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,50 @@ import { fileURLToPath } from "node:url";
 const REPO = process.env.FACTORY_REPO || "https://github.com/DwDestiny/agent-factory.git";
 const args = process.argv.slice(2);
 const die = (m) => { console.error(m); process.exit(1); };
+const CODEGRAPH_INSTALL = "curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh";
+const CODEGRAPH_NPM = "npm i -g @colbymchenry/codegraph";
+function readLineFromStdin() {
+  const bytes = [];
+  const buf = Buffer.alloc(1);
+  for (;;) {
+    let n = 0;
+    try { n = readSync(0, buf, 0, 1, null); }
+    catch (e) { if (e && (e.code === "EAGAIN" || e.code === "EINTR")) continue; return ""; }
+    if (!n) break;
+    if (buf[0] === 10 || buf[0] === 13) break;
+    bytes.push(buf[0]);
+  }
+  return Buffer.from(bytes).toString("utf8").trim();
+}
+function codegraphOnboardingHint() {
+  try {
+    const ver = spawnSync("codegraph", ["--version"], { stdio: "ignore", timeout: 3000 });
+    if (!ver.error || ver.error.code !== "ENOENT") return;   // 已安装或探测非缺命令：静默
+    const zh = "可选增强：CodeGraph 是 100% 本地免费开源（MIT）代码知识图谱，可给工人注入调用链简报、拆活符号耦合预警与增量测试扩面。";
+    const en = "Optional enhancement: CodeGraph is a 100% local, free, open-source (MIT) code knowledge graph for call-chain briefs, symbol coupling warnings, and incremental test scoping.";
+    const cmds = "安装 / Install: " + CODEGRAPH_INSTALL + " 或 / or " + CODEGRAPH_NPM;
+    const off = "暂不启用 / Disable: FAC_CODEGRAPH=off";
+    const interactive = process.stdin.isTTY && process.stdout.isTTY && process.env.FAC_NONINTERACTIVE !== "1" && process.env.FAC_INSTALL_CODEGRAPH !== "0";
+    if (!interactive) {
+      console.log("\n" + zh + "\n" + en + "\n" + cmds + "\n" + off);
+      return;
+    }
+    console.log("\n" + zh + "\n" + en);
+    process.stdout.write("是否现在下载安装本地 CodeGraph CLI？Install local CodeGraph CLI now? [y/N] ");
+    const answer = readLineFromStdin().toLowerCase();
+    if (answer === "y" || answer === "yes") {
+      const curl = spawnSync("curl", ["--version"], { stdio: "ignore", timeout: 3000 });
+      if (curl.error && curl.error.code === "ENOENT") {
+        console.log("没找到 curl，请改用：" + CODEGRAPH_NPM);
+        return;
+      }
+      const r = spawnSync("sh", ["-c", CODEGRAPH_INSTALL], { stdio: "inherit" });
+      if (r.status !== 0) console.log("安装脚本退出 " + (r.status === null ? "异常" : r.status) + "；可改用：" + CODEGRAPH_NPM);
+    } else {
+      console.log("未安装。以后要装可运行：\n  " + CODEGRAPH_INSTALL + "\n  " + CODEGRAPH_NPM);
+    }
+  } catch { }
+}
 function ghOnboardingHint() {
   try {
     const loginHint = "提示：缺 GitHub CLI（gh）或尚未登录；首次 GitHub 中转需要私有仓权限，请运行 gh auth login -s repo。Hint: GitHub CLI (gh) is missing or not signed in; run gh auth login -s repo so the first GitHub relay can create a private repo.";
@@ -111,3 +155,4 @@ if (shared) {
   console.log("装好了 Installed: " + tag + "\n" + dest + "\n\n在你的项目里打开 Claude Code，说：开工厂。我想做一个……\nOpen Claude Code in your project and type: /factory I want to build…");
 }
 ghOnboardingHint();
+codegraphOnboardingHint();

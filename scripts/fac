@@ -3534,6 +3534,24 @@ print("%d %d" % (hi,pend))' "$CFG" 2>/dev/null || :)"
   fi
   printf 'meta\tbase\t%s\n' "$(ui_clean "$BASE")" >> "$ui_tmp"
   printf 'meta\troot\t%s\n' "$(ui_clean "$ROOT")" >> "$ui_tmp"
+  # CodeGraph 可选增强提示（只读）：Tier 1/2、未关 FAC_CODEGRAPH、缺 codegraph CLI 且未记 codegraph-declined 时才提示
+  cgp_out="$(python3 - "$HERE" "$ROOT" <<'PYCG'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+try:
+    import start
+    p = start._codegraph_prompt(sys.argv[2])
+except Exception as e:
+    p = {"needed": False, "reason": "代码图谱画像探测失败：%s" % str(e)[:160]}
+print(json.dumps(p, ensure_ascii=False, sort_keys=True))
+if p.get("needed"):
+    print("【可选增强待确认】项目画像为 Tier %s，未安装 codegraph CLI：CodeGraph 是 100%% 本地免费开源（MIT）代码知识图谱，可给工人注入调用链简报、拆活符号耦合预警与增量测试扩面；安装：%s（或 %s）；暂不启用：FAC_CODEGRAPH=off，或写 %s 不再提示" % (p.get("tier"), p.get("install_cmd"), p.get("npm_cmd"), p.get("decline_file")))
+PYCG
+)"
+  cgp_json="$(printf '%s\n' "$cgp_out" | sed -n '1p')"
+  [ -n "$cgp_json" ] || cgp_json='{"needed": false}'
+  cgp_hint="$(printf '%s\n' "$cgp_out" | sed -n '2p')"
+  [ -z "$cgp_hint" ] || ui_emit res yellow "$cgp_hint"
   arch_n=0
   for ah in "$FD"/holds/archive/*; do
     [ -f "$ah" ] || continue; [ -L "$ah" ] && continue
@@ -3660,9 +3678,15 @@ except ValueError:
 if isinstance(d, dict):
     d["in_linked_worktree"] = sys.argv[1] == "1"
     d["main_checkout"] = sys.argv[2]
+    try:
+        cgp = json.loads(sys.argv[3])
+        if isinstance(cgp, dict):
+            d["codegraph_prompt"] = cgp
+    except Exception:
+        pass
     sys.stdout.write(json.dumps(d, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 else:
-    sys.stdout.write(raw)' "$h_linked" "$h_main"
+    sys.stdout.write(raw)' "$h_linked" "$h_main" "$cgp_json"
   elif [ "$h_full" = 1 ]; then
     if [ "$bad" = 1 ]; then python3 "$HERE/cli_ui.py" render --full --bad < "$ui_tmp"; else python3 "$HERE/cli_ui.py" render --full < "$ui_tmp"; fi
   else
