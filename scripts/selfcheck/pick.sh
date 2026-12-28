@@ -3585,3 +3585,43 @@ has "$p51" 'prefer launched pi True True True' && has "$p51" 'strict waiting Tru
   && has "$p51" 'uiask waiting True True True False' && has "$p51" 'residue True True' && has "$p51" 'flagged True True'; b=$?
 [ "$a$b" = 00 ] || { echo "--51 a=$a b=$b--"; echo "$p51"; }
 ok "pump 放置满即时回退：prefer 下异族放不下立刻试同家并启动、spec 标记跨家回退且 launch 带 FAC_CROSS_FAMILY_FALLBACK=1，strict 留队报放不下，UI_ASK 绝不回退，launch 清残留 $a$b" $(( a | b ))
+
+# 52. has_alternative 点名审验 vs 未点名（默认 prefer）：三独立家族 enga engb engc，作者 engc、engb 冷却 600 秒；
+#     带点名 引擎：enga 的验收任务书绝不回退作者 engc，返回空等 engb；未点名验收照常 0 秒回退健康同家 engc；
+#     清掉 engb 冷却后点名验收立即返回 engb；全池单家族 fam1/fam2（# 同一家：famA）点名 引擎：fam1 时姐妹 fam2 照常可用
+#     （负向核对：撤掉 no_single_fallback=pinned_judge 后点名审验会误返作者 engc，pinned 变 'engc'，必红；
+#       后置同家检查在 prefer 下不看 pinned_judge，点名审验也误返 engc，红；单家族被一起拦掉返回空，single 变 ''，红）
+D52="$T/altprefer52"; DH52="$D52/h"; DR52="$D52/r"
+mkdir -p "$DH52/engines" "$DH52/cooldown" "$DH52/quota" "$DR52/_tmp/factory"
+for e52 in enga engb engc; do printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$DH52/engines/$e52"; done
+for e52 in fam1 fam2; do printf '#!/usr/bin/env bash\n# 同一家：famA\necho 0 > "$3/rc"\n' > "$DH52/engines/$e52"; done
+chmod +x "$DH52/engines/"*
+alt52="$(FAC_HOME="$DH52" python3 - "$H" "$D52" <<'PY52'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import quota
+D = sys.argv[2]; root = os.path.join(D, "r"); home = os.environ["FAC_HOME"]
+now = time.time()
+os.environ.pop("FAC_CROSS_FAMILY", None)
+os.environ.pop("FAC_AUTHOR", None)
+cd = os.path.join(home, "cooldown")
+pinned = os.path.join(D, "pinned.md")
+unpinned = os.path.join(D, "unpinned.md")
+single = os.path.join(D, "single.md")
+open(pinned, "w", encoding="utf-8").write("角色：验收\n引擎：enga 自检\n改动作者：engc\n\n# 验\n")
+open(unpinned, "w", encoding="utf-8").write("角色：验收\n改动作者：engc\n\n# 验\n")
+open(single, "w", encoding="utf-8").write("角色：验收\n引擎：fam1 自检\n改动作者：fam1\n\n# 验\n")
+os.environ["FAC_ENGINES"] = "enga engb engc"
+open(os.path.join(cd, "engb"), "w", encoding="utf-8").write("%d 额度用完\n" % int(now + 600))
+print("pinned", repr(quota.has_alternative(root, "验收", "enga", brief=pinned)))
+print("unpinned", repr(quota.has_alternative(root, "验收", "enga", brief=unpinned)))
+os.remove(os.path.join(cd, "engb"))
+print("recovered", repr(quota.has_alternative(root, "验收", "enga", brief=pinned)))
+os.environ["FAC_ENGINES"] = "fam1 fam2"
+print("single", repr(quota.has_alternative(root, "验收", "fam1", brief=single)))
+PY52
+)"; a=$?
+has "$alt52" "pinned ''" && has "$alt52" "unpinned 'engc'" && has "$alt52" "recovered 'engb'" && has "$alt52" "single 'fam2'"; b=$?
+rm -rf "$D52"
+[ "$a$b" = 00 ] || { echo "--52 a=$a b=$b--"; echo "$alt52"; }
+ok "has_alternative 点名审验不回退作者家：默认 prefer 下三家族点名 enga 遇 engb 冷却返回空（不弹作者 engc），未点名照常回退 engc，engb 恢复即切 engb；单家族点名 fam1 姐妹 fam2 照常可用 $a$b" $(( a | b ))
