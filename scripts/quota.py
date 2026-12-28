@@ -2136,7 +2136,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     blockfams = set(notfams) | authfams
     cand = [g for g in all_names if places.family(g) not in blockfams and g not in blockfams and g not in ex_set]
     eff_authfams = set(authfams)
-    if not cand and authfams and not (notfams - authfams) and not no_single_fallback:
+    # 审验点名按 #200 单家族机器照旧允许同家新会话；no_single_fallback 只拦多家族回退作者家
+    if not cand and authfams and not (notfams - authfams) and (not no_single_fallback or role in JUDGE_ROLES):
         fams = {places.family(g) for g in all_names}
         if len(fams) == 1:
             cand = [g for g in all_names if g not in ex_set]
@@ -2758,10 +2759,12 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
     理由写“只有那家能做”的不换。候选还要经 engine_block_line 核一遍：冷却（含工人故障冷却）、100% 与
     停派线（缺省 95%）、并发满都不算能立即接活，返回空串，免得把另一家同样在歇的当替代者反复退 75；
     警示线（缺省 85%）只让同档排序降权、从不当成“接不了”。
-    审查/验收仍受作者组与长冷却回退同一套规则约束，绝不把作者家族塞给审验。"""
+    未点名审验遵循 FAC_CROSS_FAMILY=prefer|strict（默认 prefer 下异族暂不可用 0 秒回退健康同家）；
+    点名审验（任务书写了 引擎：）按 #200 绝不回退作者家（单家族机器除外）。"""
     meta = _brief_meta(brief) if brief else {}
     if "只有那家能做" in (meta.get("reason") or ""):
         return ""
+    pinned_judge = bool(role in JUDGE_ROLES and meta.get("engine"))
     auths = []
     if role in JUDGE_ROLES:
         extra = (meta.get("author") or "") + " " + (os.environ.get("FAC_AUTHOR") or "")
@@ -2770,6 +2773,7 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
     res = select_engine(root, role, typ=typ or meta.get("type", ""), nots=nots, authors=auths,
                         priority=priority or meta.get("priority", False),
                         job_thing=_thing_of(job) if job else "", exclude_engines=[engine],
+                        no_single_fallback=pinned_judge,
                         estimate_lines=meta.get("estimate_lines"), rework=meta.get("rework", False))
     alt = res.get("engine") or ""
     if not alt or alt == engine:
@@ -2783,12 +2787,14 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
     if role in JUDGE_ROLES:
         authfams = {places.family(x) for x in auths if x}
         if places.family(alt) in authfams:
-            if cross_family_mode(root) != "strict":
-                return alt   # prefer：select_engine 给出的健康同家候选直接放行
-            # strict：同家替派只在单家族或异族全长冷却允许同家审验时发生；否则绝不把作者家族塞给审验
             fams = {places.family(g) for g in list_engines() if g}
-            if len(fams) > 1 and not _long_cooldown_fallback_on():
-                return ""
+            if pinned_judge:
+                if len(fams) > 1:
+                    return ""   # 点名审验即使在 prefer 下也绝不把作者家族塞给审验（单家族机器除外）
+            elif cross_family_mode(root) != "strict":
+                return alt   # 未点名 prefer：select_engine 给出的健康同家候选直接放行
+            elif len(fams) > 1 and not _long_cooldown_fallback_on():
+                return ""   # strict：同家替派只在单家族或异族全长冷却允许同家审验时发生
     return alt
 
 
