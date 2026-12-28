@@ -3,34 +3,78 @@ echo "== 代码知识图谱双后端与集成自检（codegraph）"
 # 探针直接 import scripts/ 里的图谱模块和接入方（impact、impact_chains、flow、places）；repo-check.py 是整份脚本，探针起子进程跑。
 cat > "$T/cgbin-codegraph" <<'PY'
 #!/usr/bin/env python3
-# 假 codegraph / 假 spannercg 共用这一份：认 status / sync / affected / impact / cycles。行为由环境变量给：
+# 假 codegraph / 假 spannercg 共用这一份：认 status / init / sync / affected / impact / cycles。行为由环境变量给：
 #   CG_FAKE=good 正常（缺省）、bad 一律退 3、slow 睡 8 秒；CG_FAKE_OUT 是一份 JSON 文件，里面的键并进每次的输出。
+#   CG_FAKE_SHAPE=v167 模拟真实 codegraph v1.6.7 契约：status 出 pendingChanges/index；有 init；
+#   affected/impact/cycles 不带新鲜度字段；cycles 退 1。CG_FAKE_RECORD 记 stdin/argv；CG_FAKE_CYCLES=rc2|badjson 反向降级。
 import json, os, subprocess, sys, time
 name = os.path.basename(sys.argv[0]); a = sys.argv[1:]; mode = os.environ.get("CG_FAKE", "good")
+v167 = os.environ.get("CG_FAKE_SHAPE") == "v167"
 if mode == "slow":
     time.sleep(8); print("fake %s 太慢" % name, file=sys.stderr); sys.exit(1)
 if mode == "bad":
     print("fake %s 坏了" % name, file=sys.stderr); sys.exit(3)
 head = subprocess.run(["git", "rev-parse", "HEAD"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.decode().strip()
-def out(d):
-    base = {"ok": True, "indexedCommit": head, "complete": True, "edges": []}
+def out(d, with_state=True):
+    if v167:
+        base = {"ok": True, "pendingChanges": {"added": 0, "modified": 0, "removed": 0}, "worktreeMismatch": None,
+                "rebuildInProgress": False, "index": {"state": "complete", "filesNeedingReindex": 0}} if with_state else {"ok": True}
+    else:
+        base = {"ok": True, "indexedCommit": head, "complete": True, "edges": []}
     base.update(d)
     if os.environ.get("CG_FAKE_OUT"):
         with open(os.environ["CG_FAKE_OUT"], encoding="utf-8") as f: base.update(json.load(f))
     print(json.dumps(base))
+def rec(data):
+    p = os.environ.get("CG_FAKE_RECORD")
+    if p:
+        with open(p, "a", encoding="utf-8") as f: f.write(data)
 if a[:1] == ["status"]: out({})
+elif a[:1] == ["init"]:
+    if not v167:
+        print("假 %s 不认识 %s" % (name, a), file=sys.stderr); sys.exit(2)
+    os.makedirs(".codegraph", exist_ok=True)
+    with open(".codegraph/.init-calls", "a", encoding="utf-8") as f: f.write(" ".join(a) + "\n")
+    with open(".codegraph/.calls", "a", encoding="utf-8") as f: f.write("init\n")
+    print(json.dumps({"ok": True}))
 elif a[:1] == ["sync"]:
     os.makedirs(".codegraph", exist_ok=True)
+    if v167:
+        with open(".codegraph/.calls", "a", encoding="utf-8") as f: f.write("sync\n")
     with open(".codegraph/.sync-cwd", "w", encoding="utf-8") as f: f.write(os.getcwd())
     sys.exit(0)
 elif a[:1] == ["affected"]:
-    files = [l[6:] for l in sys.stdin.read().splitlines() if l.startswith("+++ b/")]
-    out({"covered_files": [f for f in files if f.endswith(".py")], "uncovered_files": [f for f in files if not f.endswith(".py")],
-         "tests": ["tests/test_feat_extra.py"], "cross_tier_files": [], "callers": [], "symbols": []})
+    raw = sys.stdin.read()
+    if v167:
+        rec(raw)
+        out({"affectedTests": ["tests/test_contract_extra.py"], "crossTierFiles": []}, with_state=False)
+    else:
+        lines = raw.splitlines()
+        files = [l[6:] for l in lines if l.startswith("+++ b/")]
+        if not files: files = [l.strip() for l in lines if l.strip() and not l.startswith("diff ")]
+        out({"covered_files": [f for f in files if f.endswith(".py")], "uncovered_files": [f for f in files if not f.endswith(".py")],
+             "tests": ["tests/test_feat_extra.py"], "cross_tier_files": [], "callers": [], "symbols": []})
 elif a[:1] == ["impact"]:
-    out({"nodes": a[a.index("--json") + 1:], "non_leaf_callers": [], "cross_repo_hits": []})
+    if v167:
+        rec(json.dumps(a) + "\n")
+        out({"affected": [{"id": "root-1", "name": "entry", "filePath": "src/entry.py", "startLine": 5}],
+             "definitions": [{"id": "def-1", "name": "foo", "filePath": "dir/foo.py", "startLine": 1,
+                              "affected": [{"id": "n1", "name": "bar", "filePath": "src/bar.py", "startLine": 10},
+                                           {"id": "n2", "name": "baz", "filePath": "src/baz.py", "startLine": 20}],
+                              "edges": [{"source": "n1", "target": "n2"}]}]}, with_state=False)
+    else:
+        out({"nodes": a[a.index("--json") + 1:], "non_leaf_callers": [], "cross_repo_hits": []})
 elif a[:1] == ["cycles"]:
-    out({"cycles": [["b.py", "a.py", "b.py"], "a.py -> b.py -> a.py", ["a.py", "b.py"]]})   # 三种写法转的是同一个环
+    if v167:
+        bad = os.environ.get("CG_FAKE_CYCLES", "")
+        if bad == "rc2":
+            print("fake cycles 坏了", file=sys.stderr); sys.exit(2)
+        if bad == "badjson":
+            print("not json"); sys.exit(1)
+        out({"count": 1, "cycles": [["a.py", "b.py", "a.py"]]}, with_state=False)
+        sys.exit(1)
+    else:
+        out({"cycles": [["b.py", "a.py", "b.py"], "a.py -> b.py -> a.py", ["a.py", "b.py"]]})   # 三种写法转的是同一个环
 else:
     print("假 %s 不认识 %s" % (name, a), file=sys.stderr); sys.exit(2)
 PY
@@ -79,6 +123,7 @@ CHAIN = lambda i, ps: {"id": i, "paths": ps, "contracts": [], "maps": [], "asser
 CFG = {"rules": [{"paths": ["src/feat.py"], "tests": ["tests/test_feat.py"], "features": []}], "leaf_ui_paths": ["ui/**"], "chains": [CHAIN("feat", ["src/feat.py"]), CHAIN("deploy", ["deploy/**"])]}
 CP = repo("cg-plan", {"src/feat.py": "def run():\n    return 1\n", "tests/test_feat.py": "import feat\n", "tests/test_feat_extra.py": "import json\n",
                       ".gitignore": "_tmp/\n", ".factory/impact.json": json.dumps(CFG) + "\n", "ui/x.js": "export const x = 1;\n"})
+REAL = repo("cg-real", {"src/a.py": "def foo():\n    return 1\n", "src/b.py": "import a\n", ".gitignore": "_tmp/\n"})
 
 def s_tier():
     use()
@@ -306,6 +351,82 @@ def s_keys():
     assert got == {"FAC_CODEGRAPH": "codegraph"}, got   # 项目 .factory/config 里写机器级的键，读了也不算
     return "FAC_CODEGRAPH 等 4 个归项目级，FAC_CODEGRAPH_BIN/TIMEOUT_S 与 FAC_SPANNERCG_* 归机器级；项目配置里的机器级键不生效"
 
+def s_v167_status():
+    use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167")
+    ok = codegraph.status(REAL, REAL)
+    assert ok["ok"] and ok["fresh"] is True and ok["complete"] is True and ok["degraded_reason"] == "" and ok["indexed_head"] == head(REAL), ok
+    w(T, "cg-v167-mod.json", json.dumps({"pendingChanges": {"added": 0, "modified": 1, "removed": 0}}))
+    use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167", CG_FAKE_OUT=os.path.join(T, "cg-v167-mod.json"))
+    stale = codegraph.status(REAL, REAL)
+    assert stale["ok"] and stale["fresh"] is False and stale["complete"] is False and "pendingChanges" in stale["degraded_reason"], stale
+    w(T, "cg-v167-wm.json", json.dumps({"worktreeMismatch": "x"}))
+    use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167", CG_FAKE_OUT=os.path.join(T, "cg-v167-wm.json"))
+    wm = codegraph.status(REAL, REAL)
+    assert wm["ok"] and wm["fresh"] is False and wm["complete"] is False and "worktreeMismatch" in wm["degraded_reason"], wm
+    return "真实 v1.6.7 status：pendingChanges 全零 + index.state=complete 判 fresh/complete；modified=1 或 worktreeMismatch 判不新鲜并给中文原因"
+
+def s_v167_init():
+    use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167")
+    assert not os.path.exists(os.path.join(REAL, ".codegraph"))
+    r = codegraph.ensure_worktree_index(REAL, REAL, auto_init=True)
+    assert r["ok"] and r["synced"] and r["fresh"] is True and r["degraded_reason"] == "", r
+    init_path = os.path.join(REAL, ".codegraph", ".init-calls")
+    assert os.path.isfile(init_path), "缺少 init 调用记录：" + init_path
+    init_calls = open(init_path, encoding="utf-8").read().splitlines()
+    calls = open(os.path.join(REAL, ".codegraph", ".calls"), encoding="utf-8").read().splitlines()
+    assert init_calls == ["init -y --local-only ."] and calls == ["init", "sync"], (init_calls, calls)
+    assert git(REAL, "status", "--porcelain") == "", git(REAL, "status", "--porcelain")
+    return "auto_init 在 .codegraph 缺失时先跑 codegraph init -y --local-only . 再 sync；info/exclude 隔离后工作树干净"
+
+def s_v167_affected():
+    rec = os.path.join(T, "cg-v167-affected.stdin")
+    use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167", CG_FAKE_RECORD=rec)
+    w(REAL, "src/a.py", "def foo():\n    return 2\n"); commit(REAL, "改 a")
+    uncache(REAL)
+    r = codegraph.affected(REAL, REAL, "origin/main")
+    raw = open(rec, encoding="utf-8").read()
+    assert raw == "src/a.py\n" and "diff --git" not in raw, raw
+    assert r["ok"] and r["provider"] == "codegraph" and r["fresh"] is True and r["complete"] is True and r["degraded_reason"] == "", r
+    assert r["covered_files"] == ["src/a.py"] and r["tests"] == ["tests/test_contract_extra.py"], r
+    return "affected 的 stdin 是逐行覆盖文件路径（不含 diff --git），解析 affectedTests 并靠 status 继承新鲜度"
+
+def s_v167_impact():
+    rec = os.path.join(T, "cg-v167-impact.argv")
+    use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167", CG_FAKE_RECORD=rec)
+    uncache(REAL)
+    r = codegraph.impact(REAL, ["dir/foo.py", "main_symbol"], depth=2)
+    calls = [json.loads(x) for x in open(rec, encoding="utf-8").read().splitlines()]
+    assert calls == [["impact", "--depth", "2", "-f", "dir/foo.py", "--json", "foo.py"],
+                     ["impact", "--depth", "2", "--json", "main_symbol"]], calls
+    assert r["ok"] and r["fresh"] is True and r["complete"] is True and r["degraded_reason"] == "", r
+    nodes = {(n.get("symbol"), n.get("path"), n.get("line")) for n in r["nodes"] if isinstance(n, dict)}
+    assert nodes == {("entry", "src/entry.py", 5), ("bar", "src/bar.py", 10), ("baz", "src/baz.py", 20)}, nodes
+    edges = [e for e in r["edges"] if isinstance(e, dict)]
+    assert len(edges) == 1, edges
+    e = edges[0]
+    assert (e["caller"].get("path"), e["caller"].get("symbol"), e["caller"].get("line")) == ("src/bar.py", "bar", 10), e
+    assert (e["callee"].get("path"), e["callee"].get("symbol"), e["callee"].get("line")) == ("src/baz.py", "baz", 20), e
+    brief = codegraph_brief.render_brief({"status_res": {"provider": "codegraph", "fresh": True, "complete": True},
+                                          "impact_res": {"nodes": [{"filePath": "src/entry.py", "startLine": 5, "name": "entry"}]}}, root=REAL)
+    assert "src/entry.py:5 entry" in brief, brief
+    return "impact 逐目标调用：路径传 -f <path> --json <basename>、符号不带 -f；definitions[].affected 归一化节点、edges 按 id 还原 caller/callee；简报认 filePath/startLine"
+
+def s_v167_cycles():
+    use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167")
+    uncache(REAL)
+    r = codegraph.cycles(REAL)
+    assert r["ok"] and r["provider"] == "codegraph" and r["fresh"] is True and r["complete"] is True and r["degraded_reason"] == "", r
+    assert r["cycles"] == [["a.py", "b.py", "a.py"]], r
+    use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167", CG_FAKE_CYCLES="rc2")
+    uncache(REAL)
+    bad = codegraph.cycles(REAL)
+    assert bad["ok"] is False and bad["provider"] == "none" and "失败" in bad["degraded_reason"], bad
+    use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167", CG_FAKE_CYCLES="badjson")
+    uncache(REAL)
+    junk = codegraph.cycles(REAL)
+    assert junk["ok"] is False and junk["provider"] == "none" and "合法 JSON" in junk["degraded_reason"], junk
+    return "cycles 退出码 1 的合法 cycles JSON 仍 ok=True 并保留环；退出码 2、非法 JSON 仍降级 ok=False"
+
 CHECKS = [
     ("项目画像分级：小仓/纯 Shell 仓 Tier 3 零落盘，大仓选 Tier 1", s_tier),
     ("FAC_CODEGRAPH=off：五个入口都退 provider=none，零子进程", s_off),
@@ -320,6 +441,11 @@ CHECKS = [
     ("flow 符号耦合探测：查得到边、坏 CLI/超时不谎称无耦合", s_flow),
     ("热路径不加载图谱模块", s_hotpath),
     ("配置边界：项目级与机器级键", s_keys),
+    ("真实 v1.6.7 status：pendingChanges/index 新鲜度", s_v167_status),
+    ("真实 v1.6.7 自动初始化：init -y --local-only 后 sync", s_v167_init),
+    ("真实 v1.6.7 affected：逐行文件 stdin + affectedTests", s_v167_affected),
+    ("真实 v1.6.7 impact：-f 路径调用与 ID 边还原", s_v167_impact),
+    ("真实 v1.6.7 cycles：退 1 保留环，退 2/坏 JSON 降级", s_v167_cycles),
 ]
 for label, fn in CHECKS:
     try:
