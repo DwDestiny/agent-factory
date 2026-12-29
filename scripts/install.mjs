@@ -86,6 +86,7 @@ function codegraphOnboardingHint() {
       return;
     }
     console.log("\n" + zh + "\n" + en);
+    console.log(cmds + "\n" + off);
     process.stdout.write("是否现在完成本机全局 CodeGraph 配置（安装本地 CLI + 运行 codegraph install -y 接入全局 MCP + 原子写 " + join(facHomeDir(), "codegraph-configured") + "）？Complete global CodeGraph setup now? [y/N] ");
     const answer = readLineFromStdin().toLowerCase();
     if (answer === "y" || answer === "yes") {
