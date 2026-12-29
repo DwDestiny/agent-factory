@@ -2171,7 +2171,11 @@ def _read_codegraph_configured_bin():
                 if sep and k.strip() == "bin":
                     p = v.strip()
                     if p and os.path.isabs(p):
+                        if p.startswith("/proc/self/") or p.startswith("/proc/thread-self/"):
+                            return None
                         rp = os.path.realpath(p)
+                        if rp.startswith("/proc/self/") or rp.startswith("/proc/thread-self/"):
+                            return None
                         if os.path.isfile(rp) and os.access(rp, os.X_OK):
                             return rp
     except OSError:
@@ -2323,6 +2327,54 @@ def _plan_progress(root):
     return out, lst
 
 
+def _ui_design_present(root):
+    for rel in (".factory/design", ".factory/ui.tsv", ".factory/ui-host.json"):
+        if os.path.exists(os.path.join(root, rel)):
+            return True
+    return False
+
+
+def uigate_accept_strict(root, src=None):
+    """与 scripts/fac 的 uigate_accept_strict 同一判定：FAC_UI/FAC_UI_DESIGN 未关时，显式开启或已有设计包三件之一才严格拦。"""
+    v = (os.environ.get("FAC_UI") or "").strip().lower()
+    if v in ("no", "off", "false", "0"):
+        return False
+    d = (os.environ.get("FAC_UI_DESIGN") or "").strip().lower()
+    if d in ("off", "no", "false", "0"):
+        return False
+    if d in ("on", "yes", "true", "1", "strict"):
+        return True
+    for base in (root, src):
+        if base and _ui_design_present(base):
+            return True
+    return False
+
+
+def _print_ui_migration_hint(root, as_json=False):
+    """老界面仓迁移提示：含界面文件、界面设计包三件都没有且未配 FAC_UI_DESIGN、FAC_UI 未关时给一行提示；--json 时写 stderr，不污染 stdout。"""
+    try:
+        v = (os.environ.get("FAC_UI") or "").strip().lower()
+        if v in ("no", "off", "false", "0"):
+            return
+        if _ui_design_present(root) or os.environ.get("FAC_UI_DESIGN"):
+            return
+        has_ui = False
+        for dp, dn, fn in os.walk(root):
+            if any(x in dp.split(os.sep) for x in (".git", "_tmp", ".factory", "node_modules")):
+                dn[:] = []
+                continue
+            for f in fn:
+                if f.endswith((".tsx", ".jsx", ".css", ".scss", ".html")) or (os.path.relpath(dp, root).replace(os.sep, "/").startswith("site/js") and f.endswith(".js")):
+                    has_ui = True
+                    break
+            if has_ui:
+                break
+        if has_ui:
+            print("迁移提示：老界面仓未接入 .factory/design/（界面硬闸已降级放行）：接入 .factory/design/ 启用严格闸，或设 FAC_UI_DESIGN=off 明确关闭", file=sys.stderr if as_json else sys.stdout)
+    except Exception:
+        pass
+
+
 def main(argv):
     root = os.path.abspath(os.getcwd())
     args = list(argv)
@@ -2404,6 +2456,7 @@ def main(argv):
         elif x.startswith("--auto-issue="):
             auto_issue = x.split("=", 1)[1]; i += 1
         elif x in ("-h", "--help"):
+            _print_ui_migration_hint(root, as_json=as_json)
             print("用法：fac start [--json] [--小活] [--status] [--user <用户原话>] [--auto-issue ask|auto|off] [--setup-codegraph|--decline-codegraph]")
             return 0
         else:
@@ -2421,6 +2474,7 @@ def main(argv):
         if _write_codegraph_declined(codegraph_decline_file(), "用户选择暂不启用 CodeGraph"):
             print("已记：本机全局不再提示 CodeGraph（%s）" % codegraph_decline_file())
         return 0
+    _print_ui_migration_hint(root, as_json=as_json)
     if status:
         data, first_fail = evaluate(root, tier=tier, run_expensive=False, gate_mode=True, save=False, readonly=True)
         plan_map, plan_list = _plan_progress(root)

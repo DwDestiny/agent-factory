@@ -377,6 +377,39 @@ bash "$T/skfn.sh" "$SB"; b=0
 [ -L "$SB/.agent/skills/verify-bad" ] && [ "$(readlink "$SB/.agent/skills/verify-bad")" = "../../.agents/skills/verify-bad" ] || b=1
 [ "$a$b" = 00 ]; ok "skill_links：项目内正本留在 .agents/skills/verify-*，.claude/skills 与 .agent/skills 补相对软链接；不往 \$HOME 写、不穿过指向 \$HOME 的软链接，已有的错软链接改回相对" $?
 
+# 12b. skill_links 覆盖 .agents/skills 下全部技能（不只 verify-*）；skill_links_check 核缺失/错链，保留真目录、父目录是软链接时跳过（与 skill_links 同口径）
+SC="$T/skcheck"; rm -rf "$SC"; mkdir -p "$SC/.agents/skills/verify-demo" "$SC/.agents/skills/split-demo" "$SC/.claude/skills" "$SC/.agent/skills"
+echo x > "$SC/.agents/skills/verify-demo/SKILL.md"; echo x > "$SC/.agents/skills/split-demo/SKILL.md"
+bash "$T/skfn.sh" "$SC"; a=0
+[ -L "$SC/.claude/skills/split-demo" ] && [ "$(readlink "$SC/.claude/skills/split-demo")" = "../../.agents/skills/split-demo" ] || a=1
+[ -L "$SC/.agent/skills/split-demo" ] && [ "$(readlink "$SC/.agent/skills/split-demo")" = "../../.agents/skills/split-demo" ] || a=1
+awk '/^skill_links_check\(\) \{/{on=1} on{print} on && /; \}[[:space:]]*$/{exit}' "$H/scripts/fac" > "$T/skchk.sh"
+skc() { bash -c '. "$1"; skill_links_check "$2"' _ "$T/skchk.sh" "$SC"; }
+o="$(skc 2>&1)"; b=$?
+rm -f "$SC/.claude/skills/split-demo"; o2="$(skc 2>&1)"; c=$?; has "$o2" '缺少 .claude/skills/split-demo -> ../../.agents/skills/split-demo'; c2=$?
+ln -s ../../.agents/skills/split-demo "$SC/.claude/skills/split-demo"; rm -rf "$SC/.claude/skills/verify-demo"; mkdir -p "$SC/.claude/skills/verify-demo"; echo keep > "$SC/.claude/skills/verify-demo/keep"; o3="$(skc 2>&1)"; d=$?
+rm -f "$SC/.agent/skills/split-demo"; ln -s ../wrong "$SC/.agent/skills/split-demo"; o4="$(skc 2>&1)"; e=$?; has "$o4" '缺少 .agent/skills/split-demo -> ../../.agents/skills/split-demo'; e2=$?
+rm -f "$SC/.agent/skills/split-demo"; ln -s ../../.agents/skills/split-demo "$SC/.agent/skills/split-demo"
+mv "$SC/.claude/skills" "$SC/.claude/skills.bak"; ln -s ../.agents/skills "$SC/.claude/skills"; o5="$(skc 2>&1)"; f=$?
+rm -f "$SC/.claude/skills"; mv "$SC/.claude/skills.bak" "$SC/.claude/skills"
+[ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" != 0 ] && [ "$c2" = 0 ] && [ "$d" = 0 ] && [ "$e" != 0 ] && [ "$e2" = 0 ] && [ "$f" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--skill_links_check a=$a b=$b c=$c/$c2 d=$d e=$e/$e2 f=$f--"; printf '%s\n' "$o2" "$o4"; }
+ok "skill_links 覆盖全部技能目录（split-demo 也补链）；skill_links_check 放行齐全/已存在真目录/父目录软链接，拦住缺失和错指向（${a}${b}${c}${d}${e}${f}）" $r
+
+# 12c. fac ready 软链硬闸：缺 .agent/skills/<name> 相对软链拦下；补回或 .claude/skills/<name> 是真目录时放行（与 skill_links_check 同口径）
+RG="$T/rdygate"; rm -rf "$RG" "$T/rdygate.git"; mkdir -p "$RG"; (cd "$H" && tar -c --exclude=.git --exclude=_tmp .) | tar -x -C "$RG"
+git init -q --bare "$T/rdygate.git"
+( cd "$RG" && git init -q && git checkout -q -b beta && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm init && git remote add origin "$T/rdygate.git" && git push -q origin HEAD:main HEAD:beta && git fetch -q origin )
+( cd "$RG" && rm -f .agent/skills/split-factory && git add -A && git commit -qm '缺软链' )
+ro1="$(cd "$RG" && FAC_NO_TRIAL=自检 bash "$F" ready rel 2>&1)"; rr1=$?
+( cd "$RG" && ln -s ../../.agents/skills/split-factory .agent/skills/split-factory && git add -A && git commit -qm '补软链' )
+ro2="$(cd "$RG" && FAC_NO_TRIAL=自检 bash "$F" ready rel 2>&1)"; rr2=$?
+( cd "$RG" && rm .claude/skills/split-factory && mkdir -p .claude/skills/split-factory && echo keep > .claude/skills/split-factory/keep && git add -A && git commit -qm '真目录' )
+ro3="$(cd "$RG" && FAC_NO_TRIAL=自检 bash "$F" ready rel 2>&1)"; rr3=$?
+[ "$rr1" != 0 ] && has "$ro1" '技能软链接不齐' && has "$ro1" '缺少 .agent/skills/split-factory' && ! has "$ro2" '技能软链接不齐' && ! has "$ro3" '技能软链接不齐'; r=$?
+[ "$r" = 0 ] || { echo "--fac ready 软链硬闸 rr=$rr1/$rr2/$rr3--"; printf '%s\n' "$ro1" "$ro2" "$ro3"; }
+ok "fac ready 软链硬闸：缺 .agent/skills/split-factory 相对软链拦下并点名；补回后不再拦；.claude/skills/split-factory 是已存在真目录也放行（与 skill_links 同口径）" $r
+
 # 13. fac verifier 收尾提交 skill_links 补出的相对软链接：模拟工人只提交 .agents/skills/verify-demo + .claude/skills/verify-demo，
 #     .agent/skills/verify-demo 由 skill_links 补建并显式提交；fac verifier 退出 0 后工作树干净、fac accept 不再因脏树拒派
 cat > "$EN/vdemo" <<'EVD'
