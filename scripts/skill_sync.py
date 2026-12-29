@@ -502,8 +502,8 @@ def sync(root="", wt="", brief="", skills=""):
                 raise Blocked("拒绝技能 %s：源目录软链接逃逸出 skills 目录" % name)
             real_name = os.path.basename(real)
             why = name_reason(real_name)
-            if why:
-                raise Blocked("拒绝技能 %s：源目录解引用到 %s（%s）" % (name, real_name, why))
+            if why or any(p.startswith(".") for p in os.path.relpath(real, src_root).replace(os.sep, "/").split("/")):
+                raise Blocked("拒绝技能 %s：源目录解引用到 %s（%s）" % (name, real_name, why or "隐藏路径"))
             if not os.path.isdir(real):
                 sys.stderr.write("skill_sync：跳过 %s（不是目录）\n" % name)
                 skipped_names.append(name)
