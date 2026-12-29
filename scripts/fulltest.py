@@ -880,30 +880,65 @@ _EW = r"(?<![A-Za-z])"
 # 否定优先：带这些词的一行不算执行记录，同一行里另有「过」也不算
 LINE_NEG_RE = re.compile("|".join([
     r"跳过|未跑|没跑|尚未|待完成|计划|无法|失败|不过|报错|与否|不是执行记录|not an execution record",
-    r"(?:没|没有|未|不|非|零)\s*(?:执行|通过|成功|完成|实跑|跑通|过)",
-    _EW + r"(?:FAIL(?:ED|URE)?|ERROR|SKIP(?:PED)?|TIMEOUT|TIMED\s+OUT|PENDING)(?![A-Za-z])",
-    _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*", _EW + r"exit\s+[\"']?[1-9]\d*", r"退出(?:\s*[\"']?[1-9]\d*|非\s*0)",
+    r"(?:没|没有|未|不是|并非|绝非|不|非|零)\s*(?:核验|验证|检查)?\s*(?:执行|通过|成功|完成|实跑|跑通|过)",
+    _EW + r"(?:FAIL(?:ED|URES?)?|ERRORS?|SKIP(?:PED)?|TIMEOUT|TIMED\s+OUT|PENDING)(?![A-Za-z])",
+    _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*", _EW + r"exit(?:\s+|\s*[:=：]\s*)[\"']?[1-9]\d*", r"退出(?:\s*[\"']?[1-9]\d*|非\s*0)",
     _EW + r"(?:exit|return)[_ ]?code[\"']?\s*[:=]\s*[\"']?[1-9]\d*",
     _WP + r"[\"']?(?:ok|passed|success)[\"']?\s*[:=]\s*[\"']?false" + _WN,
 ]), re.IGNORECASE)
 # 正向只认两种：机器记录（退出码 0、ok/passed/success 为 true、整词的 PASS/OK/VERIFIED），
-# 或前后都不贴汉字的中文状态词（：过、过。、：通过、全过、已实跑）——测试过程、经过、完成情况、通过邮件 这种嵌在词里的不算
+# 或前后都不贴汉字的中文状态词（：过、过。、：通过、全过、已实跑）——测试过程、经过、完成情况、通过邮件 这种嵌在词里的不算；
+# 核验通过/验证通过/检查通过 是 gate.py verify / freeze.py 的标准输出（视觉证据核验通过：…、设计冻结核验通过：…）
 LINE_POS_RE = re.compile("|".join([
-    r"退出\s*0(?!\d)", _WP + r"rc\s*[=:：]?\s*0(?!\d)", _WP + r"exit\s*0(?!\d)",
+    r"退出\s*0(?!\d)", _WP + r"rc\s*[=:：]?\s*0(?!\d)", _WP + r"exit(?:\s+|\s*[:=：]\s*)0(?!\d)",
     _WP + r"(?:exit|return)[_ ]?code[\"']?\s*[:=]\s*[\"']?0(?!\d)",
     _WP + r"[\"']?(?:ok|passed|success)[\"']?\s*[:=]\s*[\"']?true" + _WN,
     _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN,
+    r"(?:核验通过|验证通过|检查通过)(?!%s)" % _HAN,
     r"(?<!%s)(?:过|全过|已过|都过|均过|通过|已通过|全部通过|已跑|已实跑|实跑|完成|已完成|成功|跑通)(?:了)?(?!%s)" % (_HAN, _HAN),
 ]), re.IGNORECASE)
+# #238：明确无错/非结论片段先从待判副本里剔除，再走否定/正向判定；不改动原行，也不给纯片段凭空加分
+LINE_BENIGN_RES = [
+    # JSON/键值空错误字段：error/err/errors/failure/failures 为 null/none/false/""/''/{}/[]/0（"error": "boom"、"error": 1 不剔）
+    re.compile(r"[\"']?(?:error|err|errors|failure|failures)[\"']?\s*[:=]\s*(?:(?:null|none|false)(?![A-Za-z0-9_])|\"\"|''|\{\}|\[\]|0(?![\d.]))", re.IGNORECASE),
+    # 明确零计数表达：0 报错/0 错误/0 失败/0 failed/0 errors/0 failures（10 failed、1.0 errors 这类前面的数字挡住了）
+    re.compile(r"(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:报错|错误|失败|failed|failures?|errors?)(?![A-Za-z])", re.IGNORECASE),
+    # 常见异常恢复/提示能力名短语：只剔复合功能名词本身，行里另有 失败/跳过/未通过 等照样判 False
+    re.compile(r"(?:失败(?:回滚|重试|兜底|降级|恢复|保护)|报错(?:提示|拦截|兜底)|错误(?:处理|提示|恢复|兜底))")
+]
+
+
+def _clean_line_for_verdict(line):
+    """line_proves_pass 的待判副本：剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
+    for pat in LINE_BENIGN_RES:
+        line = pat.sub("", line)
+    return line
+
+
+# #238 返工：零通过/零成功计数（0 passed、0 项通过、Tests: 0 failed, 0 passed）算否定；
+# 但紧跟在退出码前导（rc= / exit / 退出 / exit_code=）后的 0 是退出码（rc=0 PASS、exit 0 passed、退出 0 通过），不能当零通过计数
+_ZERO_PASS_RE = re.compile(r"(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:tests?\s+)?(?:passed|succeeded|verified|通过|跑通|成功)(?![A-Za-z_\u4e00-\u9fff])", re.IGNORECASE)
+_EXIT_ZERO_BEFORE_RE = re.compile(r"(?:rc\s*[=:：]?\s*|exit[\s:=：]*|退出[\s:=：]*|(?:exit|return)[_ ]?code[\"']?\s*[:=]\s*[\"']?)\s*$", re.IGNORECASE)
+
+
+def _zero_pass_count(line):
+    """行里有没有不是退出码的零通过/零成功计数（0 passed、0 项通过）。"""
+    for m in _ZERO_PASS_RE.finditer(line):
+        if not _EXIT_ZERO_BEFORE_RE.search(line[:m.start()]):
+            return True
+    return False
 
 
 def line_proves_pass(line):
     """一行算不算「这条断言真跑过、且过了」的记录。verdict 里的断言行和证据文件的正文行都只走这一个判法。
     否定优先：带 跳过/未跑/失败/非 0 退出码/"ok": false 这类词的，同一行里写了「过」也不算；
-    正向只认机器记录（rc=0、exit 0、退出 0、"ok": true、整词的 PASS/VERIFIED），
-    或前后都不贴汉字的中文状态词（cli_exec：过，退出 0 的「过」前面是冒号、后面是逗号）。
+    先剔掉明确无错/非结论片段（"error": null、0 报错、0 failed、失败回滚 等功能名），再判否定与正向；
+    零通过/零成功计数（0 passed、0 项通过）也算否定，但退出码 0 紧跟正向词（rc=0 PASS、exit 0 passed、退出 0 通过）不算；
+    正向只认机器记录（rc=0、exit 0/EXIT:0/exit=0、退出 0、"ok": true、整词的 PASS/VERIFIED），
+    或前后都不贴汉字的中文状态词（cli_exec：过，退出 0 的「过」前面是冒号、后面是逗号；视觉证据核验通过：…）。
     状态词嵌在词里的不算：测试过程、经过、四维全过、测试通过。、完成情况、通过邮件、计划实跑。"""
-    if LINE_NEG_RE.search(line):
+    line = _clean_line_for_verdict(line)
+    if _zero_pass_count(line) or LINE_NEG_RE.search(line):
         return False
     return bool(LINE_POS_RE.search(line))
 
