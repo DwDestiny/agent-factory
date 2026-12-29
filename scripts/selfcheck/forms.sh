@@ -172,6 +172,7 @@ ok "A1 本机端到端：脚本和判据送到、工人逐条填、主控 git �
 # f2b. 新1/新25/新80/新76：工人 stdout 0 字节或全空白时，哪怕工作树里残留了能通过复核的 result.json，collect 也必须标 valid=false
 #      并写明“工人 stdout 为空，未产生有效本轮交付”；同目录 stdout.txt 不存在或有真内容、显式 --stdout 有真内容时照旧有效。
 #      没交结果表的空输出轮不许被 --prose-verdict 或 mark-prose 翻成散文兜底；非空合法散文照旧能落 prose
+#      另含括号/标点散文结论与 rc=75/not-sent/envfail 未派出强制 source=none/valid=false 的回归（负向核对见块内）
 #      （负向核对：不看 stdout 或只看 0 字节不看全空白，empty/blank 两条 valid 仍 true，红；把无 stdout 也判 invalid，none 那条红；
 #       空输出还落 prose，prose-empty/prose-blank/mark-prose 断言红）
 python3 - "$H" "$PWD" <<'PYF2B'
@@ -238,11 +239,75 @@ for name in ("prose-empty", "prose-blank"):
     assert x["why"] == "工人输出为空（0B），未产生有效交付", (name, x["why"])
     assert sum(1 for e in x.get("errors", []) if isinstance(e, str) and "stdout 为空" in e) == 1, (name, x.get("errors"))
 mark_filled, _ = collect("mark-filled", "报告\n结论：YES\n".encode())
-assert mark_filled["source"] == "none" and mark_filled["valid"] is True and mark_filled["status"] == "BLOCKED", mark_filled
+assert mark_filled["source"] == "none" and mark_filled["valid"] is False and mark_filled["status"] == "BLOCKED", mark_filled
 x = mark("mark-filled")
 assert x["source"] == "prose" and x["valid"] is True and x["status"] == "PASS", x
+
+# 散文括号/标点附注结论：结论：后接 PASS/YES/VERIFIED 等词及括号、逗号、星号附注照认；非结论词仍判不了
+# （负向核对：退回旧版整行去符号后只认纯词，带括号的三条 verdict 变空/判不了，红；把非结论词也当 PASS，红）
+sys.path.insert(0, os.path.join(H, "scripts"))
+import forms
+def prose(text):
+    p = os.path.join(box, "prose-scan.txt")
+    open(p, "w", encoding="utf-8").write(text)
+    return forms.prose_conclusion(p)
+for text, want_v in (("报告\n**结论：PASS**（5/5 判据通过）\n", "YES"),
+                     ("报告\n结论：YES (0 findings)\n", "YES"),
+                     ("报告\n结论：VERIFIED，全过\n", "YES"),
+                     ("报告\n结论：还要再看看\n", "判不了")):
+    r = prose(text)
+    assert r["verdict"] == want_v and r["words"], (text, r)
+
+# 结果表 PASS 对散文 NO/FAIL/NOT_VERIFIED 照旧报冲突；括号 PASS 与表 PASS 零冲突
+# （负向核对：括号附注没认成 PASS，零冲突三条变冲突，红；不认 FAIL/NOT_VERIFIED，冲突三条变 None，红）
+for text in ("报告\n结论：NO\n", "报告\n结论：FAIL\n", "报告\n结论：NOT_VERIFIED\n"):
+    c = forms.prose_conflict_for("PASS", prose(text))
+    assert isinstance(c, dict) and c.get("table") == "PASS" and c.get("prose_verdict") == "NO", (text, c)
+for text in ("报告\n**结论：PASS**（5/5 判据通过）\n", "报告\n结论：YES (0 findings)\n", "报告\n结论：VERIFIED，全过\n"):
+    assert forms.prose_conflict_for("PASS", prose(text)) is None, text
+
+# 未派出：rc=75 + --prose-verdict 判不了、not-sent、envfail（没派出去/排队超时）三路都强制 source=none/valid=false/BLOCKED，
+# 不记工作树既有 commit/files，mark-prose 拒绝翻案
+# （负向核对：保留 source=prose 豁免，这三路 source 变 prose/valid 变 true/commit/files 非空，红；
+#   mark-prose 去掉未派出拦截，source 被改成 prose，红）
+def collect_unlaunched(name, worker_rc=0, prose_verdict=None, not_sent=False, envfail=None):
+    outd = os.path.join(box, name)
+    os.makedirs(outd)
+    if not_sent:
+        open(os.path.join(outd, "not-sent"), "w").close()
+    if envfail is not None:
+        open(os.path.join(outd, "envfail"), "w", encoding="utf-8").write(envfail)
+    cmd = ["python3", os.path.join(H, "scripts", "forms.py"), "collect", "--job", raw["job"], "--step", raw["step"],
+           "--round", raw["round"], "--out", os.path.join(outd, "result.json"), "--brief", brief,
+           "--worktree", wt, "--base", "origin/main", "--worker-rc", str(worker_rc)]
+    if prose_verdict is not None:
+        cmd += ["--prose-verdict", prose_verdict]
+    p = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert p.returncode == 0, (name, p.returncode, p.stdout)
+    return json.load(open(os.path.join(outd, "result.json"), encoding="utf-8"))
+assert raw["commit"] and forms.changed_files(wt, "origin/main"), (raw.get("commit"), forms.changed_files(wt, "origin/main"))
+cases = (("unlaunched-rc75", dict(worker_rc=75, prose_verdict="判不了")),
+         ("unlaunched-notsent", dict(prose_verdict="判不了", not_sent=True)),
+         ("unlaunched-envfail1", dict(prose_verdict="判不了", envfail="没派出去：驱动说这一轮没派出去\n")),
+         ("unlaunched-envfail2", dict(prose_verdict="判不了", envfail="排队超时\n")))
+for name, kw in cases:
+    x = collect_unlaunched(name, **kw)
+    assert x["source"] == "none" and x["valid"] is False and x["status"] == "BLOCKED", (name, x)
+    assert x["commit"] == "" and x["files"] == [] and x["controller"]["commit"] == "" and x["controller"]["files"] == [], (name, x)
+    assert any(isinstance(e, str) and ("没派出去" in e or "排队超时" in e) for e in x["errors"]), (name, x["errors"])
+    y = mark(name)
+    assert y["source"] == "none" and y["valid"] is False and y["status"] == "BLOCKED", (name, y)
+    assert y["commit"] == "" and y["files"] == [], (name, y)
+    assert any(isinstance(e, str) and ("没派出去" in e or "排队超时" in e) for e in y["errors"]), (name, y["errors"])
+# 本轮有合法 form submit（source=form 且无 errors）时，未派出信号不覆盖它
+# （负向核对：把合法 form 豁免也去掉，这条 source 变 none，红）
+evp = os.path.join(wt, "_tmp", "evidence", "result.json")
+open(evp, "w", encoding="utf-8").write(json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
+guard = collect_unlaunched("unlaunched-valid-form", worker_rc=75, prose_verdict="判不了")
+assert guard["source"] == "form" and guard["valid"] is True and guard["status"] == "PASS", guard
+os.unlink(evp)
 PYF2B
-ok "新1/新25/新80/新76 空 stdout 收口：0 字节/全空白 stdout 强制 valid=false；无表空轮 collect/mark-prose 不落 prose、mark-prose 不重复追加空输出错误、非空散文兜底不变" $?
+ok "新1/新25/新80/新76 空 stdout 收口：0 字节/全空白 stdout 强制 valid=false；无表空轮 collect/mark-prose 不落 prose、mark-prose 不重复追加空输出错误、非空散文兜底不变；括号结论与 rc=75/not-sent/envfail 未派出强制 source=none/valid=false、mark-prose 不翻案" $?
 
 # f3. A2 立即拒：少编号、没证据、枚举错、编号不认识、测试项手写、FAIL 夹在 PASS 里、记完后代码又改；
 #     每次退出非零并写清怎么补/能选什么（负向核对：哪一条照常收下，对应 rc 变 0，红）
@@ -476,7 +541,7 @@ FAC_LOCAL_RUN=on bash "$F" run zcode noform _tmp/wt-noformw 60 作者 > "$T/nofo
 python3 - <<'PY'
 import json
 x = json.load(open('_tmp/factory/noform/out-zcode/result.json', encoding='utf-8'))
-assert x['source'] == 'none' and x['valid'] is True and x['status'] == 'BLOCKED', x
+assert x['source'] == 'none' and x['valid'] is False and x['status'] == 'BLOCKED', x
 PY
 b=$?
 mkdir -p _tmp/factory/lry _tmp/factory/lrn; printf '# 审查\n资源：cpu=0.1 mem=0.1。\n' > _tmp/factory/lry/brief.md; cp _tmp/factory/lry/brief.md _tmp/factory/lrn/brief.md

@@ -18,6 +18,8 @@
 | #123 `fac verifier` 收尾 × `scripts/fac` 的 `skill_links_commit`：自动补齐并提交 `.claude/skills/` 与 `.agent/skills/` 的相对软链接，退出 0 后工作树干净 | `scripts/selfcheck/gates_hard.sh` 覆盖 |
 | 没有 verdict 文件、结论只写在报告正文里 | 判 INCONCLUSIVE，正文那句只带出来给人参考；`fac selfcheck` 用替身验了 |
 | 远程、插件场所 × 证据没带回来 | 还没写，改了先补（要真远程，见“容易看错的地方”） |
+| 结果表 × 工人没派出去：`worker_rc=75`（`--prose-verdict 判不了` 也拦）、`not-sent` 存在、`envfail` 写“没派出去/排队超时”：`collect` 强制 `source=none`、`valid=false`、`status=BLOCKED`、`commit=""`、`files=[]` 并把原因写进 `errors`；`mark-prose` 不翻案（合法 `form submit` 照旧豁免） | `scripts/selfcheck/forms.sh` 覆盖 |
+| 结果表 × 散文结论带括号/标点附注：`**结论：PASS**（5/5 判据通过）`、`结论：YES (0 findings)`、`结论：VERIFIED，全过` 认成 PASS 且与表 PASS 零冲突；非结论词如 `结论：还要再看看` 仍判 `判不了`；表 PASS 对散文 `结论：NO`/`结论：FAIL`/`结论：NOT_VERIFIED` 照旧报冲突 | `scripts/selfcheck/forms.sh` 覆盖 |
 
 ## 怎么到这里
 
