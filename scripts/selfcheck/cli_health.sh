@@ -1809,5 +1809,109 @@ cgex_installs="$(printf '%s\n' "$cgex_log" | grep -cxF 'install -y' || :)"
 [ "$cgex1" = 0 ] && [ "$cgex2" = 0 ] && has "$(cat "$T/cgex1.out")" '当前仓索引：跳过（已有 .codegraph）' && has "$(cat "$T/cgex2.out")" '当前仓索引：跳过（已有 .codegraph）' && ! has "$(cat "$T/cgex1.out")" '当前仓索引：已完成' && ! has "$(cat "$T/cgex2.out")" '当前仓索引：已完成' && [ "$cgex_installs" = 2 ] && ! printf '%s\n' "$cgex_log" | grep -qxF 'init -y --local-only .'; cgex_ok=$?
 [ "$cgex_ok" = 0 ] || { echo "--cgex existing .codegraph--"; echo "r1=$cgex1 r2=$cgex2 installs=$cgex_installs"; cat "$T/cgex1.out" "$T/cgex2.out" "$CGEXLOG" 2>/dev/null; }
 ok "v015cgskip：已有 .codegraph 的 Tier 1 git 仓跑 fac start --setup-codegraph 输出包含 当前仓索引：跳过（已有 .codegraph） 且两次都不调用 init" "$cgex_ok"
+# v016qwstop：fac stop 同步清理 quota-wait 登记与睡眠进程（正/负向）
+#   正向：真实长睡子进程 + 合规 8 列 qwstop@enga，fac stop --drop 退 0、进程被杀、登记清、
+#         dropped_by_user 落本轮 out-enga 且泵收尾 finalize_one 认取消不回队；无关 other@enga 不误伤；死 PID 僵尸登记也清。
+#   旧格式：7 列登记（无 proc_start）与文件名 <job>@* 兜底同样识别、停进程、清登记并落标记。
+#   负向核对：① 不扫 quota-wait 或仍要求 >=8 列/只看 cols[3] 不看文件名：旧格式条报“没有在跑的活”，进程与登记都在，红；
+#             ② --drop 标记只写活目录不写 out-<引擎>：pump.dropped_by_user 认不出、finalize_one 按 stopped_by_user 把任务放回队列，红；
+#             ③ 不核 pid/不删僵尸登记或误删 other：僵尸条/other 条红；④ guard_remove 失败不记 warnings 仍退 0：失败条红。
+QWROOT="$T/qwstop_root"; rm -rf "$QWROOT"; mkdir -p "$QWROOT/_tmp/factory/quota-wait" "$QWROOT/.factory"
+bash "$F" init --root "$QWROOT" >/dev/null 2>&1 || true
+cd "$QWROOT"
+sleep 300 & QWPID=$!
+QWSTART="$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]); import placing; print(placing.process_start(int(sys.argv[2])))' "$H/scripts" "$QWPID")"
+printf '4102444800\t%s\tenga\tqwstop\t/x\t60\t作者\t%s\n' "$QWPID" "$QWSTART" > "$QWROOT/_tmp/factory/quota-wait/qwstop@enga"
+printf '4102444800\t999999\tenga\tother\t/x\t60\t作者\t12345\n' > "$QWROOT/_tmp/factory/quota-wait/other@enga"
+mkdir -p "$QWROOT/_tmp/factory/qwstop/out-enga"
+printf '143\n' > "$QWROOT/_tmp/factory/qwstop/out-enga/rc"
+printf 'qwstop brief\n' > "$QWROOT/_tmp/factory/qwstop/brief.md"
+FAC_LOCAL_RUN=on bash "$F" stop qwstop --drop --json --root "$QWROOT" > "$T/qwout" 2>&1; QWRC=$?
+if kill -0 "$QWPID" 2>/dev/null; then QWALIVE=1; else QWALIVE=0; fi
+wait "$QWPID" 2>/dev/null || true
+QWFILE_GONE=0; [ ! -e "$QWROOT/_tmp/factory/quota-wait/qwstop@enga" ] && QWFILE_GONE=1
+QWOTHER_OK=0; [ -f "$QWROOT/_tmp/factory/quota-wait/other@enga" ] && QWOTHER_OK=1
+QWDROPPED=0; [ -f "$QWROOT/_tmp/factory/qwstop/out-enga/dropped_by_user" ] && QWDROPPED=1
+python3 - "$T/qwout" <<'PY'
+import json,sys
+try:
+    d=json.load(open(sys.argv[1],encoding="utf-8"))
+except Exception as e:
+    print("json parse fail",e); sys.exit(1)
+assert d.get("ok") is True, d
+assert d.get("dropped") is True, d
+assert d.get("not_found") is not True, d
+assert isinstance(d.get("stopped"),list) and len(d["stopped"])>=1, d
+assert any(x.get("kind")=="quota_wait" for x in d["stopped"]), d
+PY
+QWJSON_OK=$?
+# 泵收尾：真实 finalize_one 认 out-enga 的 dropped_by_user，永久取消不回队（负向：标记写到活目录会按 stopped_by_user 放回队列）
+python3 - "$H/scripts" "$QWROOT" > "$T/qwfinal" 2>&1 <<'PYQF'
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+import pump
+root = sys.argv[2]
+job = "qwstop"
+st = {"inflight": {job: {"pid": 0, "engine": "enga", "role": "作者", "started": time.time() - 5,
+                          "worktree": os.path.join(root, "_tmp", "wt-qwstop"), "recovered": False}},
+      "checks": {}, "queue": {}}
+pump.finalize_one(root, st, job, {}, step_mode=True)
+assert job not in st.get("inflight", {}), st
+assert not os.path.exists(os.path.join(root, ".factory", "queue", job)), "泵收尾不应把 --drop 的任务放回队列"
+PYQF
+QWFINAL=$?
+QWFINAL_NOQ=0; grep -q '已被用户 --drop 取消，不再回队' "$T/qwfinal" && ! grep -q '任务书已放回队列' "$T/qwfinal" && QWFINAL_NOQ=1
+# 旧格式：7 列登记（无 proc_start），文件名 <job>@<引擎>
+sleep 300 & QWOLDPID=$!
+printf '4102444800\t%s\tenga\tqwold\t/x\t60\t作者\n' "$QWOLDPID" > "$QWROOT/_tmp/factory/quota-wait/qwold@enga"
+FAC_LOCAL_RUN=on bash "$F" stop qwold --drop --json --root "$QWROOT" > "$T/qwoldout" 2>&1; QWOLDRC=$?
+if kill -0 "$QWOLDPID" 2>/dev/null; then QWOLDALIVE=1; else QWOLDALIVE=0; fi
+wait "$QWOLDPID" 2>/dev/null || true
+QWOLDFILE_GONE=0; [ ! -e "$QWROOT/_tmp/factory/quota-wait/qwold@enga" ] && QWOLDFILE_GONE=1
+QWOLDDROPPED=0; [ -f "$QWROOT/_tmp/factory/qwold/out-enga/dropped_by_user" ] && QWOLDDROPPED=1
+python3 - "$T/qwoldout" <<'PYQO'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+assert d.get("ok") is True and d.get("dropped") is True and d.get("not_found") is not True, d
+assert any(x.get("kind")=="quota_wait" for x in d.get("stopped") or []), d
+PYQO
+QWOLDJSON_OK=$?
+# 文件名兜底：登记缺第 4 列活名时按 <job>@* 文件名匹配
+sleep 300 & QWFNPID=$!
+printf '4102444800\t%s\tenga\n' "$QWFNPID" > "$QWROOT/_tmp/factory/quota-wait/qwfn@enga"
+FAC_LOCAL_RUN=on bash "$F" stop qwfn --drop --json --root "$QWROOT" > "$T/qwfnout" 2>&1; QWFNRC=$?
+if kill -0 "$QWFNPID" 2>/dev/null; then QWFNALIVE=1; else QWFNALIVE=0; fi
+wait "$QWFNPID" 2>/dev/null || true
+QWFNFILE_GONE=0; [ ! -e "$QWROOT/_tmp/factory/quota-wait/qwfn@enga" ] && QWFNFILE_GONE=1
+# 死 PID 僵尸登记也干净清理
+printf '4102444800\t99999999\tenga\tqwdead\t/x\t60\t作者\t12345\n' > "$QWROOT/_tmp/factory/quota-wait/qwdead@enga"
+FAC_LOCAL_RUN=on bash "$F" stop qwdead --drop --json --root "$QWROOT" > "$T/qwdeadout" 2>&1; QWDEADRC=$?
+QWDEADFILE_GONE=0; [ ! -e "$QWROOT/_tmp/factory/quota-wait/qwdead@enga" ] && QWDEADFILE_GONE=1
+# guard_remove 失败要进 warnings 并非 0（负向：只置 removed=False 仍退 0，红）
+python3 - "$H/scripts" "$QWROOT" > "$T/qwguardout" 2>&1 <<'PYQG'
+import contextlib, io, json, os, sys, types
+sys.path.insert(0, sys.argv[1])
+import placing, stop_job
+root = sys.argv[2]
+p = os.path.join(root, "_tmp", "factory", "quota-wait", "qwfail@enga")
+open(p, "w", encoding="utf-8").write("4102444800\t99999999\tenga\tqwfail\t/x\t60\t作者\n")
+orig = placing.guard_remove
+placing.guard_remove = lambda *a, **k: (False, "测试拒绝删除")
+try:
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = stop_job.cmd_stop(types.SimpleNamespace(job="qwfail", root=root, json=True, drop=False, reason=""))
+finally:
+    placing.guard_remove = orig
+d = json.loads(buf.getvalue())
+assert rc == 1, rc
+assert d.get("ok") is False and any("quota-wait" in w for w in d.get("warnings") or []), d
+assert os.path.isfile(p), "guard_remove 没删成时登记应还在"
+PYQG
+QWGFAIL=$?
+[ "$QWRC" = 0 ] && [ "$QWALIVE" = 0 ] && [ "$QWFILE_GONE" = 1 ] && [ "$QWOTHER_OK" = 1 ] && [ "$QWDROPPED" = 1 ] && [ "$QWJSON_OK" = 0 ] && [ "$QWFINAL" = 0 ] && [ "$QWFINAL_NOQ" = 1 ] && [ "$QWOLDRC" = 0 ] && [ "$QWOLDALIVE" = 0 ] && [ "$QWOLDFILE_GONE" = 1 ] && [ "$QWOLDDROPPED" = 1 ] && [ "$QWOLDJSON_OK" = 0 ] && [ "$QWFNRC" = 0 ] && [ "$QWFNALIVE" = 0 ] && [ "$QWFNFILE_GONE" = 1 ] && [ "$QWDEADRC" = 0 ] && [ "$QWDEADFILE_GONE" = 1 ] && [ "$QWGFAIL" = 0 ]; QWOK=$?
+[ "$QWOK" = 0 ] || { echo "--v016qwstop--"; echo "rc=$QWRC alive=$QWALIVE file=$QWFILE_GONE other=$QWOTHER_OK drop=$QWDROPPED json=$QWJSON_OK final=$QWFINAL noq=$QWFINAL_NOQ old=$QWOLDRC/$QWOLDALIVE/$QWOLDFILE_GONE/$QWOLDDROPPED/$QWOLDJSON_OK fn=$QWFNRC/$QWFNALIVE/$QWFNFILE_GONE dead=$QWDEADRC/$QWDEADFILE_GONE guard=$QWGFAIL"; cat "$T/qwout" "$T/qwfinal" "$T/qwoldout" "$T/qwfnout" "$T/qwdeadout" "$T/qwguardout" 2>/dev/null | tail -80; }
+ok "v016qwstop：fac stop 清理 quota-wait 睡眠进程与登记（8 列/旧 7 列/文件名兜底/死 PID 僵尸、--drop 标记落本轮 out 且泵 finalize 不回队、other 不误伤、guard_remove 失败进 warnings 非 0）" $QWOK
+
 cd "$T/r" || true
 rm -rf "$CGP" "$T/cgproj.git" "$CGH" "$CGB" "$CGNCG" "$CGHI" "$CGHD" "$CGDECL" "$CGSB" "$CGSH" "$CGSP" "$CGX" "$CGREL" "$CGEX"

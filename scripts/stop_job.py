@@ -256,6 +256,51 @@ def read_running(fd, job):
     return rows
 
 
+def read_quota_waits(fd, job):
+    """扫描 <fd>/quota-wait/* 里等额度的登记，匹配活名 job。忽略隐藏文件与软链接；解析 TSV（第 2 列 pid、第 4 列 job、第 8 列 proc_start），
+    兼容旧格式 7 列（没有 proc_start 按空处理）与缺第 4 列时按文件名 <job>@* 兜底匹配；核验 pid_alive。"""
+    d = os.path.join(fd, "quota-wait")
+    rows = []
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return rows
+    for name in sorted(names):
+        if not name or name.startswith("."):
+            continue
+        path = os.path.join(d, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                line = f.readline().rstrip("\n")
+        except OSError:
+            continue
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        row_job = str(parts[3]).strip() if len(parts) > 3 else ""
+        if row_job:
+            if row_job != str(job):
+                continue
+        elif not (name == job or name.startswith(job + "@")):
+            continue
+        pid = parse_pid(parts[1])
+        start = parts[7] if len(parts) > 7 else ""
+        engine = parts[2] if len(parts) > 2 and parts[2] else ""
+        if not engine and name.startswith(job + "@"):
+            engine = name[len(job) + 1:]
+        rows.append({
+            "file": path, "name": name, "pid": pid,
+            "engine": engine, "job": row_job or str(job),
+            "wt": parts[4] if len(parts) > 4 else "",
+            "tmo": parts[5] if len(parts) > 5 else "",
+            "role": parts[6] if len(parts) > 6 else "",
+            "start": start, "alive": pid_alive(pid, start),
+        })
+    return rows
+
+
 def matching_leases(cfg, root, job):
     proj = os.path.basename(os.path.abspath(root))
     root_real = os.path.realpath(root)
@@ -745,6 +790,7 @@ def cmd_stop(args):
 
     leases = matching_leases(cfg, root, job)
     running = read_running(fd, job)
+    quota_waits = read_quota_waits(fd, job)
     running_by_engine = {r.get("engine"): r for r in running}
     matched_engines = set()
     stopped = []
@@ -862,6 +908,27 @@ def cmd_stop(args):
                 trial_targets.append((rec, engine))
         if was_active:
             local_active = True
+
+    # 等额度登记（quota-wait）：停睡眠进程树、安全删除登记文件，记入 stopped，避免误报“没有在跑的活”
+    for qw in quota_waits:
+        qkilled = []
+        if qw.get("alive") and qw.get("pid"):
+            qkilled = stop_tree({qw["pid"]}, "")
+        qremoved = True
+        if qw.get("file"):
+            qremoved = bool(placing.guard_remove(root, qw["file"])[0])
+            if not qremoved:
+                warnings.append("清理 quota-wait 登记失败：%s" % os.path.relpath(qw["file"], root))
+        qeng = str(qw.get("engine") or "")
+        qrec = {
+            "kind": "quota_wait", "job": job, "engine": qeng,
+            "pid": qw.get("pid") or "", "proc_start": qw.get("start") or "",
+            "active": bool(qw.get("alive")), "killed": qkilled,
+            "file": qw.get("file") or "", "removed": qremoved,
+        }
+        stopped.append(qrec)
+        # 停止标记与普通本地停活一致落在本轮 out-<引擎>，泵收尾 dropped_by_user 才认得出（写活目录会被当成普通 stopped_by_user 回队）
+        markers.append((os.path.join(fd, job, "out-" + qeng) if qeng else os.path.join(fd, job), qeng))
 
     trials = []
     for rec, engine in trial_targets:
