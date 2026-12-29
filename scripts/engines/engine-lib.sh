@@ -426,6 +426,12 @@ faceng_relay_start() {   # 有线路才起。密钥文件不存在、白名单�
 faceng_relay_stop() { [ -z "${FACENG_RELAY_PID:-}" ] || { kill "$FACENG_RELAY_PID" 2>/dev/null; wait "$FACENG_RELAY_PID" 2>/dev/null; FACENG_RELAY_PID=""; }; }
 
 faceng_classify() { python3 "$FACENG_LIBDIR/engine-classify.py" "$@" 2>/dev/null; }
+faceng_billing_reason() {   # 原因串命中付费钱包/计费令牌就算，不区分大小写（真实响应可能回 WALLET_REQUIRED 这类大写码）
+  local low
+  low="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$low" in *wallet_required*|*payment_required*|*insufficient_balance*|*billing_error*|*'payment required'*|*'insufficient balance'*|*付费钱包*) return 0;; esac
+  return 1
+}
 
 faceng_exec_once() {   # 参数已经全在全局里；FACENG_USE_BOX=1 走 bwrap，0 直接跑
   local tmo="$1" secs="$2" wt="$3" stdin_file="$4"
@@ -482,19 +488,22 @@ faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdi
       sz="$(wc -c < "$out/stdout.txt" 2>/dev/null | tr -d ' ')"
       case "${sz:-}" in ''|*[!0-9]*) sz=0;; esac
       # 额度耗尽：转发状态标了 quota 就算，不看报告长短（工人可能把报错吞了照常交报告）；
-      # 没有转发状态时只看 2KB 以内的短输出：长报告里提到额度字样是正常的
+      # 2KB 以内的短输出再看文本：响应正文命中 billing 时优先判上游故障（不管有没有转发状态），
+      # 长报告里提到额度/故障字样是正常的，只看转发状态；直连 rc=0 传 FAC_CLASSIFY_RC=0，
+      # 分类器只在整份流是纯原始错误响应（或显式协议错误头+计费 JSON 特例）时才改判上游故障
       cl="$(faceng_classify /dev/null /dev/null "$out/tmp/relay-state.json")"
       IFS=$'\t' read -r kind sec reset reason <<< "$cl" 2>/dev/null || kind=""
-      if [ "$kind" != quota ] && [ "$sz" -le 2048 ]; then
-        cl="$(faceng_classify "$out/stdout.txt" "$out/stderr.txt" "$out/tmp/relay-state.json")"
+      if [ "$sz" -le 2048 ]; then
+        cl="$(FAC_CLASSIFY_RC=0 faceng_classify "$out/stdout.txt" "$out/stderr.txt" "$out/tmp/relay-state.json")"
         IFS=$'\t' read -r kind sec reset reason <<< "$cl" 2>/dev/null || kind=""
       fi
       [ "$kind" = quota ] && rc=75
+      if [ "$kind" = "上游故障" ] && faceng_billing_reason "$reason"; then printf '上游故障 %s\n' "$reason" > "$out/engine-fault.txt"; rc=1; fi
     fi
     if [ "$rc" = 0 ] && [ ! -s "$out/stdout.txt" ]; then
       printf '%s\n' "${FACENG_NAME}：工人自己退 0 但没出报告，按失败处理" >> "$out/stderr.txt"; rc=41
     fi
-    cl="$(faceng_classify "$out/stdout.txt" "$out/stderr.txt" "$out/tmp/relay-state.json")"
+    cl="$(FAC_CLASSIFY_RC="$rc" faceng_classify "$out/stdout.txt" "$out/stderr.txt" "$out/tmp/relay-state.json")"
     IFS=$'\t' read -r kind sec reset reason <<< "$cl" 2>/dev/null || kind=""
     if [ "$rc" != 0 ] && [ "$kind" = rate ] && [ "$attempt" -lt "$max" ]; then
       cp "$out/stdout.txt" "$out/stdout.attempt$attempt" 2>/dev/null || :; cp "$out/stderr.txt" "$out/stderr.attempt$attempt" 2>/dev/null || :
@@ -506,8 +515,9 @@ faceng_run() {   # faceng_run <工作树> <任务书> <输出目录> <秒> <stdi
     break
   done
   if [ "$rc" != 0 ]; then
-    cl="$(faceng_classify "$out/stdout.txt" "$out/stderr.txt" "$out/tmp/relay-state.json")"
+    cl="$(FAC_CLASSIFY_RC="$rc" faceng_classify "$out/stdout.txt" "$out/stderr.txt" "$out/tmp/relay-state.json")"
     IFS=$'\t' read -r kind sec reset reason <<< "$cl" 2>/dev/null || kind=""
+    if [ "$kind" = "上游故障" ] && faceng_billing_reason "$reason"; then printf '上游故障 %s\n' "$reason" > "$out/engine-fault.txt"; fi
     if [ "$kind" = quota ]; then
       # 上游没给恢复时刻：按本机配的 ENGINE_COOLDOWN_SECONDS 冷却；没配、配坏了或是 0 才退回缺省 21600
       case "$sec" in ''|*[!0-9]*) sec=0;; esac

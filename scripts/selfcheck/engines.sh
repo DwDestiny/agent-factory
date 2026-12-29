@@ -26,6 +26,75 @@ case "$mode" in
   quota0err) echo 'Error: Agent error: Your weekly usage quota has been exhausted.' >&2; exit 0 ;;
   bigreport) i=0; while [ "$i" -lt 60 ]; do i=$((i+1)); echo "quota discussion line $i: normal long report mentioning quota and cooldown behavior across engines"; done; exit 0 ;;
   shortquotaish) printf '%s\n' '改好了：把并发上限从 3 提到 5，余额和 credit 字段也补了测试，billing 说明和 balance 对账更新了，全部测试通过。'; exit 0 ;;
+  shortbillingish) printf '%s\n' '已修复：402 wallet_required 现在判 billing，测试全过。'; exit 0 ;;
+  shortbillingish2) printf '%s\n' '已修复：insufficient_balance（Insufficient balance）现在判上游故障，测试全过。'; exit 0 ;;
+  shortbillingish2m) printf '%s\n' '任务报告：' '已修复：insufficient_balance（Insufficient balance）现在判上游故障，测试全过。' '其余正常。'; exit 0 ;;
+  shortbillingish3) printf '%s\n' 'HTTP 402 wallet_required 现在判 billing，测试全过。'; exit 0 ;;
+  shortbillingish3m) printf '%s\n' '任务报告：' 'HTTP 402 wallet_required 现在判 billing，测试全过。' '其余正常。'; exit 0 ;;
+  shortbillingish4) printf '%s\n' 'Error: payment_required 处理已更新，测试全过。'; exit 0 ;;
+  shortbillingish4m) printf '%s\n' '任务报告：' 'Error: payment_required 处理已更新，测试全过。' '其余正常。'; exit 0 ;;
+  shortbillingishm) printf '%s\n' '已修复：insufficient_balance（Insufficient balance）现在判上游故障，测试全过。' 'HTTP 402 wallet_required 现在判 billing，测试全过。' 'Error: payment_required 处理已更新，测试全过。'; exit 0 ;;
+  directbilling) printf '%s\n' '{"code":"insufficient_balance","message":"Insufficient balance"}'; exit 0 ;;
+  directbilling9) printf '%s\n' 'HTTP 402 {"code":"insufficient_balance","message":"Insufficient balance"}' >&2; exit 9 ;;
+  directbillingupper) printf '%s\n' '{"error":{"code":"WALLET_REQUIRED"}}'; exit 0 ;;
+  directbillingupper9) printf '%s\n' 'HTTP 402 {"error":{"code":"PAYMENT_REQUIRED"}}' >&2; exit 9 ;;
+  billneg1) printf '%s\n' '改好了：HTTP 402 wallet_required 现在判上游故障，不再写 cooldown。'; exit 0 ;;
+  billneg2) printf '%s\n' 'HTTP 402 wallet_required 现在判 billing。'; exit 0 ;;
+  billneg3) printf '%s\n' '{"code":"wallet_required"} 已修完，测试全过'; exit 0 ;;
+  billneg4) printf '%s\n' '已修复：insufficient_balance（Insufficient balance）现在判上游故障，测试全过。'; exit 0 ;;
+  billneg5) printf '%s\n' 'Fixed HTTP 402 wallet_required handling, all tests passed.'; exit 0 ;;
+  billpos1) printf '%s\n' 'HTTP 402 {"error":{"code":"wallet_required","message":"Please review our docs"}}'; exit 0 ;;
+  billpos2) printf '%s\n' '{"error":{"code":"WALLET_REQUIRED","message":"Check tests/handle billing settings"}}'; exit 0 ;;
+  shortbillingjson) printf '%s\n' '已修复 billing 判定，测试全过：' '{"code":"wallet_required"}'; exit 0 ;;
+  barebilling) printf '%s\n' '{"code":"wallet_required"}'; exit 0 ;;
+  httpbilling) printf '%s\n' 'HTTP/1.1 402 Payment Required' '{"code":"wallet_required"}'; exit 0 ;;
+  billerrprefix) printf '%s\n' 'Error: payment_required handling failed' >&2; exit 9 ;;
+  billreporten) printf '%s\n' 'Fixed payment_required error handling and tests passed'; exit 0 ;;
+  http402pretty) printf '%s\n' 'HTTP/1.1 402 Payment Required' '{' '  "error": {' '    "code": "insufficient_balance",' '    "message": "Insufficient balance"' '  }' '}'; exit 0 ;;
+  openai402single) printf '%s\n' "Error code: 402 - {'error': {'code': 'insufficient_balance', 'message': 'Insufficient balance'}}"; exit 0 ;;
+  openai402double) printf '%s\n' 'Error code: 402 - {"error": {"code": "insufficient_balance", "message": "Insufficient balance"}}'; exit 0 ;;
+  openai402status) printf '%s\n' "openai.APIStatusError: Error code: 402 - {'error': {'code': 'insufficient_balance', 'message': 'Insufficient balance'}}"; exit 0 ;;
+  apierror402) printf '%s\n' 'API Error: 402 Payment Required - {"error":{"code":"payment_required"}}'; exit 0 ;;
+  nl402http) printf '%s\n' 'HTTP/1.1 402 Payment Required: Insufficient balance'; exit 0 ;;
+  nl402status) printf '%s\n' 'status=402 payment required'; exit 0 ;;
+  cnprefix402) printf '%s\n' '错误：{"error":{"code":"wallet_required"}}'; exit 0 ;;
+  dualstream402) echo '已完成第 1 步，正在检查其余项...'; printf '%s\n' '{"code":"wallet_required"}' >&2; exit 0 ;;
+  mode3progressbare) printf '%s\n' '已完成第 1 步，正在检查其余项...' '{"code":"wallet_required"}'; exit 0 ;;
+  mode2progress402) printf '%s\n' '已完成第 1 步，正在检查其余项...' '{"code":"wallet_required"}'; exit 1 ;;
+  mode2tests402) printf '%s\n' 'tests passed' '{"code":"wallet_required"}'; exit 1 ;;
+  mode2cn402) printf '%s\n' '测试通过' '{"code":"wallet_required"}'; exit 1 ;;
+  f1revI) printf '%s\n' 'I fixed the billing classification:' 'HTTP 402 wallet_required'; exit 0 ;;
+  f1revCn) printf '%s\n' '我修复了计费判定：' 'HTTP 402 wallet_required'; exit 0 ;;
+  f1stream402) printf '%s\n' '已完成第 1 步，正在拉取配置...' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 0 ;;
+  f1streampretty402) printf '%s\n' '已完成第 1 步，正在拉取配置...' 'HTTP 402' '{' '  "error": {"code": "wallet_required"}' '}'; exit 0 ;;
+  f1tests402) printf '%s\n' 'tests passed' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 0 ;;
+  f1tests402rc9) printf '%s\n' 'tests passed' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 9 ;;
+  f2cn402) printf '%s\n' '测试通过' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 0 ;;
+  f2cn402rc9) printf '%s\n' '测试通过' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 9 ;;
+  f3logerr) printf '%s\n' '[ERROR] HTTP/1.1 402 Payment Required'; exit 0 ;;
+  f3logtsstatus) printf '%s\n' '2026-12-29T10:00:00Z status=402 payment required'; exit 0 ;;
+  f3logtserr) printf '%s\n' '2026-12-29T10:00:00Z [ERROR] HTTP/1.1 402 Payment Required: Insufficient balance'; exit 0 ;;
+  f3refpretty) printf '%s\n' '已修复 pretty 402，测试全过：' 'HTTP/1.1 402 Payment Required' '{"error":{"code":"insufficient_balance"}}'; exit 0 ;;
+  f2enpostfixfixed) printf '%s\n' 'HTTP 402 wallet_required fixed'; exit 0 ;;
+  f2enpostfixupdated) printf '%s\n' 'HTTP 402 wallet_required updated'; exit 0 ;;
+  f2enpostfixresolved) printf '%s\n' 'HTTP 402 wallet_required resolved'; exit 0 ;;
+  f2enpostfixfailed) printf '%s\n' 'Error: payment_required handling failed' >&2; exit 9 ;;
+  cnreportjson) printf '%s\n' '已修复：{"code":"wallet_required"}'; exit 0 ;;
+  reportpretty402) printf '%s\n' '任务报告：' '已修复 402 计费判定，测试全过：' '{"code":"wallet_required"}' 'HTTP/1.1 402 Payment Required' '{' '  "error": {' '    "code": "insufficient_balance",' '    "message": "Insufficient balance"' '  }' '}' '其余正常。'; exit 0 ;;
+  fenced402) printf '%s\n' '```' 'HTTP/1.1 402 Payment Required' '{' '  "error": {"code": "insufficient_balance", "message": "Insufficient balance"}' '}' '```'; exit 0 ;;
+  enreport402) printf '%s\n' 'Fixed payment_required error handling and tests passed'; exit 0 ;;
+  f1neg1) printf '%s\n' '复述：HTTP 402 计费错误改判上游故障。'; exit 0 ;;
+  f1neg2) printf '%s\n' '说明：wallet_required 是 HTTP 402 计费错误。'; exit 0 ;;
+  f1neg3) printf '%s\n' '失败：wallet_required 用例挂了，已回滚。'; exit 0 ;;
+  f1neg4) printf '%s\n' '| 402 | HTTP 402 wallet_required 判上游故障 |'; exit 0 ;;
+  f1neg5) printf '%s\n' 'Note: HTTP 402 wallet_required is an upstream fault'; exit 0 ;;
+  f1neg6) printf '%s\n' 'billing service unavailable'; exit 0 ;;
+  f1poscn) printf '%s\n' '错误：HTTP 402 余额不足，请查看文档说明'; exit 0 ;;
+  f2neg1) printf '%s\n' 'billing request timed out' >&2; exit 1 ;;
+  f2neg2) printf '%s\n' 'ReadTimeout: billing request timed out' >&2; exit 1 ;;
+  f2neg3) printf '%s\n' 'billing timed out after 30 seconds' >&2; exit 1 ;;
+  insufficientcredits) printf '%s\n' 'Insufficient credits'; exit 0 ;;
+  quota429words) printf '%s\n' 'HTTP 429 {"error":{"code":"model_daily_limit","message":"daily free request allowance exhausted. Please review our docs; fixed in test. resets at 00:00 UTC"}}'; exit 0 ;;
   dailyquotaish) printf '%s\n' 'Daily free request allowance: 100 requests remaining today'; exit 0 ;;
   empty) exit 0 ;;
   envtest)
@@ -133,6 +202,16 @@ for t in ("改好了：把并发上限从 3 提到 5，余额和 credit 字段�
           "credit balance 字段已更新。",
           "billing 和 balance 两个字段名改了。",
           "usage limit 的参数改成 10。",
+          "已修复：402 wallet_required 现在判 billing，测试全过。",
+          "已修复：HTTP 402 wallet_required 现在判 billing，测试全过。",
+          "已修复：insufficient_balance（Insufficient balance）现在判上游故障，测试全过。",
+          "HTTP 402 wallet_required 现在判 billing，测试全过。",
+          "Error: payment_required 处理已更新，测试全过。",
+          "改好了：HTTP 402 wallet_required 现在判上游故障，不再写 cooldown。",
+          "HTTP 402 wallet_required 现在判 billing。",
+          '{"code":"wallet_required"} 已修完，测试全过',
+          "Fixed HTTP 402 wallet_required handling, all tests passed.",
+          "任务报告：\n已修复：insufficient_balance（Insufficient balance）现在判上游故障，测试全过。\nHTTP 402 wallet_required 现在判 billing，测试全过。\nError: payment_required 处理已更新，测试全过。\n其余正常。",
           "看 /tmp/quota/exhausted.log:12 的原始报错",
           "看 ~/quota/exhausted 的原始报错",
           "看 scripts/quota/exhausted.py:12 的原始报错"):
@@ -140,6 +219,21 @@ for t in ("改好了：把并发上限从 3 提到 5，余额和 credit 字段�
     assert k == "other", (t, k, s, r)
 k, s, r, why = run("看 scripts/engines/pi 和 /var/log/fac/dispatch.log:12 里的逻辑")
 assert k == "other", (k, s, r)
+for t in ('{"code":"insufficient_balance","message":"Insufficient balance"}',
+          'HTTP 402 {"error":{"code":"wallet_required"}}',
+          'HTTP 402 {"error":{"code":"wallet_required","message":"Please review our docs"}}',
+          '{"error":{"code":"WALLET_REQUIRED","message":"Check tests/handle billing settings"}}',
+          '{"error":{"code":"WALLET_REQUIRED"}}',
+          'Error: payment_required'):
+    k, s, r, why = run(t)
+    assert k == "上游故障" and why, (t, k, s, r, why)
+k, s, r, why = run("Insufficient credits")
+assert k == "quota", (k, s, r)
+for t in ('HTTP 429 {"error":{"code":"model_daily_limit","message":"daily free request allowance exhausted. Please review our docs; fixed in test. resets at 00:00 UTC"}}',
+          'model_daily_limit reached, please review docs and fixed test',
+          'weekly_credit_limit: weekly credits used up. Please review docs; fixed in test'):
+    k, s, r, why = run(t)
+    assert k == "quota", (t, k, s, r, why)
 print("CLFOK")
 PYCL
 r=$?; has "$(cat "$T/classify.out" 2>/dev/null)" CLFOK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/classify.out" 2>/dev/null
@@ -165,6 +259,407 @@ ck="$(python3 "$CLF" "$T/o-short/stdout.txt" 2>/dev/null | cut -f1)"
 [ "$a" = 0 ] && [ "${sz:-0}" -le 2048 ] && grep -q '上限' "$T/o-short/stdout.txt" && grep -q '余额' "$T/o-short/stdout.txt" && grep -q 'credit' "$T/o-short/stdout.txt" && grep -q 'balance' "$T/o-short/stdout.txt" && grep -q 'billing' "$T/o-short/stdout.txt" && [ "$ck" = other ] && [ ! -e "$T/o-short/cooldown" ]; b=$?
 [ "$a$b" = "00" ]; r=$?
 ok "负向：正常退 0 的短报告（≤2048B、含上限/余额/credit/balance/billing）不误判 quota，保持 rc=0、判 other、不写 cooldown" "$r"
+# 负向：正常退 0 的短报告讨论 402 wallet_required 不是上游故障，保持 rc=0、不写 engine-fault.txt
+mkdir -p "$T/o-shortbill"; runpi shortbillingish "$T/o-shortbill" 20; a=$?
+[ "$a" = 0 ] && grep -q 'wallet_required' "$T/o-shortbill/stdout.txt" && [ ! -e "$T/o-shortbill/engine-fault.txt" ] && [ ! -e "$T/o-shortbill/cooldown" ]; b=$?
+[ "$a$b" = "00" ]; r=$?
+ok "负向：正常退 0 的短报告讨论 402 wallet_required 不误判上游故障，保持 rc=0、不写 engine-fault.txt/cooldown" "$r"
+# 负向：正常退 0 的短报告（单行与多行）讨论 insufficient_balance / HTTP 402 wallet_required / Error: payment_required，判 other、保持 rc=0、不写 cooldown/engine-fault.txt
+sbbad=""
+for m in shortbillingish2 shortbillingish2m shortbillingish3 shortbillingish3m shortbillingish4 shortbillingish4m shortbillingishm; do
+  d="$T/o-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 0 ] && [ -s "$d/stdout.txt" ] && [ "$ck" = other ] && [ ! -e "$d/cooldown" ] && [ ! -e "$d/engine-fault.txt" ] || sbbad="${sbbad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$sbbad" ]; r=$?
+ok "负向：正常退 0 的短报告（单行与多行）讨论 insufficient_balance / HTTP 402 wallet_required / Error: payment_required 判 other、保持 rc=0、不写 cooldown/engine-fault.txt${sbbad:+（${sbbad}）}" "$r"
+# 负向：F1/F2 中文汇报句、带中文尾注的 JSON、英文汇报完成句（含 HTTP 402 wallet_required）判 other、保持 rc=0、不写 cooldown/engine-fault.txt
+bbad=""
+for m in billneg1 billneg2 billneg3 billneg4 billneg5; do
+  d="$T/o-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 0 ] && [ -s "$d/stdout.txt" ] && [ "$ck" = other ] && [ ! -e "$d/cooldown" ] && [ ! -e "$d/engine-fault.txt" ] || bbad="${bbad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$bbad" ]; r=$?
+ok "负向：F1/F2 中文汇报句、带中文尾注的 JSON、英文汇报完成句判 other、保持 rc=0、不写 cooldown/engine-fault.txt${bbad:+（${bbad}）}" "$r"
+# 正向：F2 真实 402 JSON 响应正文含 review/docs/tests/handle 等英文词与直连大小写 billing JSON 均判上游故障、写 engine-fault.txt、退 1、不写 cooldown
+pbad=""
+for m in billpos1 billpos2 directbillingupper directbilling; do
+  d="$T/o-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  [ "$a" = 1 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ] || pbad="${pbad}${m}(rc=${a}) "
+done
+[ -z "$pbad" ]; r=$?
+ok "正向：F2 真实 402 JSON 响应正文含 review/docs/tests/handle 等英文词与直连大小写 billing JSON 均判上游故障、写 engine-fault.txt、退 1、不写 cooldown${pbad:+（${pbad}）}" "$r"
+# 本轮回归 F1：多行正常短报告里单独一行的裸 JSON 不误判上游故障（classify=other、rc=0、无 engine-fault.txt/cooldown）
+d="$T/o-shortbillingjson"; mkdir -p "$d"; runpi shortbillingjson "$d" 20; a=$?
+ck="$(python3 "$CLF" "$d/stdout.txt" 2>/dev/null | cut -f1)"
+[ "$a" = 0 ] && grep -q 'wallet_required' "$d/stdout.txt" && [ "$ck" = other ] && [ ! -e "$d/engine-fault.txt" ] && [ ! -e "$d/cooldown" ]; r=$?
+ok "回归 F1：多行正常短报告里的裸 JSON 行（已修复 billing 判定，测试全过：+裸 JSON）判 other、保持 rc=0、不写 engine-fault.txt/cooldown" "$r"
+# 本轮回归 F1：单行裸 JSON 与 HTTP/1.1 402 Payment Required 后裸 JSON 均判上游故障、写 engine-fault.txt
+f1pbad=""
+for m in barebilling httpbilling; do
+  d="$T/o-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 1 ] && [ "$ck" = 上游故障 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ] || f1pbad="${f1pbad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$f1pbad" ]; r=$?
+ok "回归 F1：单行裸 JSON 与 HTTP/1.1 402 Payment Required+裸 JSON 判上游故障、写 engine-fault.txt、退 1、不写 cooldown${f1pbad:+（${f1pbad}）}" "$r"
+# 本轮回归 F2：显式错误前缀 Error: payment_required handling failed（exit 9）不因 handling 被跳过
+d="$T/o-billerrprefix"; mkdir -p "$d"; runpi billerrprefix "$d" 20; a=$?
+ck="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+[ "$a" = 9 ] && [ "$ck" = 上游故障 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ]; r=$?
+ok "回归 F2：真实报错行 Error: payment_required handling failed（exit 9）判上游故障、写 engine-fault.txt、保留 rc=9、不写 cooldown" "$r"
+# 本轮回归 F2：普通英文汇报句 Fixed payment_required error handling and tests passed 仍判 other、保持 rc=0
+d="$T/o-billreporten"; mkdir -p "$d"; runpi billreporten "$d" 20; a=$?
+ck="$(python3 "$CLF" "$d/stdout.txt" 2>/dev/null | cut -f1)"
+[ "$a" = 0 ] && [ "$ck" = other ] && [ ! -e "$d/engine-fault.txt" ] && [ ! -e "$d/cooldown" ]; r=$?
+ok "回归 F2：英文汇报句 Fixed payment_required error handling and tests passed 判 other、保持 rc=0、不写 engine-fault.txt/cooldown" "$r"
+# 本轮回归 F1：同流前序进度句「已完成第 1 步…」不触发完工门禁，后续真实 HTTP 402 单行 JSON 判上游故障、退 0→1、写 engine-fault.txt、不写 cooldown
+d="$T/o-f1stream402"; mkdir -p "$d"; runpi f1stream402 "$d" 20; a=$?
+ck="$(python3 "$CLF" "$d/stdout.txt" 2>/dev/null | cut -f1)"
+[ "$a" = 1 ] && [ "$ck" = 上游故障 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ]; r=$?
+ok "回归 F1：同流进度句已完成第 1 步，正在拉取配置... 后接 HTTP 402 单行 JSON 判上游故障、rc=0→1、写 engine-fault.txt、不写 cooldown" "$r"
+# 本轮回归 F1：同流前序进度句后接 pretty 多行 JSON 同样判上游故障、退 0→1、写 engine-fault.txt、不写 cooldown
+d="$T/o-f1streampretty402"; mkdir -p "$d"; runpi f1streampretty402 "$d" 20; a=$?
+ck="$(python3 "$CLF" "$d/stdout.txt" 2>/dev/null | cut -f1)"
+[ "$a" = 1 ] && [ "$ck" = 上游故障 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ]; r=$?
+ok "回归 F1：同流进度句已完成第 1 步，正在拉取配置... 后接 HTTP 402 pretty 多行 JSON 判上游故障、rc=0→1、写 engine-fault.txt、不写 cooldown" "$r"
+# 本轮回归 F1/F2：前序 tests passed / 测试通过 后直接真实 HTTP 402 JSON（exit 0 与 exit 9）仍判上游故障，不写 cooldown
+f12bad=""
+for spec in f1tests402:1 f1tests402rc9:9 f2cn402:1 f2cn402rc9:9; do
+  m="${spec%%:*}"; want="${spec##*:}"; d="$T/o-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = "$want" ] && [ "$ck" = 上游故障 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ] || f12bad="${f12bad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$f12bad" ]; r=$?
+ok "回归 F1/F2：同流前序 tests passed / 测试通过 后接真实 HTTP 402 JSON 判上游故障、exit 0 改 rc=1、exit 9 保留、写 engine-fault.txt、不写 cooldown${f12bad:+（${f12bad}）}" "$r"
+# 本轮回归 F3：带日志级别/ISO 时间戳前缀的自然语言 402 判上游故障、rc=0→1、写 engine-fault.txt、不写 cooldown
+f3bad=""
+for m in f3logerr f3logtsstatus f3logtserr; do
+  d="$T/o-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 1 ] && [ "$ck" = 上游故障 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ] || f3bad="${f3bad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$f3bad" ]; r=$?
+ok "回归 F3：[ERROR]/ISO 时间戳前缀的自然语言 402 判上游故障、rc=0→1、写 engine-fault.txt、不写 cooldown${f3bad:+（${f3bad}）}" "$r"
+# 本轮回归 F1/F2/F3 反向：引用式完工报告与后置 done/Note 样本仍判 other、保持 rc=0、无 engine-fault.txt/cooldown
+refbad=""
+for m in f3refpretty shortbillingjson f2enpostfixfixed f1neg5; do
+  d="$T/o-ref-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 0 ] && [ "$ck" = other ] && [ ! -e "$d/engine-fault.txt" ] && [ ! -e "$d/cooldown" ] || refbad="${refbad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$refbad" ]; r=$?
+ok "回归 F1/F2/F3 反向：引用式完工报告、裸 JSON 报告、HTTP 402 wallet_required fixed、Note 含 402 均判 other、保持 rc=0、不写 engine-fault.txt/cooldown${refbad:+（${refbad}）}" "$r"
+# 本轮回归 F2：非 JSON 英文后置 fixed/updated/resolved 短报告判 other、保持 rc=0、无 engine-fault.txt/cooldown
+f2postbad=""
+for m in f2enpostfixfixed f2enpostfixupdated f2enpostfixresolved; do
+  d="$T/o-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 0 ] && [ -s "$d/stdout.txt" ] && [ "$ck" = other ] && [ ! -e "$d/engine-fault.txt" ] && [ ! -e "$d/cooldown" ] || f2postbad="${f2postbad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$f2postbad" ]; r=$?
+ok "回归 F2：英文后置短报告 HTTP 402 wallet_required fixed/updated/resolved 判 other、保持 rc=0、不写 engine-fault.txt/cooldown${f2postbad:+（${f2postbad}）}" "$r"
+# 本轮回归 F2：显式失败动词 Error: payment_required handling failed（exit 9）仍判上游故障、写 engine-fault.txt
+d="$T/o-f2enpostfixfailed"; mkdir -p "$d"; runpi f2enpostfixfailed "$d" 20; a=$?
+ck="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+[ "$a" = 9 ] && [ "$ck" = 上游故障 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ]; r=$?
+ok "回归 F2：Error: payment_required handling failed（exit 9）仍判上游故障、写 engine-fault.txt、保留 rc=9、不写 cooldown" "$r"
+# 本轮回归 F1 反向：非 JSON 行必须以显式错误前缀开头，Markdown 表格/复述/说明/失败回滚/Note 含 HTTP 402 wallet_required 均判 other、保持 rc=0、无 engine-fault.txt
+f1nbad=""
+for m in f1neg1 f1neg2 f1neg3 f1neg4 f1neg5; do
+  d="$T/o-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 0 ] && [ -s "$d/stdout.txt" ] && [ "$ck" = other ] && [ ! -e "$d/cooldown" ] && [ ! -e "$d/engine-fault.txt" ] || f1nbad="${f1nbad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$f1nbad" ]; r=$?
+ok "回归 F1 反向：复述/说明/失败回滚/Markdown 表格/Note 含 HTTP 402 wallet_required 均判 other、保持 rc=0、不写 engine-fault.txt/cooldown${f1nbad:+（${f1nbad}）}" "$r"
+# 本轮回归 F1/F2 反向：billing service unavailable 等含 billing 字样的非 402 文本不改判计费故障、保持 rc=0、无 engine-fault.txt
+d="$T/o-f1neg6"; mkdir -p "$d"; runpi f1neg6 "$d" 20; a=$?
+[ "$a" = 0 ] && [ -s "$d/stdout.txt" ] && [ ! -e "$d/cooldown" ] && [ ! -e "$d/engine-fault.txt" ]; r=$?
+ok "回归 F1/F2 反向：billing service unavailable 保持 rc=0、不写 engine-fault.txt/cooldown" "$r"
+# 本轮回归 F1 正向保留：显式中文错误前缀+HTTP 402+余额不足（含「文档说明」）仍判上游故障、写 engine-fault.txt、退 0→1
+d="$T/o-f1poscn"; mkdir -p "$d"; runpi f1poscn "$d" 20; a=$?
+ck="$(python3 "$CLF" "$d/stdout.txt" 2>/dev/null | cut -f1)"
+[ "$a" = 1 ] && [ "$ck" = 上游故障 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ]; r=$?
+ok "回归 F1 正向：错误：HTTP 402 余额不足，请查看文档说明 仍判上游故障、写 engine-fault.txt、退 0→1、不写 cooldown" "$r"
+# 三模式契约（FAC_CLASSIFY_RC）：模式 3 直连 rc=0 只拦纯原始错误/显式协议头+计费 JSON；F1 反向汇报句保持 rc=0/other
+f1revbad=""
+for m in f1revI f1revCn; do
+  d="$T/o-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 0 ] && [ -s "$d/stdout.txt" ] && [ "$ck" = other ] && [ ! -e "$d/engine-fault.txt" ] && [ ! -e "$d/cooldown" ] && [ ! -e "$d/quota-exhausted.txt" ] || f1revbad="${f1revbad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$f1revbad" ]; r=$?
+ok "三模式 F1 反向（直连 rc=0）：I fixed the billing classification: / 我修复了计费判定：后接 HTTP 402 wallet_required 均判 other、保持 rc=0、不写 engine-fault.txt/cooldown${f1revbad:+（${f1revbad}）}" "$r"
+# 模式 2：直连非 0（exit 1）进度/tests passed/测试通过 后接裸 JSON 仍判上游故障、rc=1、写 engine-fault.txt、无 cooldown
+m2bad=""
+for m in mode2progress402 mode2tests402 mode2cn402; do
+  d="$T/o-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 1 ] && [ "$ck" = 上游故障 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ] && [ ! -e "$d/quota-exhausted.txt" ] || m2bad="${m2bad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$m2bad" ]; r=$?
+ok "三模式模式 2（直连非 0 失败）：已完成第 1 步.../tests passed/测试通过 后接裸 JSON 均判上游故障、rc=1、写 engine-fault.txt、不写 cooldown${m2bad:+（${m2bad}）}" "$r"
+# 模式 3：直连 rc=0 纯裸 JSON、pretty 多行 HTTP 402、[ERROR] 402、tests passed/进度句+显式 HTTP 402 JSON 均判上游故障、rc=1、写 engine-fault.txt、无 cooldown
+m3bad=""
+for m in barebilling http402pretty f3logerr f1tests402 f1stream402; do
+  d="$T/o-m3-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 1 ] && [ "$ck" = 上游故障 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ] && [ ! -e "$d/quota-exhausted.txt" ] || m3bad="${m3bad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$m3bad" ]; r=$?
+ok "三模式模式 3（直连 rc=0）：纯裸 JSON、pretty 多行 HTTP 402、[ERROR] HTTP 402、tests passed/已完成第 1 步...+HTTP 402 JSON 均判上游故障、rc=1、写 engine-fault.txt、不写 cooldown${m3bad:+（${m3bad}）}" "$r"
+# 模式 3 反向：进度句后无错误头的裸 JSON（同流或双流 stderr）rc=0 保持 0、判 other、绝不写 engine-fault.txt/cooldown
+m3nbad=""
+for m in mode3progressbare dualstream402; do
+  d="$T/o-m3n-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(FAC_CLASSIFY_RC=0 python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 0 ] && [ "$ck" = other ] && [ ! -e "$d/engine-fault.txt" ] && [ ! -e "$d/cooldown" ] && [ ! -e "$d/quota-exhausted.txt" ] || m3nbad="${m3nbad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$m3nbad" ]; r=$?
+ok "三模式模式 3 反向（直连 rc=0）：自然语言进度句后无错误头的裸 JSON（同流/双流 stderr）均判 other、保持 rc=0、不写 engine-fault.txt/cooldown${m3nbad:+（${m3nbad}）}" "$r"
+# 本轮回归 F2 反向：假 pi 退 1 输出 billing 超时文本判 timeout_zero、不写 engine-fault.txt、不改写超时类
+f2nbad=""
+for m in f2neg1 f2neg2 f2neg3; do
+  d="$T/o-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 1 ] && [ "$ck" = timeout_zero ] && [ ! -e "$d/engine-fault.txt" ] && [ ! -e "$d/cooldown" ] || f2nbad="${f2nbad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$f2nbad" ]; r=$?
+ok "回归 F2 反向：billing request timed out / ReadTimeout: billing request timed out / billing timed out after 30 seconds 判 timeout_zero、不写 engine-fault.txt/cooldown${f2nbad:+（${f2nbad}）}" "$r"
+# 本轮回归 F2 反向：enginefault.classify 对 billing 超时文本判 timeout_zero，不判上游故障
+python3 - "$H" "$T" > "$T/ef-billing-timeout.out" 2>&1 <<'PYEFBT'
+import os, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+os.environ["FAC_HOME"] = os.path.join(T, "ef-bt-home")
+sys.path.insert(0, os.path.join(H, "scripts"))
+import enginefault
+for i, msg in enumerate(("billing request timed out", "ReadTimeout: billing request timed out", "billing timed out after 30 seconds")):
+    d = tempfile.mkdtemp(dir=T)
+    open(os.path.join(d, "stdout.txt"), "w", encoding="utf-8").close()
+    with open(os.path.join(d, "stderr.txt"), "w", encoding="utf-8") as f: f.write(msg + "\n")
+    with open(os.path.join(d, "rc"), "w", encoding="utf-8") as f: f.write("1")
+    got = enginefault.classify(d, rc=1)
+    assert got and got.get("kind") == enginefault.TIMEOUT_ZERO, (msg, got)
+print("EFBT_OK")
+PYEFBT
+r=$?; has "$(cat "$T/ef-billing-timeout.out" 2>/dev/null)" EFBT_OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/ef-billing-timeout.out" 2>/dev/null
+ok "回归 F2 enginefault.classify：billing 超时文本判 timeout_zero，不判上游故障" "$r"
+# 统一结构化 402/计费 4 层解析管线：分类器单测（pretty 多行、单/双引号、APIStatusError、API Error、自然语言、中文错误前缀、双流、汇报门禁、围栏、既有 quota）
+python3 - "$CLF" > "$T/classify-402pipe.out" 2>&1 <<'PYCL402'
+import os, subprocess, sys, tempfile
+clf = sys.argv[1]
+def run(out_text, err_text=""):
+    paths = []
+    for text in (out_text, err_text):
+        fd, p = tempfile.mkstemp(); os.close(fd); paths.append(p)
+        with open(p, "w", encoding="utf-8") as f: f.write(text)
+    try:
+        out = subprocess.check_output(["python3", clf, paths[0], paths[1]], text=True).rstrip("\n")
+    finally:
+        for p in paths: os.unlink(p)
+    parts = out.split("\t")
+    assert len(parts) == 4, out
+    return parts[0], parts[3]
+pos = [
+    ("HTTP/1.1 402 Payment Required\n{\n  \"error\": {\n    \"code\": \"insufficient_balance\",\n    \"message\": \"Insufficient balance\"\n  }\n}", "上游故障"),
+    ("Error code: 402 - {'error': {'code': 'insufficient_balance', 'message': 'Insufficient balance'}}", "上游故障"),
+    ('Error code: 402 - {"error": {"code": "insufficient_balance", "message": "Insufficient balance"}}', "上游故障"),
+    ("openai.APIStatusError: Error code: 402 - {'error': {'code': 'insufficient_balance', 'message': 'Insufficient balance'}}", "上游故障"),
+    ('API Error: 402 Payment Required - {"error":{"code":"payment_required"}}', "上游故障"),
+    ("HTTP/1.1 402 Payment Required: Insufficient balance", "上游故障"),
+    ("status=402 payment required", "上游故障"),
+    ('错误：{"error":{"code":"wallet_required"}}', "上游故障"),
+    ("Error: payment_required handling failed", "上游故障"),
+    ("已完成第 1 步，正在拉取配置...\nHTTP 402 {\"error\":{\"code\":\"wallet_required\"}}", "上游故障"),
+    ("已完成第 1 步，正在拉取配置...\nHTTP 402\n{\n  \"error\": {\"code\": \"wallet_required\"}\n}", "上游故障"),
+    ("已完成步骤 2\nHTTP 402 {\"error\":{\"code\":\"wallet_required\"}}", "上游故障"),
+    ("已完成环境检查\nHTTP 402 {\"error\":{\"code\":\"wallet_required\"}}", "上游故障"),
+    ("AxiosError: Request failed with status code 402", "上游故障"),
+    ("402 status code (no body)", "上游故障"),
+    ("已完成第 1 步，正在检查其余项...\n{\"code\":\"wallet_required\"}", "上游故障"),
+]
+for t, want in pos:
+    k, why = run(t)
+    assert k == want and why, (t, k, why)
+k, why = run("HTTP/1.1 402 Payment Required: Insufficient balance")
+assert k == "上游故障" and "（HTTP 402 付费钱包）" in why, (k, why)
+k, why = run("已完成第 1 步，正在检查其余项...\n", '{"code":"wallet_required"}')
+assert k == "上游故障" and "wallet_required" in why, (k, why)
+long = "HTTP/1.1 402 Payment Required: " + "x" * 200 + " wallet_required"
+k, why = run(long)
+assert k == "上游故障" and why.endswith(" [wallet_required]"), (k, why)
+neg = [
+    ('已修复：{"code":"wallet_required"}', "other"),
+    ("任务报告：\n已修复 402 计费判定，测试全过：\n" + '{"code":"wallet_required"}' + "\nHTTP/1.1 402 Payment Required\n{\n  \"error\": {\n    \"code\": \"insufficient_balance\",\n    \"message\": \"Insufficient balance\"\n  }\n}\n其余正常。", "other"),
+    ("任务报告：\n已修复 402 计费判定，测试全过：\nHTTP/1.1 402 Payment Required\n{\n  \"error\": {\n    \"message\": \"Insufficient balance\"\n  }\n}\n其余正常。", "other"),
+    ("```\nHTTP/1.1 402 Payment Required\n{\n  \"error\": {\"code\": \"insufficient_balance\", \"message\": \"Insufficient balance\"}\n}\n```", "other"),
+    ("Fixed payment_required error handling and tests passed", "other"),
+    ("HTTP 402 wallet_required fixed", "other"),
+    ("HTTP 402 wallet_required updated", "other"),
+    ("HTTP 402 wallet_required resolved", "other"),
+    ("我修复了计费判定：\nHTTP 402 wallet_required", "other"),
+    ("I fixed the billing classification:\nHTTP 402 wallet_required", "other"),
+    ("We updated the billing classifier:\nHTTP 402 wallet_required", "other"),
+    ("修复了计费判定：\nHTTP 402 wallet_required", "other"),
+    ("I verified the billing classification:\nHTTP 402 wallet_required", "other"),
+    ('已修复 billing 判定，测试全过：\n{"code":"wallet_required"}', "other"),
+    ('已修复 pretty 402，测试全过：\nHTTP/1.1 402 Payment Required\n{"error":{"code":"insufficient_balance"}}', "other"),
+    ('错误示例：{"error":{"code":"wallet_required"}}', "other"),
+    ("- HTTP/1.1 402 Payment Required", "other"),
+    ("`HTTP/1.1 402 Payment Required`", "other"),
+]
+for t, want in neg:
+    k, why = run(t)
+    assert k == want, (t, k, why)
+k, why = run("```\nHTTP/1.1 402 Payment Required: Insufficient balance\n")
+assert k == "上游故障", (k, why)
+for t in ("Insufficient credits",
+          'HTTP 429 {"error":{"code":"model_daily_limit","message":"daily free request allowance exhausted. Please review our docs; fixed in test. resets at 00:00 UTC"}}'):
+    k, why = run(t)
+    assert k == "quota", (t, k, why)
+print("CLF402OK")
+PYCL402
+r=$?; has "$(cat "$T/classify-402pipe.out" 2>/dev/null)" CLF402OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/classify-402pipe.out" 2>/dev/null
+ok "统一 402 管线分类器单测：pretty 多行 JSON、OpenAI 单/双引号 dict 与 APIStatusError、API Error、自然语言 HTTP/status 402、中文错误前缀、双流 stderr 裸 JSON 均判上游故障；汇报前缀/多行汇报引用的 pretty 402 JSON（不落 quota）/Markdown 围栏/英文汇报句均判 other；未闭合围栏不吞末尾报错；既有 Insufficient credits 与 429 model_daily_limit 仍判 quota" "$r"
+# 统一 402 管线：enginefault 自然语言 402 归上游故障 + 30 分钟故障冷却，不写 quota-exhausted.txt
+EF402="$T/ef402"; mkdir -p "$EF402"
+python3 - "$H" "$EF402" > "$T/ef402.out" 2>&1 <<'PYEF402'
+import os, sys, time
+H, base = sys.argv[1], sys.argv[2]
+os.environ["FAC_HOME"] = os.path.join(base, "home")
+sys.path.insert(0, os.path.join(H, "scripts"))
+import enginefault
+def mk(name, text):
+    d = os.path.join(base, name); os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "stderr.txt"), "w", encoding="utf-8") as f: f.write(text + "\n")
+    with open(os.path.join(d, "rc"), "w", encoding="utf-8") as f: f.write("1")
+    return d
+for i, msg in enumerate(("HTTP/1.1 402 Payment Required: Insufficient balance",
+                         "status=402 payment required",
+                         "Error code: 402 - {'error': {'code': 'insufficient_balance'}}",
+                         "openai.APIStatusError: Error code: 402 - {}",
+                         "API Error: 402 Payment Required - {}",
+                         "AxiosError: Request failed with status code 402",
+                         "402 status code (no body)")):
+    got = enginefault.infer_fault(mk("m%d" % i, msg), rc=1)
+    assert got and got.get("kind") == enginefault.UPSTREAM, (msg, got)
+now = time.time()
+rf = enginefault.record_failure("fam_402", "eng_402", "j1", enginefault.UPSTREAM,
+                                "HTTP/1.1 402 Payment Required: Insufficient balance", at=now)
+assert rf["cooled"] and 1790 <= rf["until"] - now <= 1810, rf
+assert not os.path.exists(os.path.join(os.environ["FAC_HOME"], "quota-exhausted.txt")), "不该写 quota-exhausted.txt"
+print("EF402OK")
+PYEF402
+r=$?; has "$(cat "$T/ef402.out" 2>/dev/null)" EF402OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/ef402.out" 2>/dev/null
+ok "统一 402 管线 enginefault：HTTP/status/Error-code 402 与自然语言 402 归上游故障，record_failure 记 30 分钟故障冷却且不写 quota-exhausted.txt" "$r"
+# 返工 F1：enginefault 复用 engine-classify._billing_hit（按单文件流）并收紧 _BILLING_FAULT_RE。
+# 失败活的测试断言行与普通 5xx 含 billing 字样不得误判计费或首次 30 分钟冷却；真实 402/计费及显式 engine-fault.txt 首次即 30 分钟。
+EFBF1="$T/ef_billing_f1"; mkdir -p "$EFBF1"
+python3 - "$H" "$EFBF1" > "$T/ef_billing_f1.out" 2>&1 <<'PYEFBF1'
+import os, sys, time
+H, base = sys.argv[1], sys.argv[2]
+os.environ["FAC_HOME"] = os.path.join(base, "home")
+sys.path.insert(0, os.path.join(H, "scripts"))
+import enginefault
+
+def mk(name, files, rc=1):
+    d = os.path.join(base, name); os.makedirs(d, exist_ok=True)
+    for k, v in files.items():
+        with open(os.path.join(d, k), "w", encoding="utf-8") as f: f.write(v)
+    if rc is not None:
+        with open(os.path.join(d, "rc"), "w", encoding="utf-8") as f: f.write(str(rc))
+    return d
+
+now = time.time()
+# 1) 失败活测试断言行含 insufficient_balance：infer_fault 返回 None，record_failure 不写 30 分钟冷却
+msg = "E assert 'insufficient_balance' in out\n"
+d = mk("assert-line", {"stderr.txt": msg})
+assert enginefault.infer_fault(d, rc=1) is None, enginefault.infer_fault(d, rc=1)
+r = enginefault.record_failure("fam_assert", "eng_assert", "j1", enginefault.UPSTREAM, msg.strip(), at=now)
+assert not r["cooled"], r
+assert enginefault.active_fault_cooling("fam_assert", at=now + 1) is None
+# 2) 失败活普通 5xx 含 billing 字样：infer_fault 归普通 5xx（上游故障），record_failure 首次不冷却、第二次走普通 15 分钟阈值
+msg = "HTTP 500 billing service unavailable\n"
+d = mk("5xx-billing", {"stderr.txt": msg})
+got = enginefault.infer_fault(d, rc=1)
+assert got and got.get("kind") == enginefault.UPSTREAM and "500" in got.get("detail", ""), got
+r1 = enginefault.record_failure("fam_5xx", "eng_5xx", "j1", got["kind"], got["detail"], at=now)
+assert not r1["cooled"], r1
+r2 = enginefault.record_failure("fam_5xx", "eng_5xx", "j2", got["kind"], got["detail"], at=now + 1)
+assert r2["cooled"] and 890 <= r2["until"] - (now + 1) <= 910, r2
+# 3) 真实 402/billing 错误：infer_fault 判上游故障，record_failure 首次即 30 分钟冷却；按单文件流判定不受另一文件汇报句干扰
+for name, text in (("real402", 'HTTP/1.1 402 Payment Required\n{"error":{"code":"insufficient_balance"}}\n'),
+                   ("real402token", 'HTTP 402 {"error":{"code":"wallet_required"}}\n')):
+    d = mk(name, {"stderr.txt": text})
+    got = enginefault.infer_fault(d, rc=1)
+    assert got and got.get("kind") == enginefault.UPSTREAM, (text, got)
+    r = enginefault.record_failure("fam_" + name, "eng_" + name, "j1", got["kind"], got["detail"], at=now)
+    assert r["cooled"] and 1790 <= r["until"] - now <= 1810, (text, got, r)
+d = mk("stream402", {"stderr.txt": '{"code":"wallet_required"}\n', "relay.log": '已修复：402 计费判定，测试全过。\n'})
+got = enginefault.infer_fault(d, rc=1)
+assert got and got.get("kind") == enginefault.UPSTREAM, got
+# 4) 显式 engine-fault.txt 的 402/计费原因：classify 判上游故障，record_failure 首次 30 分钟；显式且非 402/计费原因不升格
+for name, line in (("explicit402", "上游故障 付费钱包余额不足或需绑定钱包（HTTP 402），非免费日额度\n"),
+                   ("explicit402http", "上游故障 HTTP 402 Payment Required\n")):
+    d = mk(name, {"engine-fault.txt": line}, rc=1)
+    got = enginefault.classify(d, rc=1)
+    assert got and got.get("kind") == enginefault.UPSTREAM and got.get("explicit") is True, got
+    r = enginefault.record_failure("fam_" + name, "eng_" + name, "j1", got["kind"], got["detail"], at=now)
+    assert r["cooled"] and 1790 <= r["until"] - now <= 1810, (got, r)
+r = enginefault.record_failure("fam_explicit_bad", "eng", "j1", enginefault.UPSTREAM,
+                               "HTTP 500 billing service unavailable", at=now, explicit=True)
+assert not r["cooled"], r
+print("EFBF1OK")
+PYEFBF1
+r=$?; has "$(cat "$T/ef_billing_f1.out" 2>/dev/null)" EFBF1OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || cat "$T/ef_billing_f1.out" 2>/dev/null
+ok "返工 F1：enginefault 复用 engine-classify._billing_hit（按单文件流）；测试断言行 insufficient_balance 不误判不冷却；普通 HTTP 500 billing 只按普通 5xx 阈值（首次不冷却、第二次 15 分钟）；真实 402/计费与显式 engine-fault.txt 首次即 30 分钟冷却" "$r"
+# 统一 402 管线：runpi 真启动脚本集成回归（正向 rc=0→1 写 engine-fault.txt、无 cooldown/quota-exhausted；反向保持 rc=0 判 other）
+P402="$T/o-402pipe"; mkdir -p "$P402"
+posbad=""
+for m in http402pretty openai402single openai402double openai402status apierror402 nl402http nl402status cnprefix402; do
+  d="$P402/pos-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  [ "$a" = 1 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ] && [ ! -e "$d/quota-exhausted.txt" ] || posbad="${posbad}${m}(rc=${a}) "
+done
+[ -z "$posbad" ]; r=$?
+ok "统一 402 管线正向集成：HTTP/1.1 402+pretty JSON、OpenAI 单/双引号 dict、APIStatusError、API Error、自然语言 HTTP/status 402、中文错误前缀+JSON 均写 engine-fault.txt、rc=0→1、绝不写 cooldown/quota-exhausted${posbad:+（${posbad}）}" "$r"
+negbad=""
+for m in cnreportjson reportpretty402 fenced402 enreport402; do
+  d="$P402/neg-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 0 ] && [ "$ck" = other ] && [ ! -e "$d/engine-fault.txt" ] && [ ! -e "$d/cooldown" ] && [ ! -e "$d/quota-exhausted.txt" ] || negbad="${negbad}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$negbad" ]; r=$?
+ok "统一 402 管线反向集成：已修复前缀+JSON、多行中文汇报引用的裸 JSON 与 pretty 402 JSON、Markdown 围栏 402、英文汇报句均判 other、保持 rc=0、不写 engine-fault.txt/cooldown/quota-exhausted${negbad:+（${negbad}）}" "$r"
+# 既有非 402 Insufficient credits 仍判 quota：写 cooldown 与 quota-exhausted.txt、退 75、不写 engine-fault.txt
+d="$P402/quota-credits"; mkdir -p "$d"; runpi insufficientcredits "$d" 20; a=$?
+read -r cu _ < "$d/cooldown" 2>/dev/null || cu=0
+[ "$a" = 75 ] && [ -f "$d/cooldown" ] && [ "${cu:-0}" -gt "$(date +%s)" ] && [ -s "$d/quota-exhausted.txt" ] && [ ! -e "$d/engine-fault.txt" ]; r=$?
+ok "既有非 402 Insufficient credits 仍判 quota：写 cooldown 与 quota-exhausted.txt、退 75、不写 engine-fault.txt" "$r"
+# 正向：直连无转发 state，响应正文 insufficient_balance 优先判上游故障、写 engine-fault.txt，不写 quota cooldown/quota-exhausted、不退 75
+mkdir -p "$T/o-directbill"; runpi directbilling "$T/o-directbill" 20; a=$?
+[ "$a" = 1 ] && grep -q '^上游故障' "$T/o-directbill/engine-fault.txt" && grep -q insufficient_balance "$T/o-directbill/engine-fault.txt" && [ ! -e "$T/o-directbill/cooldown" ] && [ ! -e "$T/o-directbill/quota-exhausted.txt" ]; b=$?
+mkdir -p "$T/o-directbill9"; runpi directbilling9 "$T/o-directbill9" 20; c=$?
+[ "$c" = 9 ] && grep -q '^上游故障' "$T/o-directbill9/engine-fault.txt" && grep -q insufficient_balance "$T/o-directbill9/engine-fault.txt" && [ ! -e "$T/o-directbill9/cooldown" ] && [ ! -e "$T/o-directbill9/quota-exhausted.txt" ]; d=$?
+mkdir -p "$T/o-directbillq/tmp"; printf '%s\n' '{"kind":"quota","retry_after":0,"reset":0,"reason":"额度用完"}' > "$T/o-directbillq/tmp/relay-state.json"
+runpi directbilling "$T/o-directbillq" 20; e=$?
+[ "$e" = 1 ] && grep -q '^上游故障' "$T/o-directbillq/engine-fault.txt" && grep -q insufficient_balance "$T/o-directbillq/engine-fault.txt" && [ ! -e "$T/o-directbillq/cooldown" ] && [ ! -e "$T/o-directbillq/quota-exhausted.txt" ]; f=$?
+[ "$a$b$c$d$e$f" = "109010" ]; r=$?
+ok "直连无转发 state：响应正文 insufficient_balance 优先判上游故障、写 engine-fault.txt、不写 quota cooldown/quota-exhausted、不退 75（退 0 改成 1，非 0 保留；已有 quota 转发状态时文本仍优先判上游故障）" "$r"
+# 正向：直连无转发 state，大写 billing 令牌不区分大小写：写 engine-fault.txt、退 0 改 1、非 0 保留，不写 quota cooldown/quota-exhausted
+mkdir -p "$T/o-directbillupper"; runpi directbillingupper "$T/o-directbillupper" 20; a=$?
+[ "$a" = 1 ] && grep -q '^上游故障' "$T/o-directbillupper/engine-fault.txt" && grep -q WALLET_REQUIRED "$T/o-directbillupper/engine-fault.txt" && [ ! -e "$T/o-directbillupper/cooldown" ] && [ ! -e "$T/o-directbillupper/quota-exhausted.txt" ]; b=$?
+mkdir -p "$T/o-directbillupper9"; runpi directbillingupper9 "$T/o-directbillupper9" 20; c=$?
+[ "$c" = 9 ] && grep -q '^上游故障' "$T/o-directbillupper9/engine-fault.txt" && grep -q PAYMENT_REQUIRED "$T/o-directbillupper9/engine-fault.txt" && [ ! -e "$T/o-directbillupper9/cooldown" ] && [ ! -e "$T/o-directbillupper9/quota-exhausted.txt" ]; d=$?
+[ "$a$b$c$d" = "1090" ]; r=$?
+ok "直连无转发 state：大写 billing 令牌（WALLET_REQUIRED / PAYMENT_REQUIRED）不区分大小写，写 engine-fault.txt、退 0 改 1、非 0 保留，不写 quota cooldown/quota-exhausted" "$r"
+# 正向：直连真实 429 长额度错误正文含 review/docs/fixed/test 等讨论词仍判 quota，写 cooldown/quota-exhausted、退 75、不写 engine-fault.txt
+mkdir -p "$T/o-429words"; runpi quota429words "$T/o-429words" 20; a=$?
+read -r qu _ < "$T/o-429words/cooldown" 2>/dev/null || qu=0
+[ "$a" = 75 ] && [ -f "$T/o-429words/cooldown" ] && [ "${qu:-0}" -gt "$(date +%s)" ] && [ -s "$T/o-429words/quota-exhausted.txt" ] && [ ! -e "$T/o-429words/engine-fault.txt" ]; b=$?
+[ "$a$b" = "750" ]; r=$?
+ok "直连真实 429 长额度错误正文含 review/docs/fixed/test 等讨论词仍判 quota，写 cooldown/quota-exhausted、退 75、不写 engine-fault.txt" "$r"
 # 自己退 0 但没出报告：按失败处理
 mkdir -p "$T/o-empty"; runpi empty "$T/o-empty" 20; a=$?; [ "$a" = 41 ] && grep -q '没出报告' "$T/o-empty/stderr.txt"; ok "工人退 0 但没出报告按失败处理" $?
 # 环境里的令牌不跟进去；git stash 被拦；真把 bwrap 从 PATH 里拿掉时退回直接跑、说一句没上沙箱
@@ -677,6 +1172,136 @@ FAKE_MODE=apiquota0 qrun "$QH/o-ratebig" "$P_PLAIN"; k2=$?
 rm -f "$HOME/.config/factory/engines.d/pi.env"; kill "$qupid" 2>/dev/null; wait "$qupid" 2>/dev/null
 [ "$a$b$c$d$e$f$g$h$i2$j$k2$l" = 75075075075075000 ] || { echo "-- 429 冷却 rc=$a$b$c$d$e$f$g$h$i2$j$k2$l --"; tail -3 "$QH"/*.callerr 2>/dev/null; cat "$QH/o-month/cooldown" 2>/dev/null; echo "-- 上游 ports=$(tr '\n' ' ' < "$QH/ports" 2>/dev/null) --"; tail -3 "$QH/up.err" 2>/dev/null; }
 [ "$a$b$c$d$e$f$g$h$i2$j$k2$l" = 75075075075075000 ]; ok "429 长窗口耗尽（启动脚本）：没恢复时刻时按 ENGINE_COOLDOWN_SECONDS 冷却（配 300 就是 300 秒，走转发和直连都一样；没配 3600）并退 75；月度重置在 26 天后的 cooldown 钳到 8 天以内、退 75、原因留原话；工人吞了报错退 0、报告超 2KB 但转发状态是 quota 照样写 cooldown 退 75，转发状态只是 rate 的长报告不拦 $a$b$c$d$e$f$g$h$i2$j$k2$l" $?
+
+# 402 付费钱包余额不足（wallet_required）不再冒充 24h 免费日额度：假上游返回 HTTP 402 {"error":{"code":"wallet_required"}}，
+# 全线路 402 时转发状态 kind=billing、不写 24h 免费日额度 cooldown/quota-exhausted、启动脚本写 engine-fault.txt 走 30 分钟故障冷却；
+# 单线路 402 切到健康线路 200 并清空状态；429 model_daily_limit / weekly_credit_limit 照旧判长窗口 quota、写 cooldown 退 75。
+# （负向核对：is_billing_fault/write_verdict 退回 402→quota 时，全 402 状态变 quota、写 cooldown 退 75，转发与启动脚本两组断言红；
+#   单线路 402 不换线红；先落盘 billing state 后 200 不清状态红；429 长窗口判不成 quota 或退不出 75 红；enginefault 不认 wallet_required 或不写 30 分钟冷却红）
+W402="$T/w402"; mkdir -p "$W402"
+cat > "$T/w402up.py" <<'EUP'
+import sys, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+log = sys.argv[1]
+def body(mode):
+    if mode == "wallet": return 402, b'{"error":{"code":"wallet_required"}}'
+    if mode == "ok": return 200, b'{}'
+    if mode == "daily": return 429, b'{"error":{"code":"model_daily_limit","message":"daily free request allowance exhausted, resets in 2 hours"}}'
+    if mode == "weekly": return 429, b'{"error":{"code":"weekly_credit_limit","message":"weekly credits used up. refills in about 33 hours"}}'
+    return 500, b'{}'
+def serve(mode):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            open(log, "a").write(mode + "\n")
+            code, data = body(mode)
+            self.send_response(code); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+    s = ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=s.serve_forever, daemon=True).start()
+    print(s.server_address[1]); sys.stdout.flush()
+for m in sys.argv[2:]: serve(m)
+threading.Event().wait()
+EUP
+: > "$W402/up.log"; : > "$W402/ports"; echo fake-key > "$W402/key"
+python3 "$T/w402up.py" "$W402/up.log" wallet ok daily weekly > "$W402/ports" 2>"$W402/up.err" & wpid=$!
+i=0; while [ "$(wc -l < "$W402/ports" 2>/dev/null | tr -d ' ')" -lt 4 ] && [ $i -lt 300 ] && kill -0 "$wpid" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
+python3 - "$H" "$W402" > "$W402/relay.out" 2>&1 <<'PYW'
+import json, os, subprocess, sys, time, urllib.error, urllib.request
+H, W = sys.argv[1], sys.argv[2]
+ports = [int(x) for x in open(os.path.join(W, "ports")).read().split()]
+P_WALLET, P_OK, P_DAILY, P_WEEKLY = ports
+key = os.path.join(W, "key")
+def ups(): return [l.strip() for l in open(os.path.join(W, "up.log"))]
+def run(name, lines, n, seed=None):
+    d = os.path.join(W, name); os.makedirs(d)
+    spec = os.path.join(d, "relay.spec"); state = os.path.join(d, "relay-state.json")
+    if seed and os.path.exists(seed):
+        open(state, "wb").write(open(seed, "rb").read())
+    open(spec, "w").write("auth_header\tAuthorization\nauth_prefix\tBearer \nmodels\t\nstate\t%s\n" % state
+                          + "".join("line\t%s\thttp://127.0.0.1:%d\t%s\n" % (n2, p, key) for n2, p in lines))
+    p = subprocess.Popen([sys.executable, os.path.join(H, "scripts", "engines", "engine-relay.py"), "--spec", spec,
+                          "--port-file", os.path.join(d, "port"), "--pid-file", os.path.join(d, "pid"),
+                          "--log", os.path.join(d, "relay.log"), "--state", state])
+    port = ""
+    for _ in range(300):
+        try: port = open(os.path.join(d, "port")).read().strip()
+        except OSError: port = ""
+        if port: break
+        time.sleep(0.1)
+    assert port, "转发没起来"
+    base = "http://127.0.0.1:" + port
+    def post():
+        r = urllib.request.Request(base + "/v1/chat", data=b'{"model":"m"}', headers={"Content-Type": "application/json"})
+        try: return urllib.request.urlopen(r, timeout=5).status
+        except urllib.error.HTTPError as e: return e.code
+    try:
+        before = ups(); t0 = int(time.time()); codes = [post() for _ in range(n)]; t1 = int(time.time()); after = ups()
+        st = json.load(open(state)) if os.path.exists(state) else None
+        return codes, st, after[len(before):], t0, t1
+    finally:
+        p.terminate(); p.wait()
+# 1. 全线路 402 wallet_required：两条线路都 402，状态 kind=billing、retry_after/reset=0，原因写明付费钱包非免费日额度
+codes, st, hit, t0, t1 = run("all402", [("one", P_WALLET), ("two", P_WALLET)], 1)
+assert codes == [402] and hit == ["wallet", "wallet"], (codes, hit)
+assert st and st.get("kind") == "billing" and st.get("retry_after") == 0 and st.get("reset") == 0, st
+assert "付费钱包" in (st.get("reason") or "") and "非免费日额度" in (st.get("reason") or ""), st
+# 同趟再来一次仍打两条线：402 不当 24h 额度锁住线路不再打上游
+codes, st, hit, _, _ = run("all402b", [("one", P_WALLET), ("two", P_WALLET)], 2)
+assert codes == [402, 402] and hit == ["wallet", "wallet", "wallet", "wallet"], (codes, hit)
+assert st and st.get("kind") == "billing", st
+# 2. 单线路 402 换到健康线路 200；先落盘全 402 的 billing state，有线路 200 时必须把它清空
+billing_state = os.path.join(W, "all402", "relay-state.json")
+codes, st, hit, _, _ = run("mix1", [("one", P_WALLET), ("two", P_OK)], 1, seed=billing_state)
+assert codes == [200] and hit == ["wallet", "ok"] and st is None, (codes, hit, st)
+codes, st, hit, _, _ = run("mix2", [("one", P_OK), ("two", P_WALLET)], 1, seed=billing_state)
+assert codes == [200] and hit == ["ok"] and st is None, (codes, hit, st)
+# 3. 429 长窗口照旧：model_daily_limit / weekly_credit_limit 判 quota 并解出未来恢复时刻
+codes, st, hit, t0, t1 = run("daily", [("one", P_DAILY)], 1)
+assert codes == [429] and hit == ["daily"], (codes, hit)
+assert st and st.get("kind") == "quota" and t0 + 2 * 3600 - 300 <= st.get("reset", 0) <= t1 + 2 * 3600 + 300, st
+codes, st, hit, t0, t1 = run("weekly", [("one", P_WEEKLY)], 1)
+assert codes == [429] and hit == ["weekly"], (codes, hit)
+assert st and st.get("kind") == "quota" and t0 + 33 * 3600 - 300 <= st.get("reset", 0) <= t1 + 33 * 3600 + 300, st
+# 4. enginefault 认 wallet_required 文本为上游故障，并按 30 分钟故障冷却（不是 24h 免费额度）
+os.environ["FAC_HOME"] = os.path.join(W, "home")
+sys.path.insert(0, os.path.join(H, "scripts"))
+import enginefault
+d = os.path.join(W, "ef_wallet"); os.makedirs(d)
+open(os.path.join(d, "stderr.txt"), "w").write('HTTP 402 {"error":{"code":"wallet_required"}}\n')
+got = enginefault.infer_fault(d, rc=1)
+assert got and got.get("kind") == enginefault.UPSTREAM and "wallet_required" in got.get("detail", ""), got
+now = time.time()
+rf = enginefault.record_failure("fam_wallet", "eng_wallet", "j1", enginefault.UPSTREAM,
+                                "付费钱包余额不足或需绑定钱包（HTTP 402），非免费日额度", at=now)
+assert rf["cooled"] and 1790 <= rf["until"] - now <= 1810, rf
+print("W402OK")
+PYW
+r=$?; has "$(cat "$W402/relay.out" 2>/dev/null)" W402OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "-- 402 转发 --"; tail -12 "$W402/relay.out" 2>/dev/null; echo "-- 上游 ports=$(tr '\n' ' ' < "$W402/ports" 2>/dev/null) --"; tail -3 "$W402/up.err" 2>/dev/null; }
+[ "$r" = 0 ]; ok "402 wallet_required（转发）：全线路 402 时状态 kind=billing、不给 24h 免费额度重置（retry_after/reset=0、原因写明付费钱包非免费日额度），同趟两条线都照打不锁死；单线路 402 换健康线路 200 并清空状态；429 model_daily_limit/weekly_credit_limit 仍判长窗口 quota 并解出未来恢复时刻；enginefault 认 wallet_required 为上游故障并记 30 分钟故障冷却" $?
+P_WALLET=$(sed -n 1p "$W402/ports"); P_OK=$(sed -n 2p "$W402/ports"); P_DAILY=$(sed -n 3p "$W402/ports"); P_WEEKLY=$(sed -n 4p "$W402/ports")
+mkdir -p "$HOME/.config/factory/engines.d" "$W402/o-wallet" "$W402/o-wallet9" "$W402/o-daily" "$W402/o-weekly"
+w402run() {   # w402run <输出目录> <上游端口> [KEY=VAL...]：真启动脚本、真转发，工人按 FAKE_MODE
+  local out="$1" port="$2"; shift 2
+  printf 'ENGINE_BASE_ENV=FAKE_BASE\nENGINE_TOKEN_ENV=FAKE_TOKEN\nENGINE_MODEL=free-m\nENGINE_MODELS=free-m\nENGINE_RATE_WAIT=0\nENGINE_LINE=one|http://127.0.0.1:%s|%s\n' "$port" "$W402/key" > "$HOME/.config/factory/engines.d/pi.env"
+  env -i HOME="$HOME" PATH="$ENGP" ENGINE_SANDBOX=off FAKE_MODE="${FAKE_MODE:-apiquota}" "$@" bash "$H/scripts/engines/pi" "$T/wt-e" "$T/brief.md" "$out" 20 >/dev/null 2>"$out.callerr"
+}
+# 全线路 402：工人吞报错退 0 仍判 billing、写 engine-fault.txt、不写 cooldown/quota-exhausted、退 1；工人退 9 时同样写 engine-fault.txt、不写 cooldown、退 9
+FAKE_MODE=apiquota0 w402run "$W402/o-wallet" "$P_WALLET"; wa=$?
+wkind="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("kind",""))' "$W402/o-wallet/tmp/relay-state.json" 2>/dev/null)"
+[ "$wa" = 1 ] && [ "$wkind" = billing ] && grep -q '^上游故障 付费钱包' "$W402/o-wallet/engine-fault.txt" 2>/dev/null && [ ! -e "$W402/o-wallet/cooldown" ] && [ ! -e "$W402/o-wallet/quota-exhausted.txt" ]; wb=$?
+FAKE_MODE=apiquota w402run "$W402/o-wallet9" "$P_WALLET"; w9=$?
+[ "$w9" = 9 ] && grep -q '^上游故障 付费钱包' "$W402/o-wallet9/engine-fault.txt" 2>/dev/null && [ ! -e "$W402/o-wallet9/cooldown" ] && [ ! -e "$W402/o-wallet9/quota-exhausted.txt" ]; wb9=$?
+# 429 model_daily_limit / weekly_credit_limit 照旧走长窗口 quota 写 cooldown 退 75，不写 engine-fault.txt
+d0=$(date +%s); FAKE_MODE=apiquota w402run "$W402/o-daily" "$P_DAILY"; da=$?; d1=$(date +%s); qcool "$W402/o-daily" 7200 "$d0" "$d1"; db=$?
+[ "$da" = 75 ] && [ "$db" = 0 ] && [ ! -e "$W402/o-daily/engine-fault.txt" ]; dc=$?
+k0=$(date +%s); FAKE_MODE=apiquota w402run "$W402/o-weekly" "$P_WEEKLY"; ka=$?; k1=$(date +%s); qcool "$W402/o-weekly" 118800 "$k0" "$k1"; kb=$?
+[ "$ka" = 75 ] && [ "$kb" = 0 ] && [ ! -e "$W402/o-weekly/engine-fault.txt" ]; kc=$?
+rm -f "$HOME/.config/factory/engines.d/pi.env"; kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null
+[ "$wa" = 1 ] && [ "$wb" = 0 ] && [ "$w9" = 9 ] && [ "$wb9" = 0 ] && [ "$da" = 75 ] && [ "$db" = 0 ] && [ "$dc" = 0 ] && [ "$ka" = 75 ] && [ "$kb" = 0 ] && [ "$kc" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "-- 402 启动脚本 rc=$wa/$wb/$w9/$wb9/$da/$db/$dc/$ka/$kb/$kc --"; cat "$W402/o-wallet/engine-fault.txt" 2>/dev/null; cat "$W402/o-wallet/tmp/relay-state.json" 2>/dev/null; tail -3 "$W402"/*.callerr 2>/dev/null; }
+[ "$r" = 0 ]; ok "402 wallet_required（启动脚本）：全线路 402 时工人吞报错退 0 仍判 billing、写 engine-fault.txt、不写 cooldown/quota-exhausted、退 1；工人退 9 时写 engine-fault.txt、不写 cooldown、退 9（不误判退 75）；429 model_daily_limit/weekly_credit_limit 仍走长窗口 quota 写 cooldown 退 75 且不写 engine-fault.txt" $?
 
 # codex 与 agy 的 --probe、--quota 与 compat/timeout 兜底（含不含 timeout 的薄 PATH 与模拟远程 kit 软链调用）
 # （负向核对：codex/agy 未接 --probe、不补 fac-path.sh、缺 compat/timeout 兜底或 --probe 调真 CLI，对应断言红）

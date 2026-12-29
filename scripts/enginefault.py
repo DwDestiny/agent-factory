@@ -5,6 +5,7 @@
 状态放 <本机配置>/engine-faults/<家>.json；拦派工仍写同一套 cooldown/<家>（“<恢复时刻> <原因>”），fac next、泵、调度室看的是同一份。
 """
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -217,6 +218,39 @@ _TIMEOUT_STRONG_RE = re.compile(
     r"^Traceback\b|^\s*E\s+\w|(?:HTTP|status)\s*[45]\d\d"
 )
 
+_BILLING_FAULT_RE = re.compile(r"(?i)\b(?:wallet_required|payment_required|insufficient_balance|billing_error)\b|付费钱包|(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?Error(?:\s+code)?)\s*[:=\-]?\s*402\b|\b402\s+payment\s+required\b")
+
+_ENGINE_CLASSIFY = None
+
+
+def _engine_classify():
+    """懒加载同仓 scripts/engines/engine-classify.py（文件名带连字符，用 importlib）。"""
+    global _ENGINE_CLASSIFY
+    if _ENGINE_CLASSIFY is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engines", "engine-classify.py")
+        try:
+            spec = importlib.util.spec_from_file_location("fac_engine_classify", path)
+            if spec is None or spec.loader is None:
+                return None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception:
+            return None
+        _ENGINE_CLASSIFY = mod
+    return _ENGINE_CLASSIFY
+
+
+def _classify_billing_hit(blob):
+    """计费判定单一真源：逐文件流复用 engine-classify._billing_hit(blob)。"""
+    mod = _engine_classify()
+    fn = getattr(mod, "_billing_hit", None) if mod is not None else None
+    if not callable(fn):
+        return ""
+    try:
+        return fn(blob or "") or ""
+    except Exception:
+        return ""
+
 
 def _zero_output(outdir):
     """stdout 没写出有效报告（缺失、空或只有空白）：算零产出。"""
@@ -254,10 +288,14 @@ def infer_fault(outdir, rc=None, started=0):
     if read_text(os.path.join(outdir, "envfail"), 1000).strip():
         return None   # fac 已经认下机器/远程/收尾的环境失败，照旧换场所
     blobs = []
+    billing_hit = ""
     for name in ("stderr.txt", "relay.log", "driver-remote.log"):
         t = read_text(os.path.join(outdir, name))
-        if t:
-            blobs.append(t)
+        if not t:
+            continue
+        blobs.append(t)
+        if not billing_hit:
+            billing_hit = _classify_billing_hit(t)
     text = _strip_traceback_source("\n".join(blobs))
     low = text.lower()
     def hit(kind, pat, default):
@@ -269,6 +307,8 @@ def infer_fault(outdir, rc=None, started=0):
         return hit(AUTH, r"(?i).*(?:\b401\b|unauthorized|invalid[\s_-]*(?:api[\s_-]*)?key|authentication|token[\s_-]*expired|login[\s_-]*required).*", "401 登录失效")
     if re.search(r"\b403\b|forbidden|permission[\s_-]*denied.+(?:api|model|provider|account)|access[\s_-]*denied", low):
         return hit(AUTH, r"(?i).*(?:\b403\b|forbidden|access[\s_-]*denied).*", "403 登录失效")
+    if billing_hit:
+        return {"kind": UPSTREAM, "detail": compact(billing_hit), "source": "stderr/relay", "explicit": False}
     busy_pat = r"(?:model|server|engine)[\s_-]*(?:is[\s_-]*)?busy|capacity[\s_-]*exceeded|could[\s_-]*not[\s_-]*complete[\s_-]*this[\s_-]*request|overloaded[_ -]?error|service[_ -]?unavailable|upstream[\s_-]*connect[\s_-]*error"
     if re.search(r"\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable|temporarily[\s_-]*unavailable|overloaded|upstream|internal[\s_-]*server[\s_-]*error|" + busy_pat, low):
         return hit(UPSTREAM, r"(?i).*(?:\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable|temporarily[\s_-]*unavailable|overloaded|upstream|internal[\s_-]*server[\s_-]*error|" + busy_pat + r").*", "上游 5xx")
@@ -579,7 +619,18 @@ def record_success(family, job="", engine=""):
     return bool(update_state(family, win))
 
 
-def record_failure(family, engine, job, kind, detail, at=None):
+def _billing_fault_detail(detail, explicit=False):
+    text = detail or ""
+    if re.match(r"(?i)^\s*(?:>\s*)?(?:E\s+)?(?:AssertionError\b|assert\b)", text):
+        return False
+    if _BILLING_FAULT_RE.search(text):
+        return True
+    if explicit and re.search(r"(?i)\b402\b|计费|付费", text):
+        return True
+    return False
+
+
+def record_failure(family, engine, job, kind, detail, at=None, explicit=False):
     """记一次工人故障。达到规矩就写 cooldown/<家>；返回这次有没有新起/加重冷却、要不要叫登录。"""
     at = at or now()
     detail = compact(detail or kind)
@@ -611,6 +662,7 @@ def record_failure(family, engine, job, kind, detail, at=None):
         cooled = False
         new_episode = False
         timeout_trip = kind == TIMEOUT_ZERO and len(tz_same_engine) >= 2
+        billing_fault = kind == UPSTREAM and _billing_fault_detail(detail, explicit)
         detail_out = detail
         if active:
             cooled = True   # 已经歇着了：开打前已在跑的那些倒了照换工人，同一波上游故障不反复加重
@@ -635,8 +687,11 @@ def record_failure(family, engine, job, kind, detail, at=None):
             atomic_write(cooldown_path(family), "{} {}\n".format(file_until, why))
             cooled = True
             new_episode = True
-        elif kind in SEVERE or trial or strikes > 0 or len(jobs) >= 2:
-            if kind in SEVERE:
+        elif billing_fault or kind in SEVERE or trial or strikes > 0 or len(jobs) >= 2:
+            if billing_fault:
+                secs = 1800
+                strikes = max(1, strikes)
+            elif kind in SEVERE:
                 secs = SEVERE_COOLDOWN_S
                 strikes = max(1, strikes)
             else:

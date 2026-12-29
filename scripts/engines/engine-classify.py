@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # 把工人输出和转发状态归成 rate/quota/上游故障/timeout_zero/other：输出 <类>\t<秒>\t<恢复epoch>\t<原因>。只看末尾，避免报告里提到这个词就误判。
-import calendar, datetime, json, os, re, sys, time
+import ast, bisect, calendar, datetime, json, os, re, sys, time
 
 def tail(p, n=65536):
     try:
@@ -220,59 +220,607 @@ def _timeout_hit(text):
     return ""
 
 
+_BILLING_RE = re.compile(r"(?i)\b(?:wallet_required|billing_error|payment_required|insufficient_balance)\b")
+_BILLING_HTTP_RE = re.compile(
+    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?Error(?:\s+code)?)\s*[:=\-]?\s*402\b"
+    r"|\b402\s+(?:payment\s+required|status\s+code|client\s+error)\b"
+)
+_BILLING_MSG_RE = re.compile(r"(?i)\b(?:payment\s+required|insufficient\s+balance)\b")
+_BILLING_CJK_RE = re.compile(r"[\u4e00-\u9fff，。；：！？（）【】「」]")
+_EN_POSTFIX_DONE_RE = re.compile(
+    r"(?i)\b(?:fixed|updated|resolved|verified|passed|handled|covered|tested|implemented|refactored)\b"
+)
+_CJK_REPORT_RE = re.compile(
+    r"已(?:修复|修完|修好|改好|更新|解决|验证|补齐|覆盖)|改好了|"
+    r"我(?:已)?(?:修复|修完|修好|改好|处理)|修复了|修完了|修好了|处理了|"
+    r"测试(?:全过|通过|全绿)|全部(?:测试)?通过|任务报告\s*[:：]|(?:其余|功能)正常|现在\s*(?:判|归)|不再写\s*cooldown|"
+    r"回滚|挂了|改判|(?<!文档)说明|复述|判据|总结"
+)
+_EN_COMPLETION_RE = re.compile(
+    r"(?i)(?:all\s+tests?\s+passed|tests?\s+passed|"
+    r"(?:is|are|was|were)\s+now\s+(?:classified|mapped|treated|handled|returned))"
+)
+_EN_REPORT_START_RE = re.compile(
+    r"(?im)^\s*(?:(?:I|We)\s+(?:have\s+|just\s+)?)?(?:fixed|updated|resolved|verified|summary|report|changes)\b"
+)
+_REPORT_VERB_RE = re.compile(
+    r"(?i)(?:修复|修完|改好|处理了|\bfixed\b|\bupdated\b|\bresolved\b|\bverified\b)"
+)
+_STREAM_COMPLETION_RE = re.compile(
+    r"(?i)(?:测试(?:全过|通过|全绿)|全部(?:测试)?通过|任务报告\s*[:：]|(?:其余|功能)正常|"
+    r"已(?:修复|修完|修好|改好|更新|解决|验证|补齐|覆盖)|改好了|"
+    r"all\s+tests?\s+passed|tests?\s+passed|总结|判据)"
+)
+_ERR_START_RE = re.compile(
+    r"(?i)^\s*(?:"
+    r"(?:[A-Za-z_][\w.]*\.)?[A-Za-z_]\w*(?:Error|Exception|Fault)\b"
+    r"|(?:API\s+)?Error\b|(?:Exception|Fatal|Failed|ERR)\b"
+    r"|HTTP(?:/\d(?:\.\d)?)?\s*[:=]?\s*402\b"
+    r"|status(?:_?code)?\s*[:=]\s*402\b"
+    r"|402(?:\s+(?:payment\s+required|status\s+code|client\s+error)\b|\s*[:=\-])"
+    r"|错误\s*[:：]?|报错\s*[:：]?|异常\s*[:：]?|失败\s*[:：]?|故障\s*[:：]?"
+    r")"
+)
+_LOG_PREFIX_RE = re.compile(
+    r"^(?:\s*(?:\[\d{4}-\d{2}-\d{2}[^\]]*\]|"
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|"
+    r"\[(?:ERROR|ERR|FATAL|WARN|WARNING|INFO|CRITICAL)\]|"
+    r"(?:ERROR|ERR|FATAL)\s+(?=HTTP\b|status\b|402\b|\{)))+",
+    re.I,
+)
+_FENCE_BLOCK_RE = re.compile(r"(?m)^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$")
+_JSON_SUFFIX_RE = re.compile(r"""^[\s.,;:!?\-–—_ '"`()\[\]]*$""")
+_HTTP_KV_HEADER_RE = re.compile(
+    r"(?i)^(?:content-type|content-length|transfer-encoding|connection|date|server|"
+    r"cache-control|location|retry-after|vary|etag|expires|last-modified|accept-ranges|"
+    r"www-authenticate|proxy-authenticate|set-cookie|host|x-[a-z0-9-]+|"
+    r"access-control-[a-z0-9-]+)\s*:"
+)
+_MD_ITEM_RE = re.compile(r"^(?:[-*+>]\s|\d+[.)]\s)")
+_BILLING_WRAP_KEYS = ("error", "errors", "data", "body", "response", "detail", "details", "cause")
+_BILLING_STATUS_KEYS = ("status", "status_code", "statusCode", "code")
+_BILLING_TOKEN_KEYS = ("code", "type", "error", "error_code", "errorCode", "reason", "title")
+_BILLING_MSG_KEYS = ("message", "msg", "detail")
+_BILLING_ROLES = ("assistant", "user", "system")
+_BILLING_TYPES = ("assistant", "user", "system", "session", "result", "tool_use", "tool_result")
+
+
+def _strip_fences(text):
+    return _FENCE_BLOCK_RE.sub("", text or "")
+
+
+def _clean_text(text):
+    return _strip_fences(_strip_traceback_source(text or ""))
+
+
+def _iter_dict_spans(text):
+    """单趟字符栈扫所有平衡 {...}，按 (start, -end) 返回最外层优先的 span。"""
+    spans = []
+    stack = []
+    quote = ""
+    esc = False
+    text = text or ""
+    for i, ch in enumerate(text):
+        if stack:
+            if esc:
+                esc = False
+                continue
+            if quote:
+                if ch == "\\":
+                    esc = True
+                elif ch == quote:
+                    quote = ""
+                continue
+            if ch in ("'", '"'):
+                prev = text[i - 1] if i else ""
+                nxt = text[i + 1] if i + 1 < len(text) else ""
+                if not (ch == "'" and prev.isalnum() and nxt.isalnum()):
+                    quote = ch
+                continue
+        if ch == "{":
+            stack.append(i)
+        elif ch == "}" and stack:
+            start = stack.pop()
+            spans.append((start, i + 1))
+            if not stack:
+                quote = ""; esc = False
+    spans.sort(key=lambda sp: (sp[0], -sp[1]))
+    return spans
+
+
+def _parse_dict(raw):
+    try:
+        obj = json.loads(raw)
+        if isinstance(obj, dict):
+            return obj
+    except (TypeError, ValueError):
+        pass
+    try:
+        obj = ast.literal_eval(raw)
+        if isinstance(obj, dict):
+            return obj
+    except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+        pass
+    return None
+
+
+def _dict_has_billing(obj, has_402_header=False, _depth=0):
+    if _depth > 20:
+        return False
+    if isinstance(obj, list):
+        return any(_dict_has_billing(x, has_402_header, _depth + 1) for x in obj if isinstance(x, (dict, list)))
+    if not isinstance(obj, dict):
+        return False
+    if _depth == 0:
+        role = obj.get("role")
+        if isinstance(role, str) and role.lower() in _BILLING_ROLES:
+            return False
+        typ = obj.get("type")
+        if isinstance(typ, str) and typ.lower() in _BILLING_TYPES:
+            return False
+    for k in _BILLING_STATUS_KEYS:
+        if k in obj:
+            v = obj.get(k)
+            if not isinstance(v, bool) and (v == 402 or (isinstance(v, str) and v.strip() == "402")):
+                return True
+    for k in _BILLING_TOKEN_KEYS:
+        v = obj.get(k)
+        if isinstance(v, str) and _BILLING_RE.search(v):
+            return True
+    for k in _BILLING_MSG_KEYS:
+        v = obj.get(k)
+        if isinstance(v, str) and (_BILLING_RE.search(v) or _BILLING_MSG_RE.search(v)):
+            if not (_CJK_REPORT_RE.search(v) or _EN_COMPLETION_RE.search(v) or _EN_REPORT_START_RE.search(v)):
+                return True
+    for k in _BILLING_WRAP_KEYS:
+        if k in obj:
+            v = obj.get(k)
+            if isinstance(v, (dict, list)) and _dict_has_billing(v, has_402_header, _depth + 1):
+                return True
+    return bool(has_402_header)
+
+
+def _outermost_dict_spans(text):
+    chosen = []
+    for start, end in _iter_dict_spans(text):
+        if any(s <= start and end <= e for s, e, _o, _r in chosen):
+            continue
+        raw = text[start:end]
+        obj = _parse_dict(raw)
+        if isinstance(obj, dict):
+            chosen.append((start, end, obj, raw))
+    return chosen
+
+
+def _mask_spans(text, entries):
+    chars = list(text or "")
+    for start, end, _obj, _raw in entries:
+        for i in range(start, end):
+            if chars[i] != "\n":
+                chars[i] = " "
+    return "".join(chars)
+
+
+def _outer_without_spans(text):
+    spans = _outermost_dict_spans(text)
+    return _mask_spans(text, [x for x in spans if _dict_has_billing(x[2], has_402_header=True)])
+
+
+def _is_progress_only_line(line):
+    s = (line or "").strip()
+    return bool(s and re.fullmatch(
+        r"(?i)(?:tests?\s+passed|测试通过|全部(?:测试)?通过|测试(?:全过|全绿))[。.!！]?", s))
+
+
+def _is_report_colon_line(line):
+    s = (line or "").strip()
+    if not s or not s.endswith((":", "：")):
+        return False
+    return bool(_STREAM_COMPLETION_RE.search(s) or _CJK_REPORT_RE.search(s)
+                or _EN_COMPLETION_RE.search(s) or _EN_REPORT_START_RE.match(s)
+                or _REPORT_VERB_RE.search(s))
+
+
+def _is_direct_report_line(line):
+    s = (line or "").strip()
+    if not s:
+        return False
+    if _is_report_colon_line(s):
+        return True
+    if re.search(r"错误示例|错误例子", s):
+        return True
+    if _is_progress_only_line(s):
+        return False
+    if _CJK_REPORT_RE.search(s) or _EN_COMPLETION_RE.search(s):
+        return True
+    if _EN_REPORT_START_RE.match(s) or _REPORT_VERB_RE.search(s):
+        return True
+    return False
+
+
+def _line_has_report_verb(line):
+    s = (line or "").strip()
+    if not s:
+        return False
+    if re.search(r"错误示例|错误例子", s):
+        return True
+    return bool(_CJK_REPORT_RE.search(s) or _STREAM_COMPLETION_RE.search(s)
+                or _EN_COMPLETION_RE.search(s) or _EN_REPORT_START_RE.search(s)
+                or _EN_POSTFIX_DONE_RE.search(s) or _REPORT_VERB_RE.search(s))
+
+
+def _exception_blocking_line(line):
+    s = (line or "").strip()
+    if not s:
+        return False
+    if _is_report_colon_line(s):
+        return True
+    if _is_progress_only_line(s):
+        return False
+    if re.search(r"错误示例|错误例子", s):
+        return True
+    if _CJK_REPORT_RE.search(s) or _EN_REPORT_START_RE.match(s) or _REPORT_VERB_RE.search(s):
+        return True
+    if ((_is_valid_json_header(s) or _ERR_START_RE.search(_LOG_PREFIX_RE.sub("", s).lstrip()))
+            and _line_has_report_verb(s)):
+        return True
+    return False
+
+
+def _outer_is_completion_report(outer):
+    for line in (outer or "").splitlines():
+        if _CODE_LINE_RE.match(line):
+            continue
+        if _is_direct_report_line(line):
+            return True
+    return False
+
+
+def _prev_nonempty_line(lines, idx):
+    for j in range(idx - 1, -1, -1):
+        ln = (lines[j] if j < len(lines) else "").strip()
+        if ln:
+            return ln
+    return ""
+
+
+def _is_report_context_line(line):
+    line = (line or "").strip()
+    return bool(line and (_STREAM_COMPLETION_RE.search(line) or _CJK_REPORT_RE.search(line)
+                          or _EN_COMPLETION_RE.search(line) or _EN_REPORT_START_RE.match(line)
+                          or _is_report_colon_line(line) or _REPORT_VERB_RE.search(line)))
+
+
+def _prev_is_report_colon(lines, idx):
+    return _is_report_colon_line(_prev_nonempty_line(lines, idx))
+
+
+def _has_completion_after(lines):
+    return any(_is_report_context_line(ln) for ln in lines if (ln or "").strip())
+
+
+def _is_valid_json_header(prefix):
+    p = (prefix or "").strip()
+    if not p:
+        return False
+    if _MD_ITEM_RE.match(p) or p.startswith(("`", "|")) or "`" in p:
+        return False
+    q = _LOG_PREFIX_RE.sub("", p).lstrip()
+    q = re.sub(r"^<\s*", "", q)
+    if (_CJK_REPORT_RE.search(q) or _REPORT_VERB_RE.search(q)
+            or _EN_POSTFIX_DONE_RE.search(q) or _EN_REPORT_START_RE.search(q)
+            or re.search(r"错误示例|错误例子", q)):
+        return False
+    if re.search(r"[\u4e00-\u9fff]", q):
+        return bool(re.search(r"错误|报错|异常|失败|故障", q))
+    if re.match(r"(?:[A-Za-z_][\w.]*\.)?[A-Za-z_]\w*(?:Error|Exception|Fault)\b", q, re.I):
+        return True
+    if re.match(r"(?:API\s+)?Error\b|(?:Exception|Fatal|Failed|ERR)\b", q, re.I):
+        return True
+    if re.match(r"HTTP(?:/\d(?:\.\d)?)?\s*[:=]?\s*402\b", q, re.I):
+        return True
+    if re.match(r"status(?:_?code)?\s*[:=]\s*402\b", q, re.I):
+        return True
+    if re.match(r"402(?:\s+(?:payment\s+required|status\s+code|client\s+error)\b|\s*[:=\-])", q, re.I):
+        return True
+    return False
+
+
+def _line_starts(text):
+    return [0] + [m.end() for m in re.finditer("\n", text or "")]
+
+
+def _line_index_at(text, pos, starts=None):
+    starts = starts if starts is not None else _line_starts(text)
+    return max(0, bisect.bisect_right(starts, pos) - 1)
+
+
+def _find_error_header_above_info(text, line_start):
+    lines = text.splitlines()
+    starts = _line_starts(text)
+    j = _line_index_at(text, line_start, starts) - 1
+    while j >= 0:
+        ln = lines[j].strip() if j < len(lines) else ""
+        if not ln:
+            j -= 1
+            continue
+        if _is_valid_json_header(ln):
+            return ln, j
+        if _HTTP_KV_HEADER_RE.match(ln):
+            j -= 1
+            continue
+        return "", -1
+    return "", -1
+
+
+def _find_error_header_above(text, line_start):
+    return _find_error_header_above_info(text, line_start)[0]
+
+
+def _bare_json_context_ok(text, spans):
+    masked = _mask_spans(text, spans)
+    for orig, rem in zip(text.splitlines(), masked.splitlines()):
+        if not orig.strip():
+            continue
+        if _CODE_LINE_RE.match(orig):
+            continue
+        rem_s = rem.strip()
+        if not rem_s or _JSON_SUFFIX_RE.fullmatch(rem_s):
+            continue
+        if _is_valid_json_header(orig.strip()) or _HTTP_KV_HEADER_RE.match(orig.strip()):
+            continue
+        if _is_direct_report_line(orig):
+            return False
+        # 失败语境（模式 2）允许前序进度/测试通过日志；汇报/完成句仍在上面的 report 检查里拦住
+    return True
+
+
+def _compact_billing(head_and_body, raw_body=""):
+    s = " ".join((head_and_body or "").split())
+    raw = raw_body or head_and_body or ""
+    if len(s) <= 120:
+        return s
+    m = _BILLING_RE.search(raw)
+    suffix = " [%s]" % m.group(0) if m else ""
+    limit = max(1, 120 - len(suffix))
+    return s[:limit].rstrip() + suffix
+
+
+def _is_markdown_item(line):
+    s = (line or "").strip()
+    return bool(_MD_ITEM_RE.match(s) or s.startswith("`") or s.startswith("~~~"))
+
+
+def _billing_hit(text):
+    """4 层确定性结构管线：脱壳 → 平衡花括号解析 → 逐块上下文核验 → 非 JSON 402 行。"""
+    s = _clean_text(text)
+    if not s.strip():
+        return ""
+    outer = _outer_without_spans(s)
+    lines = s.splitlines()
+    starts = _line_starts(s)
+    spans = _outermost_dict_spans(s)
+    for start, end, obj, raw in spans:
+        line_start = s.rfind("\n", 0, start) + 1
+        line_end = s.find("\n", end)
+        if line_end < 0:
+            line_end = len(s)
+        prefix = s[line_start:start]
+        suffix = s[end:line_end]
+        if not _JSON_SUFFIX_RE.fullmatch(suffix):
+            continue
+        pstrip = prefix.strip()
+        hdr_line = ""
+        hdr_idx = -1
+        has_402_header = False
+        if pstrip:
+            if not _is_valid_json_header(pstrip):
+                continue
+            hdr_line = pstrip
+            hdr_idx = _line_index_at(s, line_start, starts)
+            has_402_header = bool(_BILLING_HTTP_RE.search(pstrip))
+        else:
+            hdr_line, hdr_idx = _find_error_header_above_info(s, line_start)
+            if hdr_line:
+                has_402_header = bool(_BILLING_HTTP_RE.search(hdr_line))
+            elif not _bare_json_context_ok(s, spans):
+                continue
+        if not _dict_has_billing(obj, has_402_header=has_402_header):
+            continue
+        if hdr_line:
+            if _prev_is_report_colon(lines, hdr_idx) or _has_completion_after(s[line_end:].splitlines()):
+                continue
+        elif _outer_is_completion_report(outer):
+            continue
+        head = pstrip or hdr_line
+        display = (head + " " + raw).strip() if head else raw
+        return _compact_billing(display, raw_body=raw)
+    outer_lines = outer.splitlines()
+    for idx, line in enumerate(outer_lines):
+        if _CODE_LINE_RE.match(line) or _is_markdown_item(line):
+            continue
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("|"):
+            continue
+        body = _LOG_PREFIX_RE.sub("", stripped).lstrip()
+        if not _ERR_START_RE.search(body):
+            continue
+        if not (_BILLING_HTTP_RE.search(line)
+                or (_BILLING_RE.search(line) and (_ERR_START_RE.search(body) or _STRONG_ERR_RE.search(line)))):
+            continue
+        if _prev_is_report_colon(outer_lines, idx) or _has_completion_after(outer_lines[idx + 1:]):
+            continue
+        if _BILLING_CJK_RE.search(line):
+            if not re.search(r"错误|报错|异常|失败|故障|余额(?:已)?不足|欠费", line):
+                continue
+            if (_STREAM_COMPLETION_RE.search(line) or _CJK_REPORT_RE.search(line)
+                    or _REPORT_VERB_RE.search(line) or re.search(r"错误示例|错误例子", line)):
+                continue
+            if not (_ERR_START_RE.search(body) or _BILLING_HTTP_RE.search(line)):
+                continue
+            return _compact_billing(stripped, stripped)
+        if (_STREAM_COMPLETION_RE.search(line) or _EN_COMPLETION_RE.search(line)
+                or _EN_REPORT_START_RE.search(line) or _REPORT_VERB_RE.search(line)):
+            continue
+        if (_EN_POSTFIX_DONE_RE.search(line)
+                and not re.search(r"(?i)\b(?:failed|failure|exception|traceback|crash(?:ed)?)\b", line)):
+            continue
+        return _compact_billing(stripped, stripped)
+    return ""
+
+
+
+def _raw_line_allowed(orig, rem):
+    stripped = (orig or "").strip()
+    if not stripped:
+        return True
+    rem_s = (rem or "").strip()
+    if not rem_s or _JSON_SUFFIX_RE.fullmatch(rem_s):
+        return True
+    if (_TB_FILE_RE.match(stripped) or _TB_CARET_RE.match(stripped)
+            or re.match(r"(?i)^Traceback\b", stripped)):
+        return True
+    if _HTTP_KV_HEADER_RE.match(rem_s):
+        return True
+    q = _LOG_PREFIX_RE.sub("", rem_s).lstrip()
+    if re.search(r"[\u4e00-\u9fff]", q):
+        ok = bool(_ERR_START_RE.search(q))
+    else:
+        ok = bool(_is_valid_json_header(rem_s) or _ERR_START_RE.search(q))
+    return bool(ok and not _line_has_report_verb(rem_s))
+
+
+def _billing_hit_rc0(text):
+    """模式 3（FAC_CLASSIFY_RC=0）：整份流只有纯原始错误响应才判上游故障；
+    仅允许非冒号汇报的前序行 + 末尾显式 HTTP/SDK 协议错误头 + 计费 JSON/dict 这一种特例。"""
+    s = _clean_text(text)
+    if not s.strip():
+        return ""
+    spans = _outermost_dict_spans(s)
+    masked = _mask_spans(s, spans)
+    lines = s.split("\n")
+    mlines = masked.split("\n")
+    bad = []
+    for idx, (orig, rem) in enumerate(zip(lines, mlines)):
+        if not orig.strip():
+            continue
+        if not _raw_line_allowed(orig, rem):
+            bad.append((idx, orig.strip()))
+    if not bad:
+        return _billing_hit(s)
+    for _idx, line in bad:
+        if _exception_blocking_line(line):
+            return ""
+    tail = "\n".join(lines[bad[-1][0] + 1:])
+    if not tail.strip():
+        return ""
+    t_spans = _outermost_dict_spans(tail)
+    t_masked = _mask_spans(tail, t_spans)
+    t_lines = tail.split("\n")
+    tm_lines = t_masked.split("\n")
+    has_header = False
+    for orig, rem in zip(t_lines, tm_lines):
+        if not orig.strip():
+            continue
+        if not _raw_line_allowed(orig, rem):
+            return ""
+        rem_s = rem.strip()
+        if rem_s and _BILLING_HTTP_RE.search(rem_s):
+            q = _LOG_PREFIX_RE.sub("", rem_s).lstrip()
+            if _is_valid_json_header(rem_s) or _ERR_START_RE.search(q):
+                has_header = True
+    if not has_header:
+        return ""
+    if not any(_dict_has_billing(obj, has_402_header=True) for _st, _en, obj, _raw in t_spans):
+        return ""
+    return _billing_hit(tail)
+
+
+_STRONG_QUOTA_RE = re.compile("|".join((
+    r"quota\b[^.\n]{0,40}\b(?:exhausted|exceeded|reached|used\s+up)",
+    r"\b(?:exhausted|exceeded|reached)\b[^.\n]{0,40}\bquota\b",
+    r"\bquota\b\s+(?:has\s+been\s+|is\s+|was\s+)?(?:exhausted|exceeded|used\s+up)",
+    r"\binsufficient\s+(?:credits?|balance|quota|funds)\b",
+    r"\bcredit\s+balance\s+(?:is\s+)?(?:too\s+)?low\b",
+    r"\b(?:balance|credits?|quota|funds)(?:\s*/\s*(?:balance|credits?|quota|funds))*\s+(?:is\s+)?(?:too\s+)?low\b",
+    r"\b(?:usage|rate|weekly|daily|monthly|hourly|current)\s+limit\s+(?:has\s+been\s+)?(?:reached|exceeded|hit|exhausted)\b",
+    r"\breached\b[^.\n]{0,40}\blimit\b",
+    r"\blimit\b[^.\n]{0,30}\b(?:reached|exceeded|exhausted)\b",
+    r"\bhit\s+(?:your|the)\s+(?:usage\s+)?limit\b",
+    r"\bmodel_daily_limit\b[^\n]{0,80}\b(?:reached|exceeded|exhausted|error|429)\b",
+    r"\b(?:reached|exceeded|exhausted|error|429)\b[^\n]{0,80}\bmodel_daily_limit\b",
+    r'"(?:code|type)"\s*:\s*"model_daily_limit"',
+    r"\bweekly_credit_limit\b",
+    r"\bmonthly_credit_limit\b",
+    r"\bdaily_credit_limit\b",
+    r"\b7-day allowance\b",
+    r"\bweekly usage quota\b",
+    r"\bdaily limit reached\b",
+    r"\bdaily quota exceeded\b",
+    r"\brefills?\s+at\b",
+    r"\brefills?\s+in\s+(?:about\s+)?\d+",
+    r"\bdaily\s+free\s+(?:request\s+)?allowance\b[^\n]{0,80}\b(?:exhausted|exceeded|used\s+up|reached|depleted)\b",
+    r"\b(?:exhausted|exceeded|used\s+up|reached|depleted)\b[^\n]{0,80}\bdaily\s+free\s+(?:request\s+)?allowance\b",
+    r"\bdaily\s+free\s+(?:request\s+)?allowance\b[^\n]{0,80}\b(?:0\s+(?:\w+\s+)?remaining|no\b[^\n]{0,40}\bremaining)\b",
+    r"\bexceeded\s+(?:your|the|a)\s+(?:current\s+|weekly\s+|daily\s+|monthly\s+|usage\s+)?(?:quota|limit|credits?)\b",
+    r"\breset(?:s)?\s+in\s+\d+",
+    r"(?:额度|余额)(?:\s*[/／]\s*(?:额度|余额))?\s*(?:已)?\s*(?:用完|不足|耗尽)",
+    r"使用上限",
+    r"(?:达到|超出|超过|已达|突破)[^\n。.;；]{0,20}(?:上限|限额|额度)",
+    r"(?:上限|限额|额度)[^\n。.;；]{0,10}(?:已|已经)?(?:用完|不足|耗尽|达到|超出)",
+)))
+
+
+def _quota_text(text):
+    """给 strong_quota 用的文本：先剥闭合围栏与计费 JSON 块，再 scrub 路径；跳过计费/汇报行和没有额度错误语境的讨论行。
+    真实 429 错误正文带 review/docs/fixed/test 等常见词时，只要本行命中额度错误码/限额/重置语境就保留。"""
+    s = _clean_text(text)
+    spans = _outermost_dict_spans(s)
+    s = _mask_spans(s, [x for x in spans if _dict_has_billing(x[2])])
+    out = []
+    for line in _scrub_paths(s.lower()).splitlines():
+        if (_BILLING_RE.search(line) or _BILLING_HTTP_RE.search(line)
+                or _CJK_REPORT_RE.search(line) or _EN_COMPLETION_RE.search(line)):
+            continue
+        if _DISCUSS_RE.search(line) and not _STRONG_QUOTA_RE.search(line):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def main():
     now = int(time.time())
-    text = "\n".join(tail(p) for p in sys.argv[1:3])
+    streams = [tail(p) for p in sys.argv[1:3]]
+    text = "\n".join(streams)
     state = {}
     if len(sys.argv) > 3:
         try: state = json.load(open(sys.argv[3], encoding="utf-8"))
         except (OSError, ValueError): state = {}
     low = text.lower()
     scrub = _scrub_paths(low)
-    strong_quota = "|".join((
-        r"quota\b[^.\n]{0,40}\b(?:exhausted|exceeded|reached|used\s+up)",
-        r"\b(?:exhausted|exceeded|reached)\b[^.\n]{0,40}\bquota\b",
-        r"\bquota\b\s+(?:has\s+been\s+|is\s+|was\s+)?(?:exhausted|exceeded|used\s+up)",
-        r"\binsufficient\s+(?:credits?|balance|quota|funds)\b",
-        r"\bcredit\s+balance\s+(?:is\s+)?(?:too\s+)?low\b",
-        r"\b(?:balance|credits?|quota|funds)(?:\s*/\s*(?:balance|credits?|quota|funds))*\s+(?:is\s+)?(?:too\s+)?low\b",
-        r"\b(?:usage|rate|weekly|daily|monthly|hourly|current)\s+limit\s+(?:has\s+been\s+)?(?:reached|exceeded|hit|exhausted)\b",
-        r"\breached\b[^.\n]{0,40}\blimit\b",
-        r"\blimit\b[^.\n]{0,30}\b(?:reached|exceeded|exhausted)\b",
-        r"\bhit\s+(?:your|the)\s+(?:usage\s+)?limit\b",
-        r"\bmodel_daily_limit\b[^\n]{0,80}\b(?:reached|exceeded|exhausted|error|429)\b",
-        r"\b(?:reached|exceeded|exhausted|error|429)\b[^\n]{0,80}\bmodel_daily_limit\b",
-        r'"(?:code|type)"\s*:\s*"model_daily_limit"',
-        r"\bweekly_credit_limit\b",
-        r"\bmonthly_credit_limit\b",
-        r"\bdaily_credit_limit\b",
-        r"\b7-day allowance\b",
-        r"\bweekly usage quota\b",
-        r"\bdaily limit reached\b",
-        r"\bdaily quota exceeded\b",
-        r"\brefills?\s+at\b",
-        r"\brefills?\s+in\s+(?:about\s+)?\d+",
-        r"\bdaily\s+free\s+(?:request\s+)?allowance\b[^\n]{0,80}\b(?:exhausted|exceeded|used\s+up|reached|depleted)\b",
-        r"\b(?:exhausted|exceeded|used\s+up|reached|depleted)\b[^\n]{0,80}\bdaily\s+free\s+(?:request\s+)?allowance\b",
-        r"\bdaily\s+free\s+(?:request\s+)?allowance\b[^\n]{0,80}\b(?:0\s+(?:\w+\s+)?remaining|no\b[^\n]{0,40}\bremaining)\b",
-        r"\bexceeded\s+(?:your|the|a)\s+(?:current\s+|weekly\s+|daily\s+|monthly\s+|usage\s+)?(?:quota|limit|credits?)\b",
-        r"\breset(?:s)?\s+in\s+\d+",
-        r"(?:额度|余额)(?:\s*[/／]\s*(?:额度|余额))?\s*(?:已)?\s*(?:用完|不足|耗尽)",
-        r"使用上限",
-        r"(?:达到|超出|超过|已达|突破)[^\n。.;；]{0,20}(?:上限|限额|额度)",
-        r"(?:上限|限额|额度)[^\n。.;；]{0,10}(?:已|已经)?(?:用完|不足|耗尽|达到|超出)",
-    ))
+    quota_text = "\n".join(_quota_text(s) for s in streams)
     kind = "other"
     hit_line = ""
-    if re.search(strong_quota, scrub): kind = "quota"
-    if kind == "other":
-        up = _upstream_hit(text)
-        if up: kind = "上游故障"; hit_line = up
-    if kind == "other":
-        tz = _timeout_hit(text)
-        if tz: kind = "timeout_zero"; hit_line = tz
-    if kind == "other" and re.search(r"rate.?limit|429|too many requests|try again|限流", scrub): kind = "rate"
-    if state.get("kind") in ("rate", "quota"): kind = state["kind"]
+    billing_hit = ""
+    combined = "\n".join(x for x in streams if x)
+    strict_rc0 = os.environ.get("FAC_CLASSIFY_RC", "").strip() == "0"
+    if combined.strip():
+        billing_hit = _billing_hit_rc0(combined) if strict_rc0 else _billing_hit(combined)
+    billing = state.get("kind") == "billing" or bool(billing_hit)
+    if billing:
+        kind = "上游故障"; hit_line = billing_hit
+    else:
+        if _STRONG_QUOTA_RE.search(quota_text): kind = "quota"
+        if kind == "other":
+            up = _upstream_hit(text)
+            if up: kind = "上游故障"; hit_line = up
+        if kind == "other":
+            tz = _timeout_hit(text)
+            if tz: kind = "timeout_zero"; hit_line = tz
+        if kind == "other" and re.search(r"rate.?limit|429|too many requests|try again|限流", scrub): kind = "rate"
+        if state.get("kind") in ("rate", "quota"): kind = state["kind"]
     sec = num(state.get("retry_after"))
     reset = num(state.get("reset"))
     if not sec:
@@ -302,7 +850,13 @@ def main():
     if kind == "other" and (abs_reset or sec > 0):
         if re.search(r"(?:refills?|resets?)\s+(?:in|at|after)\b|恢复|重置", scrub):
             kind = "quota"
-    if kind == "上游故障": reason = hit_line or "上游可重试故障"
+    if kind == "上游故障":
+        if billing:
+            reason = (state.get("reason") if state.get("kind") == "billing" else "") or hit_line or "付费钱包余额不足或需绑定钱包（HTTP 402），非免费日额度"
+            if not re.search(r"(?i)wallet_required|payment_required|insufficient_balance|billing|付费钱包", reason):
+                reason = "%s（HTTP 402 付费钱包）" % reason[:104]
+        else:
+            reason = hit_line or "上游可重试故障"
     elif kind == "timeout_zero": reason = hit_line or "单次请求超时零产出"
     else: reason = (state.get("reason") or ("额度用完" if kind == "quota" else "限流")).replace("\n", " ")[:120]
     if kind == "other": print("other\t0\t0\t")
