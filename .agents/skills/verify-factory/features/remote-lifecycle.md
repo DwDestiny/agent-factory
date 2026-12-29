@@ -7,6 +7,8 @@
 | 假 ssh/假 rsync × `remote.sh` | `scripts/selfcheck.sh` 覆盖 |
 | #106 远程工具包同步 × `scripts/drivers/remote.sh`（`ui_shots_sync`，push/prepare 两处）：按 `scripts/ui/` 内容指纹幂等同步到 `$FAC_TOOLS_DIR/ui-shots`（默认 `~/fac/tools/ui-shots`），指纹落 `.ui-shots.sha`；`start` 经 `run.env` 导出 `FAC_TOOLS_DIR` 与 `FAC_UI_SHOTS_DIR` | `scripts/selfcheck/check.sh` 覆盖；真远程要复验 |
 | #106 远程共享依赖缓存 × `scripts/drivers/remote.sh`（`remote_deps_plan`/`deps_script_body`/`remote_deps_apply`）：按 lockfile sha256 共享只读 `$FAC_TOOLS_DIR/deps/<repo-key>/node\|py-<hash>`，`FAC_REMOTE_DEPS=auto\|off\|清单`（环境变量优先、也读 `.factory/config`）；prepare 把清单暂存到远端结果目录 `deps-manifest` 并逐级核 sha256 与软链接边界，构建后写 `.ready` 再 `chmod -R a-w` 防写，命中则把 `node_modules`/`.venv` 软链接进工作树并写 `.git/info/exclude` | `scripts/selfcheck/check.sh` 覆盖；真远程要复验 |
+| #225 远程递归子目录依赖与 Node 主版本 × `scripts/remote_deps.py`/`scripts/drivers/remote.sh`：递归扫描根/workspace/子目录 lockfile 并按槽位共享缓存（跳过 `node_modules` 与深层目录），按 `FAC_NODE_MIN` → `.nvmrc`/`.node-version` → `package.json#engines.node` 解析最低 Node 主版本，prepare/start 在 PATH、`~/.nvm`、`~/.fnm`、`~/.volta`、`~/fac/tools`、Homebrew 中选满足要求的最高版本写入 `node-bin`/`FAC_EXTRA_PATH`，无匹配版本提前退非 0 | `scripts/selfcheck/check.sh` 覆盖；真远程要复验 |
+| 本机白名单全局 Skill × `scripts/skill_sync.py`（`scripts/fac` 远程 push 前调用）：只读本机 `~/.config/factory/config` 或环境变量 `FAC_REMOTE_SKILLS`（默认空不启用），脱敏同步到工作树 `_ref/skills/` 只读目录（0444/0555，临时副本在 `_tmp` 扫过才原子移入）；硬拒 `lark-*`/`wecomcli-*`/隐藏文件/`.env*`/超 256KB/二进制/逃逸软链，`scripts/sanitize.py` 封闭复扫（不读项目 allow、剥 `# fac-sanitize-ok`）命中即删并退 2；经 `git rev-parse --git-path info/exclude` 写 `_ref/` 保持零脏树 | `scripts/selfcheck/sched_b.sh` 覆盖；真远程要复验 |
 | #106 远程沙箱与降级 × `scripts/engines/engine-lib.sh`：按 `run.env` 的 `FAC_TOOLS_DIR` 用 `bwrap --ro-bind` 把工具目录和依赖缓存只读挂进沙箱；远程缺 `npm`/`python3`、安装失败、等锁超时或 `FAC_REMOTE_DEPS_INSTALL=off` 时降级跳过，不改工作树、不发布半截 `.ready` 缓存 | `scripts/selfcheck/check.sh` 覆盖；真远程要复验 |
 | #139 远程 worktree 排除与共享依赖软链 × `scripts/drivers/remote.sh`（`add_exclude`/`rstate`/WIP 收尾）：排除路径走 `git rev-parse --git-path info/exclude`（支持 git worktree，父目录不存在时建）；WIP 收尾把未跟踪的顶层 `node_modules`/`.venv` 软链写进 exclude 且不收进提交，远端 `rstate` 过滤这两类未跟踪软链（真实普通文件、已跟踪软链改动照旧算脏） | `scripts/selfcheck/check.sh` 覆盖；真远程要复验 |
 | `FAC_BASE` 非 `main` 基线 × `scripts/drivers/remote.sh`（push）：`FAC_BASE=beta` 等非 `main` 基线按实际基线名保留远端 `refs/heads/$BASE`（工人看 `origin/$BASE`）并单独同步真实 `origin/main`，不再用 `$BASE` 覆盖 `origin/main`；`BASE=main` 行为不变，扫作者分支时也跳过 `$BASE` | `scripts/selfcheck/check.sh` 覆盖；真远程要复验 |
@@ -80,5 +82,7 @@ echo "remote-lifecycle 沙箱核对块：3 项都过"
 ## 容易看错的地方
 
 - 远程 `fac/out/<活>` 还在不等于活还在跑：它留着说明上一次收尾没核对过（拉回失败、等恢复），恢复成功才会删。
+- 远程打工机的 CodeGraph 探测与共享建库（`scripts/places.py` 探测远端 `codegraph` 版本，`FAC_REMOTE_CODEGRAPH=auto|off`，远端 `~/fac/codegraph/<repo_key>` 共享缓存、工作树隔离快照、缺 CLI/超时无感降级）见 [codegraph.md](codegraph.md)。
+- `FAC_REMOTE_SKILLS` 默认空不启用，不写任何文件也不调 git/sanitize；命中硬过滤或封闭复扫即删除目标技能目录并退 2 拦截，不要把 `_ref/skills` 当成可写工作树内容。
 - 插件自带 driver 不经过 `remote.sh`；它是否清进程、做 WIP 要看插件自己的 `capabilities` 和契约实现。
 - 假 ssh 把“远程”映到本机目录，能证明收尾顺序和账本，不证明真 ssh 主连接、真远程机器和云端插件。

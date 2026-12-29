@@ -8,6 +8,7 @@
 | 本机命令行 × `fac fulltest check <证据目录> --round <令牌> [--must-walk <路径>] [--tier] [--chains] [--peer-shas] [--record]` 核四维与必走清单并记 `fulltest.tsv` | 本文件覆盖 |
 | 本机命令行 × `fac fulltest status [--sha/--ver] [--json]`、`fac fulltest gate --sha <提交> [--tier auto] [--check-direct-push]`、内部 `waterline` 成品水位线 | 本文件覆盖 |
 | 本机命令行 × `fac ready --beta` 分级硬闸与正式大版本 L3 硬闸（`FAC_NO_FULLTEST` 记 `bypass.tsv`） | 本文件覆盖 |
+| #238 `scripts/fulltest.py` 的 `line_proves_pass`（verdict 断言行与证据正文共用）：剥离零/空错误字段（`"error": null`、`"errors": []`、`0 failed`/`0 errors` 等）与中文场景短语（`失败回滚`/`报错提示`/`错误处理` 等），识别 `核验通过`/`验证通过`/`检查通过` 与 `EXIT:0`/`exit=0`；严拦 `0 failed, 0 passed`/`0 项通过` 等零通过计数及 `不是`/`并非`/`绝非` 否定前缀、`EXIT:1`、复数 `errors`/`failures`（退出码 0 紧跟正向词如 `rc=0 PASS`、`exit 0 passed`、`退出 0 通过` 不算零通过） | `scripts/selfcheck/gates2b.sh`、`scripts/selfcheck/gates2c.sh` 覆盖 |
 | 真项目的测试 skill、独立测试账户与真工人全流程 | 替身盖不住；要到项目真环境复验 |
 
 ## 怎么到这里
@@ -63,5 +64,6 @@ fenv fulltest gate --sha "$(git rev-parse HEAD)"
 - `verdict`、`load.txt`、`must-real.txt` 不算证据份数，至少还要一份非空证据；这一轮令牌和体检 `0` 缺一不可。
 - `fac ready --beta` 也是硬闸：走 `gate --tier auto --check-direct-push`，纯文档/版本号才放行并提醒转正补 L3；正式大版本走 `--tier L3`，L1/L2 记录不能顶替。`FAC_NO_FULLTEST=理由` 都记进 `bypass.tsv`。
 - linked worktree 与主检出共用同一份任务书目录和 `fulltest.tsv`，别在新 worktree 的 `_tmp` 里找；`fac fulltest` 只生成任务书，不替你写 verdict。
+- #238 `line_proves_pass` 的判定顺序是：先剥掉明确无错/空错误片段与中文场景能力名短语，再判零通过计数与否定词，最后认机器记录或边界清楚的中文状态词；`核验通过`/`EXIT:0` 现在算正向，`0 failed, 0 passed` 与 `不是`/`并非`/`绝非`/`EXIT:1`/复数 `errors`/`failures` 一律不算。
 - 写只读参考副本前先写 `info/exclude`：`write_must_walk_reference()` 复用 `codegraph_brief._exclude` 把 `/_ref/` 写进这棵工作树本地 git 的 `info/exclude`；写不进去就不写副本，写完 `git status --porcelain -- _ref` 仍脏就撤回不写——保证 `git status` 干净、不拦 `fac ready`/`scripts/release`。写不成只在 stderr 提醒一行（远程打工机拿不到兜底副本），本机主路径 `_tmp/factory/fulltest/must-walk.json` 不受影响。
 - 远端无 `_tmp/factory/` 沙箱的兜底机核：按模板原命令（不带 `--must-walk`）自检时，`_remote_ref_copy_required()` 在四件事同时成立才自动按清单机核——主清单不在、项目根下没有 `_tmp/factory`（远程打工机的沙箱没有主控台账；主检出和本地夹具有这个目录，绝不在这时自动要求清单）、`_ref/fulltest/must-walk.json` 参考副本安全（不是软链接、真路径严格在项目根内、读得出）、副本自己记的提交号对得上要核的提交。显式 `--must-walk` 走 `locate_must_walk()` 同一套软链接/根内/同提交 `sha` 核对。主检出删主清单绝不回退副本——照缺失 fail-closed；副本是别的提交的旧副本不拿来核；没要求清单的旧活照旧放行，参考目录里留着旧副本或是软链接都跟它无关。
