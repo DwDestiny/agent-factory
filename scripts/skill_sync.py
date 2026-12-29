@@ -92,7 +92,7 @@ def name_reason(name):
 
 def brief_skills(text):
     """任务书显式点名的技能：行首“技能：”等键的值，外加正文里出现的白名单技能名。"""
-    named, keys = [], []
+    keys = []
     for raw in (text or "").splitlines():
         line = raw.strip()
         line = re.sub(r"^[-*+]\s+", "", line)
@@ -101,7 +101,7 @@ def brief_skills(text):
             if m:
                 keys += parse_names(m.group(1))
                 break
-    return keys, named
+    return keys
 
 
 def read_brief(path):
@@ -410,7 +410,7 @@ def _select(whitelist, brief_text, explicit):
         why = name_reason(name)
         if why:
             raise Blocked("拒绝技能 %s：%s" % (name, why))
-    header, _ = brief_skills(brief_text)
+    header = brief_skills(brief_text)
     named = parse_names(explicit) + header
     mentioned = []
     for name in whitelist:
@@ -469,7 +469,6 @@ def sync(root="", wt="", brief="", skills=""):
     tmp_base = os.path.join(wt_real, "_tmp")
     had_tmp_base = os.path.lexists(tmp_base)
     tmp_parent = ""
-
     def new_temp(name):
         nonlocal tmp_parent
         if not tmp_parent:
@@ -501,9 +500,10 @@ def sync(root="", wt="", brief="", skills=""):
             real = os.path.realpath(src)
             if not _inside(real, src_root):
                 raise Blocked("拒绝技能 %s：源目录软链接逃逸出 skills 目录" % name)
-            srel = os.path.relpath(real, src_root).replace(os.sep, "/")
-            if any(part.startswith(".") for part in srel.split("/")):
-                raise Blocked("拒绝技能 %s：源目录解引用后是隐藏技能/目录" % name)
+            real_name = os.path.basename(real)
+            why = name_reason(real_name)
+            if why:
+                raise Blocked("拒绝技能 %s：源目录解引用到 %s（%s）" % (name, real_name, why))
             if not os.path.isdir(real):
                 sys.stderr.write("skill_sync：跳过 %s（不是目录）\n" % name)
                 skipped_names.append(name)
