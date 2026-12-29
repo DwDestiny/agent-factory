@@ -76,7 +76,7 @@ run_disp() {   # 前台起调度室（后台跑着），轮间隔调小、签名
 }
 stop_disp() { [ -n "${DPID:-}" ] && kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null; DPID=""; return 0; }
 waitfor() { local i; for i in $(seq 1 "${2:-150}"); do eval "$1" && return 0; sleep 0.1; done; return 1; }   # 默认最多 15 秒
-launched_n() { [ -f "$T/steplog" ] || { echo 0; return; }; awk -v p="$1" '$1==p && $3=="launched=1" {c++} END{print c+0}' "$T/steplog"; }
+launched_n() { [ -f "$T/steplog" ] || { echo 0; return; }; awk -v p="$1" '$1==p {x=$3; sub(/^launched=/,"",x); c+=x} END{print c+0}' "$T/steplog"; }
 mark_done() { python3 -c 'import fcntl,json,sys,time; p=sys.argv[1]; lk=open(p+".lock","w"); fcntl.flock(lk, fcntl.LOCK_EX); r=json.load(open(p)); r["jobs"][sys.argv[2]]["done_after"]=time.time()-1; json.dump(r, open(p,"w"))' "$T/reg.json" "$1"; }
 write_pause() {   # $1=pid；写一行“pid 启动时间 原因”的暂停标记
   local ps0; ps0="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import placing; print(placing.process_start(int(sys.argv[2])))' "$H/scripts" "$1")"
@@ -739,7 +739,7 @@ mkdir -p "$pa" "$pb"; qj "$pa" a1; qj "$pb" starve1
 python3 "$DPY" --root "$pa" join >/dev/null; python3 "$DPY" --root "$pb" join >/dev/null
 touch_rel -600 "$pb/.factory/queue/starve1/brief.md"   # 这件已经等了 10 分钟
 STARVE=2 CAP=1 run_disp
-waitfor 'grep -q "步：pb（--max 3，提到最前）" "$T/disp.out"' 300; r1=$?
+waitfor 'grep -q "步：pb（--max 1，提到最前）" "$T/disp.out"' 300; r1=$?
 ok "饥饿：一件等过阈值（自检调短），它的项目提到最前" "$r1"
 
 # --- 临时提前单独一条：两个项目份额平手、工位全占着，空出一个工位时等过阈值的那件先上
@@ -3250,15 +3250,18 @@ os.environ["FAC_DISPATCH_STEP_MAX"] = "99"; assert dispatch.step_max_cap() == 8,
 os.environ["FAC_DISPATCH_STEP_MAX"] = "2"; assert dispatch.step_max_cap() == 2, dispatch.step_max_cap()
 os.environ["FAC_DISPATCH_STEP_MAX"] = "abc"; assert dispatch.step_max_cap() == 3, dispatch.step_max_cap()
 os.environ.pop("FAC_DISPATCH_STEP_MAX", None)
-# 默认权重 1：share_cap=3；running 0/1/2/3 -> 3/2/1/1
+# 单项目默认权重 1：share_cap=3；running 0/1/2/3 -> 3/2/1/1
 assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 0}}) == 3
 assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 1}}) == 2
 assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 2}}) == 1
 assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 5}}) == 1
-# 权重 2：share_cap=6；running 4 -> 2（份额槽位仍起作用），钳位到单拍 3
-assert dispatch.project_share_cap({"pa": 2}, "/x/pa") == 6
-assert dispatch.step_max_for("/x/pa", {"pa": 2}, {"/x/pa": {"inflight": 4}}) == 2
-assert dispatch.step_max_for("/x/pa", {"pa": 2}, {"/x/pa": {"inflight": 0}}) == 3
+# 两项目等份：单拍 3 个槽位各分 1；权重 2:1 时 pb 分 2、pa 分 1
+assert dispatch.project_share_cap({}, "/x/pa", 3, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.project_share_cap({"pb": 2}, "/x/pb", 3, projects=["/x/pa", "/x/pb"]) == 2
+assert dispatch.project_share_cap({"pb": 2}, "/x/pa", 3, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.step_max_for("/x/pb", {"pb": 2}, {"/x/pb": {"inflight": 0}}, projects=["/x/pa", "/x/pb"]) == 2
+assert dispatch.step_max_for("/x/pb", {"pb": 2}, {"/x/pb": {"inflight": 1}}, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.step_max_for("/x/pa", {"pb": 2}, {"/x/pa": {"inflight": 0}}, projects=["/x/pa", "/x/pb"]) == 1
 # 暂停仍为 0
 assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 0}}, True) == 0
 assert "health_score.py" in dispatch.WATCHED_FILES, dispatch.WATCHED_FILES
@@ -3267,7 +3270,7 @@ PYSM
 )"; smax_rc=$?
 case "$smax_out" in *SMAXOK*) smax_ok=0;; (*) smax_ok=1;; esac
 [ "$smax_rc$smax_ok" = 00 ] || { echo "--单拍多发·helper--"; printf '%s\n' "$smax_out" | tail -20; }
-ok "单拍多发：FAC_DISPATCH_STEP_MAX 默认 3、钳位 1..8、坏值回默认；份额槽位 max(1, share_cap - running) 与单拍上限取 min；暂停 0；health_score.py 纳入热重载" $(( smax_rc | smax_ok ))
+ok "单拍多发：FAC_DISPATCH_STEP_MAX 默认 3、钳位 1..8、坏值回默认；份额槽位按份额权重分单拍槽位 max(1, share_cap - running) 与单拍上限取 min；暂停 0；health_score.py 纳入热重载" $(( smax_rc | smax_ok ))
 
 reset_disp
 mkdir -p "$pa"; qj "$pa" a1; qj "$pa" a2; qj "$pa" a3; qj "$pa" a4
