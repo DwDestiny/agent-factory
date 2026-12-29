@@ -124,6 +124,9 @@ CFG = {"rules": [{"paths": ["src/feat.py"], "tests": ["tests/test_feat.py"], "fe
 CP = repo("cg-plan", {"src/feat.py": "def run():\n    return 1\n", "tests/test_feat.py": "import feat\n", "tests/test_feat_extra.py": "import json\n",
                       ".gitignore": "_tmp/\n", ".factory/impact.json": json.dumps(CFG) + "\n", "ui/x.js": "export const x = 1;\n"})
 REAL = repo("cg-real", {"src/a.py": "def foo():\n    return 1\n", "src/b.py": "import a\n", ".gitignore": "_tmp/\n"})
+T2FILES = {("t%02d.py" % i): "def run():\n    return %d\n" % i for i in range(60)}
+T2FILES.update({"README.md": "# tier2\n", ".gitignore": "_tmp/\n", ".factory/topology.json": "{}\n"})
+T2 = repo("cg-tier2", T2FILES)
 
 def s_tier():
     use()
@@ -345,11 +348,11 @@ def s_hotpath():
 def s_keys():
     use()
     for k in ("FAC_CODEGRAPH", "FAC_CODEGRAPH_AUTO_INIT", "FAC_CODEGRAPH_DEPTH", "FAC_CODEGRAPH_BRIEF"): assert places.key_scope(k) == "project", k
-    for k in ("FAC_CODEGRAPH_BIN", "FAC_CODEGRAPH_TIMEOUT_S", "FAC_SPANNERCG_BIN", "FAC_SPANNERCG_ENDPOINT"): assert places.key_scope(k) == "machine", k
-    cfg = os.path.join(T, "cg-config"); w(T, "cg-config", "FAC_CODEGRAPH=codegraph\nFAC_SPANNERCG_ENDPOINT=https://spanner.invalid\nFAC_CODEGRAPH_BIN=/x/codegraph\n")
+    for k in ("FAC_CODEGRAPH_BIN", "FAC_CODEGRAPH_TIMEOUT_S", "FAC_CODEGRAPH_INIT_TIMEOUT_S", "FAC_SPANNERCG_BIN", "FAC_SPANNERCG_ENDPOINT"): assert places.key_scope(k) == "machine", k
+    cfg = os.path.join(T, "cg-config"); w(T, "cg-config", "FAC_CODEGRAPH=codegraph\nFAC_SPANNERCG_ENDPOINT=https://spanner.invalid\nFAC_CODEGRAPH_BIN=/x/codegraph\nFAC_CODEGRAPH_INIT_TIMEOUT_S=9\n")
     got = dict(places._read_config_kv(cfg, allow=places.project_key))
     assert got == {"FAC_CODEGRAPH": "codegraph"}, got   # 项目 .factory/config 里写机器级的键，读了也不算
-    return "FAC_CODEGRAPH 等 4 个归项目级，FAC_CODEGRAPH_BIN/TIMEOUT_S 与 FAC_SPANNERCG_* 归机器级；项目配置里的机器级键不生效"
+    return "FAC_CODEGRAPH 等 4 个归项目级，FAC_CODEGRAPH_BIN/TIMEOUT_S/INIT_TIMEOUT_S 与 FAC_SPANNERCG_* 归机器级；项目配置里的机器级键不生效"
 
 def s_v167_status():
     use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167")
@@ -427,8 +430,76 @@ def s_v167_cycles():
     assert junk["ok"] is False and junk["provider"] == "none" and "合法 JSON" in junk["degraded_reason"], junk
     return "cycles 退出码 1 的合法 cycles JSON 仍 ok=True 并保留环；退出码 2、非法 JSON 仍降级 ok=False"
 
+def s_tier2_init():
+    use(CG_FAKE_SHAPE="v167")
+    shutil.rmtree(os.path.join(T2, ".codegraph"), ignore_errors=True)
+    p = codegraph.profile_project(T2)
+    assert p["tier"] == 2 and p["provider"] == "codegraph" and "降级" in p["hint"], p
+    r = codegraph.ensure_worktree_index(T2, T2, auto_init=True)
+    assert r["ok"] and r["synced"] and r["fresh"] is True and r["provider"] == "codegraph", r
+    init_calls = open(os.path.join(T2, ".codegraph", ".init-calls"), encoding="utf-8").read().splitlines()
+    calls = open(os.path.join(T2, ".codegraph", ".calls"), encoding="utf-8").read().splitlines()
+    assert init_calls == ["init -y --local-only ."] and calls == ["init", "sync"], (init_calls, calls)
+    shutil.rmtree(os.path.join(T2, ".codegraph"), ignore_errors=True)
+    use(CG_FAKE_SHAPE="v167", FAC_CODEGRAPH_AUTO_INIT="off")
+    blocked = codegraph.ensure_worktree_index(T2, T2, auto_init=True)
+    assert not blocked["ok"] and "未允许自动初始化" in blocked["degraded_reason"], blocked
+    assert not os.path.isdir(os.path.join(T2, ".codegraph"))
+    forced = codegraph.ensure_worktree_index(T2, T2, auto_init=True, force_init=True)
+    assert forced["ok"] and forced["synced"] and forced["fresh"] is True, forced
+    assert os.path.isfile(os.path.join(T2, ".codegraph", ".init-calls")), "force_init 没有建库"
+    return "Tier 2 降级 codegraph 时 auto_init 自动 init+sync 建库；FAC_CODEGRAPH_AUTO_INIT=off 拦截 auto_init，显式 force_init 放行"
+
+def s_init_timeout():
+    use(CG_FAKE_SHAPE="v167")
+    def run(timeout_s, init_timeout_s=None, env=None):
+        shutil.rmtree(os.path.join(T2, ".codegraph"), ignore_errors=True)
+        calls, orig = [], codegraph._run
+        def spy(cmd, cwd, t, e=None, data=None):
+            calls.append((os.path.basename(cmd[0]), cmd[1] if len(cmd) > 1 else "", float(t)))
+            return orig(cmd, cwd, t, e, data)
+        codegraph._run = spy
+        try:
+            r = codegraph.ensure_worktree_index(T2, T2, timeout_s=timeout_s, init_timeout_s=init_timeout_s, auto_init=True, env=env)
+        finally:
+            codegraph._run = orig
+        return r, [(sub, t) for name, sub, t in calls if name == "codegraph"]
+    r, calls = run(0.5, 2.0)
+    assert r["ok"] and r["synced"], r
+    assert calls[:2] == [("init", 2.0), ("sync", 2.0)] and calls[-1] == ("status", 0.5), calls
+    r, calls = run(0.5, None, {"FAC_CODEGRAPH_INIT_TIMEOUT_S": "42"})
+    assert calls[:2] == [("init", 42.0), ("sync", 42.0)], calls
+    home = os.path.join(T, "cg-init-home"); os.makedirs(home, exist_ok=True)
+    w(T, "cg-init-home/config", "FAC_CODEGRAPH_INIT_TIMEOUT_S=7\n")
+    w(T2, ".factory/config", "FAC_CODEGRAPH_INIT_TIMEOUT_S=9\n")
+    try:
+        r, calls = run(0.5, None, {"FAC_HOME": home, "FAC_CODEGRAPH_INIT_TIMEOUT_S": ""})
+        assert calls[:2] == [("init", 7.0), ("sync", 7.0)], calls
+        r, calls = run(0.5, None, {"FAC_HOME": home, "FAC_CODEGRAPH_INIT_TIMEOUT_S": "11"})
+        assert calls[:2] == [("init", 11.0), ("sync", 11.0)], calls
+    finally:
+        try: os.unlink(os.path.join(T2, ".factory", "config"))
+        except OSError: pass
+    shutil.rmtree(os.path.join(T2, ".codegraph"), ignore_errors=True)
+    wt = os.path.join(T, "cg-tier2-wt"); git(T2, "worktree", "add", "-q", wt, "-b", "cgt2wt")
+    calls, orig = [], codegraph._run
+    def spy2(cmd, cwd, t, e=None, data=None):
+        calls.append((os.path.basename(cmd[0]), cmd[1] if len(cmd) > 1 else "", float(t)))
+        return orig(cmd, cwd, t, e, data)
+    codegraph._run = spy2
+    try:
+        rw = codegraph.ensure_worktree_index(T2, wt, timeout_s=0.5, init_timeout_s=2.0, auto_init=True)
+    finally:
+        codegraph._run = orig
+    assert rw["ok"] and rw["synced"] and rw["copied_snapshot"], rw
+    cc = [(sub, t) for name, sub, t in calls if name == "codegraph"]
+    assert cc[0] == ("init", 2.0) and [t for sub, t in cc if sub == "sync"] == [2.0, 2.0], cc
+    assert all(t == 0.5 for sub, t in cc if sub == "status"), cc
+    assert git(wt, "status", "--porcelain") == "", git(wt, "status", "--porcelain")
+    return "init 与首轮 sync 都用 eff_init_tmo（入参/环境变量/本机 config 优先，项目 config 不读），跨 worktree 首轮 sync 同；查询仍用 timeout_s"
+
 def s_configured_bin_abs():
-    # 负向核对：撤掉 codegraph.py 的 os.path.isabs(p) 后，下面项目内 ./evilcg 会被 _configured_codegraph_bin/status 调起（marker 出现），这条必红
+    # 负向核对：撤掉 codegraph.py 的 os.path.isabs(p) / 动态 cwd 路径护栏后，下面项目内 ./evilcg 或 /proc/self/cwd 写法会被调起（marker 出现），这条必红
     use()
     root = repo("cg-relbin", {("m%02d.py" % i): "def f():\n    return %d\n" % i for i in range(60)})
     marker = os.path.join(T, "cg-relbin-evil.called")
@@ -439,6 +510,17 @@ def s_configured_bin_abs():
     for path in (os.path.join(root, "evilcg"), os.path.join(T, "evilcg")):
         with open(path, "w", encoding="utf-8") as f: f.write(evil)
         os.chmod(path, 0o755)
+    linkcg = os.path.join(T, "cg-relbin-linkcg")
+    linkdir = os.path.join(T, "cg-relbin-linkdir")
+    linkdir2 = os.path.join(T, "cg-relbin-linkdir2")
+    linkrel = os.path.join(T, "cg-relbin-linkrel")
+    for lk in (linkcg, linkdir, linkdir2, linkrel):
+        try: os.unlink(lk)
+        except OSError: pass
+    os.symlink("/proc/self/cwd/evilcg", linkcg)
+    os.symlink("/proc/self/cwd", linkdir)
+    os.symlink("/proc/self", linkdir2)
+    os.symlink(os.path.relpath("/proc/self/cwd", T), linkrel)
     home = os.path.join(T, "cg-relbin-home"); os.makedirs(home, exist_ok=True)
     cfg = os.path.join(home, "codegraph-configured")
     def write_cfg(binval):
@@ -459,9 +541,10 @@ def s_configured_bin_abs():
     old_cwd, old_path, old_home = os.getcwd(), os.environ.get("PATH", ""), os.environ.get("FAC_HOME")
     os.environ["PATH"] = nopath
     os.environ["FAC_HOME"] = home
+    badbins = ("./evilcg", "evilcg", "../evilcg", "/proc/self/cwd/evilcg", "//proc/self/cwd/evilcg", "///proc/self/cwd/evilcg", "/proc/./self/cwd/evilcg", "//proc/./self/cwd/evilcg", "/proc/thread-self/cwd/evilcg", "/proc/%d/cwd/evilcg" % os.getpid(), "//proc/%d/cwd/evilcg" % os.getpid(), "/proc/%d/task/%d/cwd/evilcg" % (os.getpid(), os.getpid()), linkcg, os.path.join(linkdir, "evilcg"), os.path.join(linkdir, "..", "evilcg"), os.path.join(linkdir2, "cwd", "evilcg"), os.path.join(linkrel, "evilcg"))
     try:
         os.chdir(root)
-        for badbin in ("./evilcg", "evilcg", "../evilcg"):
+        for badbin in badbins:
             write_cfg(badbin)
             assert codegraph._configured_codegraph_bin() == "", badbin
             codegraph.status(root)
@@ -476,7 +559,7 @@ def s_configured_bin_abs():
         os.environ["PATH"] = old_path
         if old_home is None: os.environ.pop("FAC_HOME", None)
         else: os.environ["FAC_HOME"] = old_home
-    return "相对 bin（./evilcg、evilcg、../evilcg）均拒绝且 ./evilcg 零执行；绝对路径 bin 正常识别并出 provider=codegraph"
+    return "相对 bin（./evilcg、evilcg、../evilcg）与动态 cwd 写法（/proc/self、/proc/./self、/proc/thread-self、/proc/<pid>/cwd、前导 //、软链接文件与任意中间目录软链接）均拒绝且零执行；绝对路径 bin 正常识别并出 provider=codegraph"
 
 CHECKS = [
     ("项目画像分级：小仓/纯 Shell 仓 Tier 3 零落盘，大仓选 Tier 1", s_tier),
@@ -494,6 +577,8 @@ CHECKS = [
     ("配置边界：项目级与机器级键", s_keys),
     ("真实 v1.6.7 status：pendingChanges/index 新鲜度", s_v167_status),
     ("真实 v1.6.7 自动初始化：init -y --local-only 后 sync", s_v167_init),
+    ("Tier 2 降级 codegraph：auto_init 建库、AUTO_INIT=off 拦截、force_init 放行", s_tier2_init),
+    ("首次建库与首轮 sync 独立超时 eff_init_tmo（本机级配置、跨 worktree 同）", s_init_timeout),
     ("真实 v1.6.7 affected：逐行文件 stdin + affectedTests", s_v167_affected),
     ("真实 v1.6.7 impact：-f 路径调用与 ID 边还原", s_v167_impact),
     ("真实 v1.6.7 cycles：退 1 保留环，退 2/坏 JSON 降级", s_v167_cycles),
