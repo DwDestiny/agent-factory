@@ -116,16 +116,44 @@ clear_cap_host() { rm -f "$CF/places" "$CF/migrate" "$CF/ext/remote.sh"; rm -rf 
 deadpit() { python3 -c 'import subprocess; p=subprocess.Popen(["true"]); p.wait(); print(p.pid)'; }
 
 # 19z. 本机容量只看钉的数（负向核对：口子失效时，空闲机器上这条也会派出活而红）。改钉成忙机器——4 核只剩 0.4 核空——
-#     要 0.5 核的活一件不派，到时限叫醒“队列派不动”，原因里写的是钉的数（扣后 0.4：容量 4.0）；
+#     要 0.5 核的活一件不派；瞬态（空出核不够）等 2s 不停泵，持续超过 FAC_PUMP_WAIT_NOTIFY_S 只发一次 notify；
+#     永久配置/资源不可能（99 核、FAC_PLACE_DENY 项目排除）到时限叫醒“队列派不动”，原因里写的是钉的数（扣后 0.4：容量 4.0）；
 #     fac run 现探那条路（place fresh=True）也按钉的数判放不下。跑完清探测缓存，下一件起换回钉的 4 核全空
 rm -rf "$CF/probe" "$CF/leases"
 qjob pbusy 作者 zcode 0.5 ""
-FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=0.4" FAC_PUMP_STUCK_S=1 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
-waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; a=$?
-grep -q '^叫醒：队列派不动' "$T/pump.out" && grep -q '容量 4.0' "$T/pump.out" && grep -q '扣后 0.4' "$T/pump.out" && ! grep -q '^派：pbusy' "$T/pump.out" && [ -f .factory/queue/pbusy/brief.md ]; b=$?
-FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=0.4" PYTHONPATH="$H/scripts" python3 -c 'import placing,sys; r=placing.place(sys.argv[1],"pbusy","zcode","作者",sys.argv[2],register=False,engine_present=True,fresh=True); ev=[x for x in r["evaluations"] if x["type"]=="local"]; sys.exit(0 if not r.get("selected") and ev and not ev[0]["ok"] else 1)' "$PWD" .factory/queue/pbusy/brief.md; c=$?
+# 瞬态：loadfree=0.4 等 2s 不停泵
+FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=0.4" FAC_PUMP_STUCK_S=1 FAC_PUMP_POLL=0.3 FAC_PUMP_WAIT_NOTIFY_S=9999 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
+sleep 2
+kill -0 "$PUMPPID" 2>/dev/null; a=$?
+! grep -q '^叫醒：队列派不动' "$T/pump.out"; b=$?
+kill "$PUMPPID" 2>/dev/null; wait "$PUMPPID" 2>/dev/null
 rm -rf .factory/queue .factory/pump "$CF/probe" "$CF/leases"
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ]; ok "泵·本机容量只看钉的数：钉成忙机器（4 核只剩 0.4 核）0.5 核的活不派、到时限叫醒派不动，fac run 现探那条路也认" $?
+# 瞬态超阈值：只发一次 notify，不停泵
+qjob pbusy 作者 zcode 0.5 ""
+FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=0.4" FAC_PUMP_STUCK_S=1 FAC_PUMP_POLL=0.3 FAC_PUMP_WAIT_NOTIFY_S=1 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
+waitfor 'grep -q "^队列在等：" "$T/pump.out" 2>/dev/null' 8; h=$?
+sleep 1.2
+kill -0 "$PUMPPID" 2>/dev/null; i=$?
+[ "$(grep -c '^队列在等：' "$T/pump.out")" = 1 ]; j=$?
+kill "$PUMPPID" 2>/dev/null; wait "$PUMPPID" 2>/dev/null
+rm -rf .factory/queue .factory/pump "$CF/probe" "$CF/leases"
+# 永久：99 核 1s 必停泵
+qjob pbusy 作者 zcode 99 ""
+FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" FAC_PUMP_STUCK_S=1 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; c=$?
+grep -q '^叫醒：队列派不动' "$T/pump.out"; d=$?
+rm -rf .factory/queue .factory/pump "$CF/probe" "$CF/leases"
+# 永久：FAC_PLACE_DENY 项目排除本机 1s 必停泵
+qjob pbusy 作者 zcode 0.5 ""
+FAC_PLACE_DENY='*' FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=4" FAC_PUMP_STUCK_S=1 FAC_PUMP_POLL=0.3 bash "$F" pump > "$T/pump.out" 2>&1 & PUMPPID=$!
+waitfor '! kill -0 "$PUMPPID" 2>/dev/null'; f=$?
+grep -q '^叫醒：队列派不动' "$T/pump.out" && grep -q '项目排除了这个场所' "$T/pump.out"; g=$?
+rm -rf .factory/queue .factory/pump "$CF/probe" "$CF/leases"
+# fac run 现探
+qjob pbusy 作者 zcode 0.5 ""
+FAC_SELF_LOCAL="cpu=4 memtot=8 memfree=8 loadfree=0.4" PYTHONPATH="$H/scripts" python3 -c 'import placing,sys; r=placing.place(sys.argv[1],"pbusy","zcode","作者",sys.argv[2],register=False,engine_present=True,fresh=True); ev=[x for x in r["evaluations"] if x["type"]=="local"]; sys.exit(0 if not r.get("selected") and ev and not ev[0]["ok"] else 1)' "$PWD" .factory/queue/pbusy/brief.md; e=$?
+rm -rf .factory/queue .factory/pump "$CF/probe" "$CF/leases"
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ] && [ $h = 0 ] && [ $i = 0 ] && [ $j = 0 ]; ok "泵·瞬态不叫醒（超阈值只 notify 一次）、永久（99 核 / FAC_PLACE_DENY）必叫醒（NEVER_WAITS）+ fac run 现探" $?
 
 # 20. 新入队（本机钉 4 核全空）：要 0.5 核的 pa 有空位，派了出队；要 99 核的 pc、pz 超过钉的 4 核，留队；pb 等着放不下的 pz，留队
 qjob pa 作者 zcode 0.5 ""; qjob pb 作者 zcode 0.5 "依赖：pz"; qjob pc 作者 zcode 99 ""; qjob pz 作者 zcode 99 ""

@@ -43,6 +43,7 @@ import places  # noqa: E402
 import placing  # noqa: E402
 import enginefault  # noqa: E402   # scripts/enginefault.py：工人故障分类、全厂冷却和试用
 import efficiency  # noqa: E402   # scripts/efficiency.py：交活实改体量记账（E2）
+import brief_context  # noqa: E402   # scripts/brief_context.py：界面接入判定与上轮 findings 摘录
 import flow  # noqa: E402
 import pump_rework  # noqa: E402
 import quota  # noqa: E402   # scripts/quota.py：收费、额度、选人（fac next 共用）
@@ -2281,6 +2282,47 @@ def launch(root, job, spec, st, children, step_mode=False):
     return True
 
 
+class _PlacementCheck(tuple):
+    """placement_check 的三元组返回值；放不下时额外带 permanent（是不是 NEVER_WAITS/缺工具这类等不来的）。"""
+
+    def __new__(cls, ok, why, placement, permanent=False):
+        obj = super().__new__(cls, (ok, why, placement))
+        obj.permanent = bool(permanent)
+        return obj
+
+
+def _permanent_reason(reason):
+    """一条出局原因是不是等不来的：对照 placing.NEVER_WAITS 与缺工具 "缺 "。"""
+    r = str(reason or "").strip()
+    if not r:
+        return False
+    if any(r.startswith(m) for m in placing.NEVER_WAITS):
+        return True
+    return r.startswith("缺 ")
+
+
+def _placement_failure_permanent(evaluations):
+    """所有试过的场所都只剩永久出局原因（没授权/排除/停用/整台装不下/缺工具等）才算永久；有一处只是暂时没空就还能等。"""
+    evs = [ev for ev in (evaluations or []) if isinstance(ev, dict)]
+    if not evs:
+        return False
+    for ev in evs:
+        reasons = [str(r) for r in (ev.get("reasons") or []) if str(r).strip()]
+        if not reasons or not any(_permanent_reason(r) for r in reasons):
+            return False
+    return True
+
+
+def _permanent_blocker(text):
+    """留队原因字符串是不是永久放不下（给 update_stuck 直接收字符串时用）。"""
+    t = str(text or "")
+    if "放不下：" in t:
+        t = t.split("放不下：", 1)[1]
+    if any(tok in t for tok in placing.NEVER_WAITS):
+        return True
+    return "缺 " in t
+
+
 def placement_check(root, job, eng, spec, extra_leases=None, fair=False):
     """调同一个 place() 试放（不登记）。返回 (放得下, 放不下原因, 选中的位置)。
     fair 只有 --step 的试放传 True（前面有人在等同一处就当放不下，不空起一次 fac run）；老泵不看票，照老样子起 fac run 让它自己去排。"""
@@ -2290,15 +2332,15 @@ def placement_check(root, job, eng, spec, extra_leases=None, fair=False):
                           only=only, local_only=os.environ.get("FAC_LOCAL_RUN") == "on",
                           engine_present=True, extra_leases=extra_leases, fair=fair)
     except Exception as e:
-        return False, "调度出错：{}".format(type(e).__name__), None
+        return _PlacementCheck(False, "调度出错：{}".format(type(e).__name__), None)
     sel = r.get("selected")
     req = r.get("requirements") or {}
     if sel:
-        return True, "", {"name": sel.get("name", ""), "type": sel.get("type", ""), "conn": sel.get("conn", ""),
-                          "group": sel.get("group", ""), "cpu": req.get("cpu"), "mem": req.get("mem"),
-                          "need_warn": req.get("need_warn") or []}
+        return _PlacementCheck(True, "", {"name": sel.get("name", ""), "type": sel.get("type", ""), "conn": sel.get("conn", ""),
+                                            "group": sel.get("group", ""), "cpu": req.get("cpu"), "mem": req.get("mem"),
+                                            "need_warn": req.get("need_warn") or []})
     if req.get("ui_missing"):
-        return False, req["ui_missing"] + "。" + placing.UI_ASK, None   # 验收任务书没二选一：不派，说清写哪一行
+        return _PlacementCheck(False, req["ui_missing"] + "。" + placing.UI_ASK, None)   # 验收任务书没二选一：不派，说清写哪一行
     parts = []
     for ev in r.get("evaluations") or []:
         why = "；".join(ev.get("reasons") or [])
@@ -2309,7 +2351,7 @@ def placement_check(root, job, eng, spec, extra_leases=None, fair=False):
         why += "；" + "；".join(req["need_warn"])   # 认不出的需要行：放不下时也说出来，免得以为它已生效
     if req.get("ui"):
         why += "；" + placing.ui_hint(r)   # 要在网页上点的验收哪处都放不下：说清能做界面验收的有几处
-    return False, why, None
+    return _PlacementCheck(False, why, None, permanent=_placement_failure_permanent(r.get("evaluations") or []))
 
 
 def child_or_process_alive(info, children):
@@ -3241,6 +3283,12 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
         lines += ["", "## 验收范围（全量）",
                   "全量验收原因：{}".format(acc.get("reason") or "影响面为全量"),
                   "这是完整单件全量验收，防局部修补漏回归。"]
+    excerpt = brief_context.prev_check_excerpt(fd=root, thing=thing, step=step, round_no=round_no)
+    if excerpt:
+        lines += ["", "## 上轮/同提交 findings 摘录", excerpt]
+    if step in ("验收", "走查") and judge and need == "界面验收" and brief_context.uigate_design_active(root=root, wt=wt):
+        lines += ["", "## 界面抓图交付要求",
+                  "执行 `fac ui grab` 采集界面证据；交付 `_tmp/evidence/manifest.json`、`_tmp/evidence/measure.json` 与桌面（≥1280px）/移动（≤430px）双宽截图。"]
     maps = map_lines(root, files)
     lines += ["", "## 功能地图碰到的行"] + (["- " + x for x in maps] or ["- 这一轮的改动没碰到功能地图"])
     if incr_accept:
@@ -5672,8 +5720,8 @@ def finalize_one(root, st, job, children, step_mode=False):
         print("收：{} 竞争后放不下，回队等位（不占重派名额）".format(job), flush=True)
         return
     switches = st.setdefault("quota_switch", {})
-    mid_quota_switch = fac_rc == 75 and "恢复期间有别家能接" in log
-    if fac_rc == 75 and "有别家能接" in log and (not outcome.get("quota") or mid_quota_switch) and int(switches.get(job) or 0) < 1:
+    mid_quota_switch = fac_rc == 75 and ("恢复期间有别家能接" in log or "不在 fac run 里原地等" in log)
+    if fac_rc == 75 and ("有别家能接" in log or "不在 fac run 里原地等" in log) and (not outcome.get("quota") or mid_quota_switch) and int(switches.get(job) or 0) < 1:
         # fac run 一开工就看见这家在歇、有别家能接，或 quota_wait 等到一半发现别家恢复：它不原地等，退 75 把活交回来。
         # 回队，下一轮选人看见冷却自己挑别家：不占环境失败名额，不把只是在歇的免费工人记成做砸，也不推高额度次数触发挂起。
         # 同一件只这样白换一次：泵和 fac run 对“别家”的看法要是凑不到一起，再退 75 就落回下面按实际结果收（额度路/环境失败都有次数上限），不会来回打转
@@ -5689,12 +5737,22 @@ def finalize_one(root, st, job, children, step_mode=False):
     if outcome.get("quota"):
         # 额度用完不当失败：fac run 自己等恢复（quota_wait）；真退出来了就回队只通知，不挂起、不停轮
         requeue_job(root, job)
-        eng = info.get("engine", "")
+        out_dir = outcome.get("out") or ""
+        base = os.path.basename(out_dir.rstrip(os.sep)) if out_dir else ""
+        info_eng = info.get("engine", "") or ""
+        actual_eng = base[len("out-"):] if base.startswith("out-") and len(base) > len("out-") else ""
+        eng = actual_eng or info_eng
         times = st.setdefault("quota_times", {}).get(job, 0) + 1
         st["quota_times"][job] = times
         if times >= QUOTA_TIMES:   # 连着几次都这样：多半不只是额度，别一直重跑
             st["quota_times"].pop(job, None)
             emit(root, st, "额度尽第 {} 次".format(times), "{} 连着 {} 次都因为 {} 额度没跑完，先停下，任务书在队列里。换一家或拆小，改了任务书自动再派".format(job, times, eng or "工人"), job=job, level="suspend", step_mode=step_mode)
+        # 健康订阅被 substitution 跑进免费引擎（out-<actual> 才是真跑的那家）：实际引擎未冷却时不套 900s 假锁；写 quota_hold 一律记 actual_eng
+        if actual_eng and actual_eng != info_eng and not cooling(actual_eng):
+            st.setdefault("quota_hold", {}).pop(job, None)
+            emit(root, st, "额度尽", "{} 用的 {} 额度用完了，任务书已放回队列；有别家能接会先给别家。急的话把任务书里的引擎换一家".format(
+                job, eng or "那家工人"), job=job, level="notify", step_mode=step_mode)
+            return
         until = quota_until(eng)
         st.setdefault("quota_hold", {})[job] = {"until": until, "engine": eng, "hash": brief_hash(read_text(os.path.join(queue_dir(root), job, "brief.md")))}
         emit(root, st, "额度尽", "{} 用的 {} 额度用完了，任务书已放回队列，到 {} 自动再派；有别家能接会先给别家。急的话把任务书里的引擎换一家".format(
@@ -6308,6 +6366,7 @@ def dependency_stopped(root, st, dep):
 def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, launched_n, flow_ctx=None):
     """试放一件。返回 ("launched"/"skip"/"waiting", 留队原因)。叫醒走 emit，由 dispatch 按级别兜。"""
     job = spec["name"]
+    spec.pop("_wait_permanent", None)
     if spec.get("errors"):
         emit(root, st, "任务书写错", "{}：{}。改 .factory/queue/{}/brief.md 后再起泵".format(job, "；".join(spec["errors"]), job), job=job, level="suspend", step_mode=step_mode)
     info = (st.get("inflight") or {}).get(job)
@@ -6437,7 +6496,9 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         return "waiting", "{}，{} 到 {} 再试".format(QUOTA_WHY, eng, enginefault.cooling_clock(until))
     spec["_engine"] = eng
     extra = inflight_reservations(root, st, active_project_leases(root))
-    ok, why, placement = placement_check(root, job, eng, spec, extra, fair=step_mode)
+    pchk = placement_check(root, job, eng, spec, extra, fair=step_mode)
+    ok, why, placement = pchk
+    placement_permanent = bool(pchk.permanent) if hasattr(pchk, "permanent") else _permanent_blocker(why)
     if not ok:
         quota.release_free_solo(eng, thing_of(job))
         # 验收任务书没二选一是写错，不是放不下：挂起单件，任务书改了自动解除（老泵里保持留队，到时限照旧叫停不动）
@@ -6462,6 +6523,7 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
                              or quota.rework_return_reason(spec.get("engine_reason") or ""))
             priority = bool(spec.get("front") or spec.get("priority_marked"))
             tried = [eng]
+            perms = [placement_permanent]
             for _ in range(len(quota.list_engines())):
                 cand = quota.select_engine(root, spec.get("role", ""), nots=sorted(excluded), priority=priority,
                                            job_thing=thing, demote_free=sorted(ff), authors=avoid_fams,
@@ -6473,7 +6535,9 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
                     quota.release_free_solo(cand_eng, thing_of(job))
                     tried.append(cand_eng)
                     continue
-                ok2, why2, placement2 = placement_check(root, job, cand_eng, spec, extra, fair=step_mode)
+                pchk2 = placement_check(root, job, cand_eng, spec, extra, fair=step_mode)
+                ok2, why2, placement2 = pchk2
+                perm2 = bool(pchk2.permanent) if hasattr(pchk2, "permanent") else _permanent_blocker(why2)
                 if ok2:
                     eng = cand_eng
                     spec["_engine"] = eng
@@ -6483,9 +6547,12 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
                     break
                 quota.release_free_solo(cand_eng, thing_of(job))
                 tried.append(cand_eng)
+                perms.append(perm2)
             if not ok:
+                spec["_wait_permanent"] = all(perms)
                 return "waiting", "放不下：{}".format(why0)
         else:
+            spec["_wait_permanent"] = placement_permanent
             return "waiting", "放不下：{}".format(why)
     spec["_placement"] = placement
     if launch(root, job, spec, st, dispatch.children, step_mode):   # 出队在 launch 里，起进程后马上做
@@ -6565,7 +6632,11 @@ def dispatch(root, st, step_mode=False, max_n=None):
             launched.append(job)
         elif code == "waiting":
             # until：等额度的那几家最早几点重置（dispatch_one 记在 spec 上）；自己常驻的泵睡到这个点就醒，不多等一整个兜底
-            waiting.append({"job": job, "why": why, "since": int(spec.get("mtime", 0)), "until": int(spec.get("_wait_until") or 0)})
+            perm = spec.pop("_wait_permanent", None)
+            if perm is None:
+                perm = _permanent_blocker("{} {}".format(job, why))
+            waiting.append({"job": job, "why": why, "since": int(spec.get("mtime", 0)),
+                            "until": int(spec.get("_wait_until") or 0), "permanent": bool(perm)})
     blockers = ["{} {}".format(w["job"], w["why"]) for w in waiting if not w["why"].startswith(QUOTA_WHY) and not w["why"].startswith("等依赖 ")]   # 等额度的到点自己会派；依赖在跑/在排是正常排队，都不算“队列派不动”
     return launched, blockers, waiting, stop
 
@@ -6581,7 +6652,8 @@ def quick_waiting(root, st, why):
     for spec in sorted(scan_queue(root).values(), key=lambda x: (-x["prio"], x["mtime"], x["name"])):
         if spec["name"] in inflight or spec["name"] in st.get("suspended", {}):
             continue
-        out.append({"job": spec["name"], "why": why, "since": int(spec.get("mtime", 0))})
+        out.append({"job": spec["name"], "why": why, "since": int(spec.get("mtime", 0)),
+                    "permanent": _permanent_blocker("{} {}".format(spec["name"], why))})
     return out
 
 
@@ -6614,21 +6686,56 @@ def wait_for_trigger(root, seconds):
         return
 
 
-def update_stuck(root, st, launched, blockers, step_mode=False):
+def update_stuck(root, st, launched, blockers, step_mode=False, waiting=None):
     busy = bool(st.get("inflight")) or bool(active_project_leases(root))
     if launched or busy or not blockers:
         st.pop("stuck_key", None)
         st.pop("stuck_since", None)
+        st.pop("wait_notify_sent", None)
         return ""
-    key = "\n".join(blockers)
+    perm_by_job = {}
+    for w in waiting or []:
+        if isinstance(w, dict) and w.get("job"):
+            perm_by_job[w["job"]] = bool(w.get("permanent", _permanent_blocker("{} {}".format(w["job"], w.get("why", "")))))
+    permanent = []
+    for b in blockers:
+        parts = str(b).split(None, 1)
+        job = parts[0] if parts else ""
+        is_perm = perm_by_job[job] if job in perm_by_job else _permanent_blocker(b)
+        if is_perm:
+            permanent.append(b)
     now = time.time()
+    if not permanent:
+        # 可自愈的瞬态等待：不停泵，持续超阈值只发一次 notify
+        key = "T:" + "\n".join(blockers)
+        if st.get("stuck_key") != key:
+            st["stuck_key"] = key
+            st["stuck_since"] = now
+            st.pop("wait_notify_sent", None)
+            return ""
+        try:
+            notify_s = float(os.environ.get("FAC_PUMP_WAIT_NOTIFY_S", "900"))
+        except (TypeError, ValueError):
+            notify_s = 900.0
+        if now - float(st.get("stuck_since", now)) >= notify_s and not st.get("wait_notify_sent"):
+            st["wait_notify_sent"] = True
+            detail = "；".join(blockers[:5])
+            action = "有活在等资源释放：{}。持续超过 {} 秒，资源空出后自动再派".format(detail, int(notify_s))
+            append_event(root, st, "", "队列在等", action, level="notify")
+            print("队列在等：" + action, flush=True)
+        return ""
+    key = "P:" + "\n".join(permanent)
     if st.get("stuck_key") != key:
         st["stuck_key"] = key
         st["stuck_since"] = now
+        st.pop("wait_notify_sent", None)
         return ""
-    limit = float(os.environ.get("FAC_PUMP_STUCK_S", "60"))
+    try:
+        limit = float(os.environ.get("FAC_PUMP_STUCK_S", "60"))
+    except (TypeError, ValueError):
+        limit = 60.0
     if now - float(st.get("stuck_since", now)) >= limit:
-        detail = "；".join(blockers[:5])
+        detail = "；".join(permanent[:5])
         if step_mode:
             append_event(root, st, "", "队列派不动", "有活但 {} 秒一直派不动：{}。改任务书、资源或场所后再起泵".format(int(limit), detail))
             return "队列派不动"
@@ -6728,13 +6835,13 @@ def pump_round(root, st, step_mode=False, max_n=None):
                 waiting = quick_waiting(root, st, stop)
             else:
                 launched, blockers, waiting, stop = dispatch(root, st, step_mode=True, max_n=max_n)
-                ustuck = update_stuck(root, st, len(launched), blockers, step_mode=True)
+                ustuck = update_stuck(root, st, len(launched), blockers, step_mode=True, waiting=waiting)
                 stop = stop or ustuck
             if stop:
                 st["stop"] = {"reason": stop, "sig": queue_signature(root), "t": since}
     else:
         launched, blockers, waiting, stop = dispatch(root, st)
-        update_stuck(root, st, len(launched), blockers)
+        update_stuck(root, st, len(launched), blockers, waiting=waiting)
     # fac dispatch status、health 照这个说排着的在等什么（调度室叫的一步、自己常驻的泵都走这里）。--max 0 没试放，上次试出来的原因留着
     old = st.get("waiting") if max_n == 0 and isinstance(st.get("waiting"), dict) else {}
     st["waiting"] = {w["job"]: old.get(w["job"]) or w["why"] for w in waiting}
