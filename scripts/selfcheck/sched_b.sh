@@ -1143,6 +1143,7 @@ w("good-skill/.hidden", "hidden\n")
 w("good-skill/.env", "ENV=1\n")
 w("good-skill/big.txt", "a" * (256 * 1024 + 1))
 w("good-skill/bin.dat", b"\x00\x01\x02binary")
+w("machine-skill/SKILL.md", "机器 fh\n")
 w("other-skill/SKILL.md", "# other\n")
 w("lark-private/SKILL.md", "# lark\n")
 w("wecomcli-chat/SKILL.md", "# wecom\n")
@@ -1153,14 +1154,16 @@ w("sym-skill/SKILL.md", "# sym\n")
 w("cfg-skill/SKILL.md", "# cfg\n")
 with open(os.path.join(t, "outside-skill.txt"), "w") as f: f.write("OUTSIDE\n")
 os.symlink(os.path.join(t, "outside-skill.txt"), os.path.join(skr, "sym-skill", "leak.txt"))
+os.symlink(".env", os.path.join(skr, "good-skill", "env-link.txt"))
 PYSK
 printf 'secret-term\n' > "$CF/project-terms"
 printf '# 任务\n技能：good-skill\n资源：cpu=0.1 mem=0.1。\n' > "$T/sk-brief.md"
 git worktree add -q _tmp/wt-skl -b sklw 2>/dev/null || git worktree add -q _tmp/wt-skl
 WTSK="$SP/_tmp/wt-skl"
+mkdir -p "$WTSK/_ref/skills/.tmp-stale"; printf 'stale\n' > "$WTSK/_ref/skills/.tmp-stale/leak.txt"
 FAC_REMOTE_SKILLS='good-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief "$T/sk-brief.md" > "$T/sk1.out" 2> "$T/sk1.err"; sk1=$?
 EXSK="$(git -C "$WTSK" rev-parse --git-path info/exclude)"; case "$EXSK" in /*) ;; *) EXSK="$WTSK/$EXSK";; esac
-[ "$sk1" = 0 ] && [ -f "$WTSK/_ref/skills/good-skill/SKILL.md" ] && [ "$(cat "$WTSK/_ref/skills/good-skill/SKILL.md")" = '# good skill' ] && [ -f "$WTSK/_ref/skills/good-skill/references/guide.md" ] && [ ! -e "$WTSK/_ref/skills/other-skill" ] && [ ! -e "$WTSK/_ref/skills/good-skill/.hidden" ] && [ ! -e "$WTSK/_ref/skills/good-skill/.env" ] && [ ! -e "$WTSK/_ref/skills/good-skill/big.txt" ] && [ ! -e "$WTSK/_ref/skills/good-skill/bin.dat" ] && [ ! -w "$WTSK/_ref/skills/good-skill/SKILL.md" ] && { grep -qxF '_ref/' "$EXSK" || grep -qxF '/_ref/' "$EXSK"; } && [ -z "$(git -C "$WTSK" status --porcelain)" ] && git -C "$WTSK" check-ignore -q _ref/skills/good-skill/SKILL.md; sk2=$?
+[ "$sk1" = 0 ] && [ -f "$WTSK/_ref/skills/good-skill/SKILL.md" ] && [ "$(cat "$WTSK/_ref/skills/good-skill/SKILL.md")" = '# good skill' ] && [ -f "$WTSK/_ref/skills/good-skill/references/guide.md" ] && [ ! -e "$WTSK/_ref/skills/other-skill" ] && [ ! -e "$WTSK/_ref/skills/good-skill/.hidden" ] && [ ! -e "$WTSK/_ref/skills/good-skill/.env" ] && [ ! -e "$WTSK/_ref/skills/good-skill/env-link.txt" ] && [ ! -e "$WTSK/_ref/skills/good-skill/big.txt" ] && [ ! -e "$WTSK/_ref/skills/good-skill/bin.dat" ] && [ ! -e "$WTSK/_ref/skills/.tmp-stale" ] && [ ! -w "$WTSK/_ref/skills/good-skill/SKILL.md" ] && { grep -qxF '_ref/' "$EXSK" || grep -qxF '/_ref/' "$EXSK"; } && [ -z "$(git -C "$WTSK" status --porcelain)" ] && git -C "$WTSK" check-ignore -q _ref/skills/good-skill/SKILL.md; sk2=$?
 ok "W2-B 白名单命中同步：按任务书点名与白名单求交拷入 _ref/skills/<技能>/（只读、解引用），隐藏/.env/超 256KB/二进制不拷入；经 git rev-parse --git-path info/exclude 写排除规则，linked worktree 工作树零脏树" $sk2
 mkdir -p "$T/skhome"; printf 'FAC_REMOTE_SKILLS=cfg-skill\n' > "$T/skhome/config"
 env -u FAC_REMOTE_SKILLS FAC_HOME="$T/skhome" python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/skcfg.out" 2> "$T/skcfg.err"; sk3=$?
@@ -1176,6 +1179,10 @@ FAC_REMOTE_SKILLS='sym-skill' python3 "$H/scripts/skill_sync.py" sync --root "$S
 FAC_REMOTE_SKILLS='secret-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/sksec.out" 2> "$T/sksec.err"; sk11=$?
 [ "$sk9" = 0 ] && [ -f "$WTSK/_ref/skills/badref-skill/SKILL.md" ] && [ ! -e "$WTSK/_ref/skills/badref-skill/references/private.md" ] && [ "$sk10" != 0 ] && [ "$sk11" != 0 ] && [ ! -e "$WTSK/_ref/skills/sym-skill" ] && [ ! -e "$WTSK/_ref/skills/secret-skill" ] && [ "$(cat "$T/outside-skill.txt")" = OUTSIDE ] && has "$(cat "$T/skbr.err")" '专属名' && has "$(cat "$T/sksy.err")" '逃逸软链' && has "$(cat "$T/sksec.err")" 'sanitize' && has "$(cat "$T/sksec.err")" '拦截' && [ -z "$(git -C "$WTSK" status --porcelain)" ]; sk12=$?
 ok "W2-B 硬过滤与脱敏熔断：references/ 含其他仓库专属名的文件不拷入、逃逸软链被拦；含疑似密钥经 sanitize.py scan --all --root 复扫命中后删除该技能目录并报错拦截（退出非 0），工作树仍零脏树" $sk12
+printf 'fh host fh\n' > "$CF/places"
+FAC_REMOTE_SKILLS='machine-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/skmh.out" 2> "$T/skmh.err"; skm=$?
+[ "$skm" != 0 ] && [ ! -e "$WTSK/_ref/skills/machine-skill" ] && has "$(cat "$T/skmh.err")" '机器名' && has "$(cat "$T/skmh.err")" '拦截' && [ -z "$(git -C "$WTSK" status --porcelain)" ]; skmok=$?
+ok "W2-B 短机器名也熔断：places 里两字母的 fh 写进技能正文，复扫命中后删目录、退出非 0，工作树仍零脏树" $skmok
 # fac 远程 push 前按需调用 + brief.run.md 尾段提示；密钥技能被拦时根本不 push
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 mkdir -p "$DRH/.local/bin"; printf '#!/bin/sh\nexit 0\n' > "$DRH/.local/bin/zcode"; chmod +x "$DRH/.local/bin/zcode"

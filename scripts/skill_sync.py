@@ -3,10 +3,10 @@
 
 Input:  本机 ~/.claude/skills/<技能>；白名单 FAC_REMOTE_SKILLS（本机 ~/.config/factory/config 或环境变量，逗号/空格分隔，默认空不启用）；
         任务书可选显式点名（行首“技能：/远程技能：/参考技能：”或正文出现白名单里的技能名，与白名单求交）；工作树 wt。
-Output: wt/_ref/skills/<技能>/...（软链接解引用拷入、文件只读 0444），并把 _ref/ 写进
+Output: wt/_ref/skills/<技能>/...（软链接解引用拷入，解到隐藏文件/目录的不拷；文件只读 0444），并把 _ref/ 写进
         `git -C "$wt" rev-parse --git-path info/exclude`（worktree 下 .git 是文件，按 git 给的路径写），保持工作树零脏树；
         被硬过滤或 scripts/sanitize.py 复扫命中（敏感词/机器名）时删除该技能目录并报错拦截（退出 2）；
-        默认未设白名单时不写任何文件、不调用 git/sanitize，退出 0。
+        临时副本放 wt/_tmp、扫过才原子移入，半途中断不把 .tmp 带进 _ref；默认未设白名单时不写任何文件、不调用 git/sanitize，退出 0。
 Pos:    scripts/fac 在远程 push 前按需调用；配置与安全边界见 assets/examples/remote-skills.md。
         纯标准库；脱敏复扫调用 scripts/sanitize.py scan --all --root <skill_dir>。
 """
@@ -144,9 +144,9 @@ def _terms():
                         continue
                     parts = s.split()
                     if parts:
-                        add(machine_terms, parts[0], 3)
+                        add(machine_terms, parts[0], 2)
                     if len(parts) >= 3 and fn == "places":
-                        add(machine_terms, parts[2], 3)
+                        add(machine_terms, parts[2], 2)
         except OSError:
             pass
     home = os.path.expanduser("~")
@@ -161,7 +161,7 @@ def _terms():
                 add(repo_terms, os.path.basename(dp), 3)
                 ds[:] = [d for d in ds if d != ".factory"]
     try:
-        add(machine_terms, socket.gethostname(), 4)
+        add(machine_terms, socket.gethostname(), 2)
     except OSError:
         pass
     return repo_terms, machine_terms
@@ -170,7 +170,7 @@ def _terms():
 def _term_hit(text, terms):
     low = text.lower()
     for t in terms:
-        if t.lower() in low:
+        if re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(t.lower()), low):
             return t
     return ""
 
@@ -231,6 +231,10 @@ def _read_skill(src, repo_terms, machine_terms):
                 target = os.path.realpath(full)
                 if not _inside(target, real_src):
                     raise Blocked("逃逸软链：%s -> %s" % (rel, target))
+                trel = os.path.relpath(target, real_src).replace(os.sep, "/")
+                if any(part.startswith(".") for part in trel.split("/")):
+                    skipped.append("%s：解引用后是隐藏文件/目录" % rel)
+                    continue
             try:
                 st = os.stat(full)
             except OSError as e:
@@ -462,6 +466,26 @@ def sync(root="", wt="", brief="", skills=""):
         sys.stderr.write("skill_sync：%s\n" % e)
         return 2
     os.makedirs(skills_dir, exist_ok=True)
+    tmp_base = os.path.join(wt_real, "_tmp")
+    had_tmp_base = os.path.lexists(tmp_base)
+    tmp_parent = ""
+
+    def new_temp(name):
+        nonlocal tmp_parent
+        if not tmp_parent:
+            if os.path.islink(tmp_base) or (os.path.lexists(tmp_base) and not os.path.isdir(tmp_base)):
+                raise Blocked("工作树 _tmp 是软链接或不是目录，拒绝放临时副本")
+            os.makedirs(tmp_base, exist_ok=True)
+            tmp_parent = tempfile.mkdtemp(prefix="skill-sync-", dir=tmp_base)
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+        return tempfile.mkdtemp(prefix=".tmp-%s-" % safe, dir=tmp_parent)
+
+    def clean_temp():
+        with contextlib.suppress(Exception):
+            if tmp_parent:
+                _rm_tree(os.path.realpath(tmp_base), tmp_parent)
+            if not had_tmp_base:
+                os.rmdir(tmp_base)
     temps = {}
     synced = []
     skipped_names = []
@@ -477,6 +501,9 @@ def sync(root="", wt="", brief="", skills=""):
             real = os.path.realpath(src)
             if not _inside(real, src_root):
                 raise Blocked("拒绝技能 %s：源目录软链接逃逸出 skills 目录" % name)
+            srel = os.path.relpath(real, src_root).replace(os.sep, "/")
+            if any(part.startswith(".") for part in srel.split("/")):
+                raise Blocked("拒绝技能 %s：源目录解引用后是隐藏技能/目录" % name)
             if not os.path.isdir(real):
                 sys.stderr.write("skill_sync：跳过 %s（不是目录）\n" % name)
                 skipped_names.append(name)
@@ -491,7 +518,7 @@ def sync(root="", wt="", brief="", skills=""):
                 sys.stderr.write("skill_sync：跳过 %s（没有可同步的安全文件）\n" % name)
                 skipped_names.append(name)
                 continue
-            tmp = tempfile.mkdtemp(prefix=".tmp-%s-" % re.sub(r"[^A-Za-z0-9_.-]", "_", name), dir=skills_dir)
+            tmp = new_temp(name)
             temps[name] = tmp
             try:
                 _write_tree(tmp, files)
@@ -506,7 +533,10 @@ def sync(root="", wt="", brief="", skills=""):
             if os.path.islink(target):
                 raise Blocked("目标 %s 是软链接，拒绝写入" % target)
             _rm_tree(skills_dir, target)
-            os.replace(tmp, target)
+            try:
+                os.replace(tmp, target)
+            except OSError as e:
+                raise Blocked("移入 %s 失败：%s" % (name, e))
             temps[name] = ""
             synced.append(name)
         for name in skipped_names:
@@ -517,16 +547,12 @@ def sync(root="", wt="", brief="", skills=""):
         except OSError:
             entries = []
         for entry in entries:
-            if entry in keep or entry.startswith(".tmp-"):
+            if entry in keep:
                 continue
             _rm_tree(skills_dir, os.path.join(skills_dir, entry))
         if _git_dirty_ref(wt):
             raise Blocked("_ref 会让 git 工作树变脏（info/exclude 没生效），已撤回")
     except Blocked as e:
-        for name, tmp in list(temps.items()):
-            if tmp:
-                with contextlib.suppress(Exception):
-                    _rm_tree(skills_dir, tmp)
         for name in set(list(temps.keys()) + list(synced) + picked):
             with contextlib.suppress(Exception):
                 _rm_tree(skills_dir, os.path.join(skills_dir, name))
@@ -536,6 +562,7 @@ def sync(root="", wt="", brief="", skills=""):
         if not had_ref_dir:
             with contextlib.suppress(OSError):
                 os.rmdir(ref_dir)
+        clean_temp()
         sys.stderr.write("skill_sync：%s；已删除并拦截，不放行\n" % e)
         return 2
     if not synced and not had_skills_dir:
@@ -544,6 +571,7 @@ def sync(root="", wt="", brief="", skills=""):
     if not synced and not had_ref_dir:
         with contextlib.suppress(OSError):
             os.rmdir(ref_dir)
+    clean_temp()
     if synced:
         sys.stdout.write("同步只读参考技能：%s\n" % "、".join(synced))
     return 0
