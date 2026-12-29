@@ -515,16 +515,24 @@ ok "上游可重试报错识别（上游故障）与超时零产出识别（time
 
 # 429 长窗口配额耗尽（返工 F1–F9、F1/F2）。假上游六种：weekly_time（weekly_credit_limit，带不带 UTC 字样的 refills at 和 in about 33 hours）、
 # weekly_noreset（没给恢复时刻）、monthly（resets in 26 days）、plain（{"error":"too many requests"}）、
-# weekly_10h（refills in about 10 hours）、iso_offset（resets at 2026-12-29T10:00:00+08:00）；上游每收一个请求在日志里记一行
+# weekly_10h（refills in about 10 hours）、iso_offset（resets at 动态未来的 +08:00 ISO 时刻）；上游每收一个请求在日志里记一行
 # （负向核对：转发不按线路记耗尽，第 2、3 次请求还会打上游，第 1 组红；refills at 不带 UTC 不认，第 1 组解不出未来时刻，红；
 #   state 的 kind 取最后一条，混合正反两序有一条判 quota，第 5 组红；两条 weekly 取最后一条/最大时刻而不是最早 10h，第 5c 组红（原实现只有最后一条）；
 #   普通 429 也标 quota，第 6 组红；没恢复时刻时写死 21600，第 2 组配 300 不生效，红；ISO 带 +08:00 忽略偏移按 UTC 算，第 5e 组差 8 小时红）
 QH="$T/q429"; mkdir -p "$QH"
+python3 - "$QH/iso_exp" <<'PYISOEXP'
+import sys, time
+exp = (int(time.time()) // 3600 + 48) * 3600
+iso = time.strftime("%Y-%m-%dT%H:%M:%S+08:00", time.gmtime(exp + 8 * 3600))
+with open(sys.argv[1], "w", encoding="utf-8") as f: f.write("%d\n%s\n" % (exp, iso))
+PYISOEXP
 cat > "$T/q429up.py" <<'EUP'
 import sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-# 用法：q429up.py <日志> <模式>...：每个模式起一个假上游，按起好的顺序打印端口
+# 用法：q429up.py <日志> <iso_exp> <模式>...：每个模式起一个假上游，按起好的顺序打印端口
+# iso_exp 两行：epoch、同一时刻的 +08:00 ISO 串；iso_offset 原样回这个 ISO 串
 log = sys.argv[1]
+iso_text = open(sys.argv[2], encoding="utf-8").read().splitlines()[1]
 def body(mode):
     if mode == "weekly_time":
         at = time.strftime("%b %d, %H:%M", time.gmtime(time.time() + 33 * 3600))
@@ -532,7 +540,7 @@ def body(mode):
     if mode == "weekly_noreset": return b'{"error":{"code":"weekly_credit_limit","message":"weekly credits used up"}}'
     if mode == "monthly": return b'{"error":{"code":"monthly_credit_limit","message":"resets in 26 days"}}'
     if mode == "weekly_10h": return b'{"error":{"code":"weekly_credit_limit","message":"weekly credits used up. refills in about 10 hours"}}'
-    if mode == "iso_offset": return b'{"error":{"code":"weekly_credit_limit","message":"weekly credits used up. resets at 2026-12-29T10:00:00+08:00"}}'
+    if mode == "iso_offset": return ('{"error":{"code":"weekly_credit_limit","message":"weekly credits used up. resets at %s"}}' % iso_text).encode()
     return b'{"error":"too many requests"}'
 def serve(mode):
     class H(BaseHTTPRequestHandler):
@@ -545,12 +553,12 @@ def serve(mode):
             self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
     s = ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=s.serve_forever, daemon=True).start()
     print(s.server_address[1]); sys.stdout.flush()
-for m in sys.argv[2:]: serve(m)
+for m in sys.argv[3:]: serve(m)
 threading.Event().wait()
 EUP
 : > "$QH/up.log"; echo fake-key > "$QH/key"   # 密钥文件先在这里备好，不靠下面那段测试顺手写
 : > "$QH/ports"   # 先在父进程建好：后台子进程的重定向是先 fork 后做，忙的机器上等待循环可能先跑、读不到这个文件（2026-12-23 实测误红）
-python3 "$T/q429up.py" "$QH/up.log" weekly_time weekly_noreset monthly plain weekly_10h iso_offset > "$QH/ports" 2>"$QH/up.err" & qupid=$!
+python3 "$T/q429up.py" "$QH/up.log" "$QH/iso_exp" weekly_time weekly_noreset monthly plain weekly_10h iso_offset > "$QH/ports" 2>"$QH/up.err" & qupid=$!
 i=0; while [ "$(wc -l < "$QH/ports" 2>/dev/null | tr -d ' ')" -lt 6 ] && [ $i -lt 300 ] && kill -0 "$qupid" 2>/dev/null; do sleep 0.1; i=$((i+1)); done
 python3 - "$H" "$QH" > "$QH/relay.out" 2>&1 <<'PYQ'
 import calendar, importlib.util, json, os, subprocess, sys, tempfile, time, urllib.error, urllib.request
@@ -604,11 +612,15 @@ assert st["kind"] == "quota" and t0 + 10 * 3600 - 300 <= st["reset"] <= t1 + 10 
 codes, st, hit, t0, t1 = run("t5d", [("one", P_W10H), ("two", P_WEEKLY)], 1)
 assert codes == [429] and hit == ["weekly_10h", "weekly_time"], (codes, hit)
 assert st["kind"] == "quota" and t0 + 10 * 3600 - 300 <= st["reset"] <= t1 + 10 * 3600 + 300, st
-# 5e. 带时区偏移的 ISO（+08:00）：按真实偏移换算，精确等于 2026-12-29T02:00:00Z（误差 0 秒）
-exp_iso = calendar.timegm((2026, 12, 29, 2, 0, 0, 0, 0, 0))
+# 5e. 带时区偏移的 ISO（+08:00）：按真实偏移换算，精确等于共享的动态未来 epoch（误差 0 秒）；
+# 同一串若误当 UTC 会晚 8 小时，一并拦住
+iso_pair = open(os.path.join(QH, "iso_exp"), encoding="utf-8").read().splitlines()
+exp_iso = int(iso_pair[0]); iso_text = iso_pair[1]
+wrong_as_utc = calendar.timegm(time.strptime(iso_text[:19], "%Y-%m-%dT%H:%M:%S"))
+assert iso_text.endswith("+08:00") and wrong_as_utc == exp_iso + 8 * 3600, (iso_text, exp_iso, wrong_as_utc)
 codes, st, hit, t0, t1 = run("t5e", [("one", P_ISO)], 1)
 assert codes == [429] and hit == ["iso_offset"], (codes, hit)
-assert st["kind"] == "quota" and st["reset"] == exp_iso, (st, exp_iso)
+assert st["kind"] == "quota" and st["reset"] == exp_iso and st["reset"] != wrong_as_utc, (st, exp_iso, wrong_as_utc)
 # 6. 负向：普通短时 429（{"error":"too many requests"}）仍判 rate，不当长窗口耗尽，同趟第 2 次请求照旧打上游
 codes, st, hit, t0, t1 = run("t6", [("one", P_PLAIN)], 2)
 assert codes == [429, 429] and hit == ["plain", "plain"], (codes, hit)
@@ -628,14 +640,14 @@ k, s, r, why, _c0, _c1 = classify("Your weekly limit has been reached. refills i
 assert k == "quota" and s == 5 * 3600, (k, s, r)
 k, s, r, why, _c0, _c1 = classify("", {"kind": "quota", "retry_after": 0, "reset": 0, "reason": "额度用完"})
 assert k == "quota" and s == 0 and r == 0, (k, s, r)
-k, s, r, why, _c0, _c1 = classify("Error: weekly_credit_limit. resets at 2026-12-29T10:00:00+08:00")
-assert k == "quota" and r == exp_iso, (k, s, r, exp_iso)
+k, s, r, why, _c0, _c1 = classify("Error: weekly_credit_limit. resets at " + iso_text)
+assert k == "quota" and r == exp_iso and r != wrong_as_utc, (k, s, r, exp_iso, wrong_as_utc)
 k, s, r, why, _c0, _c1 = classify('{"error":"too many requests"}')
 assert k == "rate", (k, s, r)
 print("Q429OK")
 PYQ
 r=$?; has "$(cat "$QH/relay.out" 2>/dev/null)" Q429OK; r2=$?; [ "$r" = 0 ] && [ "$r2" = 0 ]; r=$?; [ "$r" = 0 ] || { echo "-- 429 转发 --"; tail -5 "$QH/relay.out" 2>/dev/null; echo "-- 上游 ports=$(tr '\n' ' ' < "$QH/ports" 2>/dev/null) --"; tail -3 "$QH/up.err" 2>/dev/null; }
-ok "429 长窗口耗尽（转发）：weekly_credit_limit 带 refills at（不带 UTC）和 in about 33 hours 标 quota 并解出未来时刻；同趟第 2、3 次请求就地回 429，上游只收到 1 个请求；多线路混判与顺序无关：一条普通 429 + 一条 weekly 正反两序均判 rate 配短时（不拿周重置把整家连坐冷 33h），两条都是 weekly（33h 与 10h）判 quota 取较早 10h；耗尽的长窗口线路仍单独记住不再打；普通 429 仍判 rate；带 +08:00 偏移的 ISO 精确按真实偏移换算 UTC（2026-12-29T10:00:00+08:00 = 2026-12-29T02:00:00Z）；分类器认不带 UTC 的 refills at、refills in N hours 和带偏移 ISO" "$r"
+ok "429 长窗口耗尽（转发）：weekly_credit_limit 带 refills at（不带 UTC）和 in about 33 hours 标 quota 并解出未来时刻；同趟第 2、3 次请求就地回 429，上游只收到 1 个请求；多线路混判与顺序无关：一条普通 429 + 一条 weekly 正反两序均判 rate 配短时（不拿周重置把整家连坐冷 33h），两条都是 weekly（33h 与 10h）判 quota 取较早 10h；耗尽的长窗口线路仍单独记住不再打；普通 429 仍判 rate；带 +08:00 偏移的 ISO 精确按真实偏移换算 UTC（动态未来时刻严格等于共享 epoch，误当 UTC 会差 8 小时）；分类器认不带 UTC 的 refills at、refills in N hours 和带偏移 ISO" "$r"
 qrun() {   # qrun <输出目录> <上游端口> [KEY=VAL...]：真启动脚本、真转发，工人按 FAKE_MODE
   local out="$1" port="$2"; shift 2
   printf 'ENGINE_BASE_ENV=FAKE_BASE\nENGINE_TOKEN_ENV=FAKE_TOKEN\nENGINE_MODEL=free-m\nENGINE_MODELS=free-m\nENGINE_RATE_WAIT=0\nENGINE_LINE=one|http://127.0.0.1:%s|%s\n' "$port" "$QH/key" > "$HOME/.config/factory/engines.d/pi.env"
