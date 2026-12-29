@@ -403,9 +403,10 @@ def _is_test_path(path):
     return fnmatch.fnmatch(base, "*_test.*") or fnmatch.fnmatch(base, "*.test.*") or fnmatch.fnmatch(base, "*.spec.*")
 
 
-def _test_diff_violation(wt):
-    """护栏④真实 diff：检查工作树最近提交（HEAD^...HEAD）里测试文件是否净删断言/用例行或新增跳过标记。
-    工作树不存在、不是 git 仓、没有上一提交（无返工提交）都安全跳过返回空串。"""
+def _test_diff_violation(wt, base_ref=""):
+    """护栏④真实 diff：检查工作树本轮返工范围（base_ref..HEAD；没给/无效就回退 HEAD^..HEAD）里
+    测试文件是否删除了任意断言/用例行（deleted_total > 0，一删一增改写也拦）或新增跳过标记。
+    工作树不存在、不是 git 仓、没有新提交都安全跳过返回空串。"""
     if not wt or not os.path.isdir(wt):
         return ""
 
@@ -419,10 +420,28 @@ def _test_diff_violation(wt):
     p = git("rev-parse", "--is-inside-work-tree")
     if not p or p.returncode != 0 or (p.stdout or "").strip() != "true":
         return ""
-    p = git("rev-parse", "--verify", "HEAD^")
-    if not p or p.returncode != 0:
+    h = git("rev-parse", "--verify", "HEAD")
+    if not h or h.returncode != 0:
         return ""
-    p = git("diff", "--name-only", "-z", "HEAD^...HEAD")
+    head = (h.stdout or "").strip()
+    base = ""
+    br = str(base_ref or "").strip()
+    if br:
+        p = git("rev-parse", "--verify", "--quiet", br + "^{commit}")
+        if p and p.returncode == 0 and (p.stdout or "").strip():
+            cand = (p.stdout or "").strip()
+            if cand == head:
+                return ""   # 没有新提交：安全跳过
+            a = git("merge-base", "--is-ancestor", cand, "HEAD")
+            if a and a.returncode == 0:
+                base = cand
+    if not base:
+        p = git("rev-parse", "--verify", "HEAD^")
+        if not p or p.returncode != 0:
+            return ""
+        base = "HEAD^"
+    rng = base + "..HEAD"
+    p = git("diff", "--name-only", "-z", rng)
     if not p or p.returncode != 0:
         return ""
     names = [x for x in (p.stdout or "").split("\0") if x]
@@ -432,7 +451,7 @@ def _test_diff_violation(wt):
     deleted_total = added_total = 0
     skip_hits = []
     for name in test_names:
-        d = git("diff", "--no-color", "--unified=0", "HEAD^...HEAD", "--", name)
+        d = git("diff", "--no-color", "--unified=0", rng, "--", name)
         if not d or d.returncode != 0:
             continue
         in_hunk = False
@@ -454,8 +473,8 @@ def _test_diff_violation(wt):
                     deleted_total += 1
     if skip_hits:
         return "测试文件新增跳过标记（{}）".format("；".join(skip_hits[:3]))
-    if deleted_total > added_total:
-        return "测试文件净删断言/用例行（删 {} 行 > 增 {} 行）".format(deleted_total, added_total)
+    if deleted_total > 0:
+        return "测试文件删除或改写了断言/用例行（删 {} 行，增 {} 行）".format(deleted_total, added_total)
     return ""
 
 
@@ -492,7 +511,7 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
     ② 仅限局部单测/lint/类型/代码小缺陷；步骤 block=True 或 finding severity 属阻断级（阻断/blocker/critical/high），
        或 findings 触及契约/接口协议/.factory/goal.md/schema/扩地盘越界/外部凭据/安全权限，一律叫主控；
     ③ 对比上轮失败指纹 last_fail_sig（只取 FAIL 步骤，忽略 PASS/SKIP），同错连犯两轮立刻叫主控换层；
-    ④ 锁死原地盘、禁删测试断言（含工作树最近提交真实 diff 的净删断言/新增 skip 检查）；
+    ④ 锁死原地盘、禁删测试断言（含本轮返工起始基线..HEAD 真实 diff 的删除/改写断言、新增 skip 检查）；
     ⑤ 记 events.jsonl 审计，交卷后照跑全套跨家审查+验收+CI。"""
     # 参数兼容：也认 round_no/round 与把 plan 当第一个位置参数
     if isinstance(root, dict) and plan is None:
@@ -578,9 +597,20 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
             deny = "护栏④：问题涉及删除或弱化测试断言（{}），违反锁死原地盘与禁删测试断言，停止自动返工，升级主控 AI".format(m.group(0))
     if not deny:
         wt = _worktree_path(root, thing, plan=plan, st=st, kwargs=kwargs)
-        bad = _test_diff_violation(wt)
+        base_ref = ""
+        job = str(thing or "")
+        if not job and isinstance(plan, dict):
+            job = str(plan.get("author_job") or "")
+        if root and job:
+            try:
+                with open(os.path.join(root, "_tmp", "factory", job, "before_head"),
+                          encoding="utf-8", errors="replace") as fh:
+                    base_ref = (fh.readline() or "").strip()
+            except OSError:
+                base_ref = ""
+        bad = _test_diff_violation(wt, base_ref=base_ref)
         if bad:
-            deny = "护栏④：返工最近提交{}，违反锁死原地盘与禁删测试断言，停止自动返工，升级主控 AI 做技术决策".format(bad)
+            deny = "护栏④：返工本轮提交{}，违反锁死原地盘与禁删测试断言，停止自动返工，升级主控 AI 做技术决策".format(bad)
 
     ok = not deny
     if ok:
