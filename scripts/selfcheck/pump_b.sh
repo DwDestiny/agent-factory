@@ -1599,3 +1599,287 @@ PY51B
 [ "$r51" = "uimeasure 1 无界面; uicfg 1 无界面; uiyes 0 界面验收; uion 0 界面验收; uiboard 0 界面验收; " ]; d=$?
 [ "$a$b$c$d" = 0000 ] || echo "--51 a=$a b=$b c=$c d=$d r51=$r51--"
 ok "#6 界面文件口径：scripts/ui/ 工具脚本不算界面、真前端与 board_ui.py 照旧算；FAC_UI=no（未明写界面验收）改 site/index.html 不加走查、验收写无界面；明写界面验收或没设 FAC_UI=no 照旧加走查（排检查直调 plan_checks，5 种情形在独立临时仓库） $a$b$c$d" $(( a | b | c | d ))
+
+# 55. #224(b)：同家替补把健康订阅引擎 pi 换去免费 opencode 跑进 out-opencode 并撞限流退 75 时，
+#     quota_hold 记真实执行引擎（out-<actual>），绝不把健康 pi 锁 900s；actual != info.engine 且 actual 未冷却时不套假锁；
+#     mid_quota_switch 同时认“不在 fac run 里原地等”。
+p224_out="$(python3 - "$H" "$T" <<'PY224' 2>&1
+import contextlib, io, os, shutil, sys, tempfile, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+
+with tempfile.TemporaryDirectory(prefix="p224b-", ignore_cleanup_errors=True) as root:
+    cf = os.path.join(pump.fac_home(), "cooldown")
+    os.makedirs(cf, exist_ok=True)
+    for name in ("pi", "opencode"):
+        try:
+            os.unlink(os.path.join(cf, name))
+        except OSError:
+            pass
+    def run_case(job, log_text, fac_rc=75, cooldown=False):
+        fd = os.path.join(root, "_tmp", "factory", job)
+        out = os.path.join(fd, "out-opencode")
+        os.makedirs(out, exist_ok=True)
+        brief = "角色：验收\n引擎：pi 自检\n资源：cpu=0.1 mem=0.1\n# 任务\n## 照样要能用的\n没有收紧\n"
+        open(os.path.join(fd, "brief.md"), "w", encoding="utf-8").write(brief)
+        open(os.path.join(out, "stdout.txt"), "w", encoding="utf-8").write("报告\n")
+        open(os.path.join(out, "rc"), "w", encoding="utf-8").write("75\n")
+        open(os.path.join(out, "ratelimit.txt"), "w", encoding="utf-8").write("限流\n")
+        if cooldown:
+            open(os.path.join(cf, "opencode"), "w", encoding="utf-8").write("%d 测试额度\n" % int(time.time() + 600))
+        else:
+            try:
+                os.unlink(os.path.join(cf, "opencode"))
+            except OSError:
+                pass
+        pd = pump.pump_dir(root)
+        os.makedirs(pd, exist_ok=True)
+        open(os.path.join(pd, job + ".log"), "w", encoding="utf-8").write(log_text)
+        open(os.path.join(pd, job + ".fac-rc"), "w", encoding="utf-8").write("%d\n" % fac_rc)
+        st = pump.load_state(root)
+        st["inflight"][job] = {"pid": 0, "engine": "pi", "role": "验收", "started": time.time() - 1,
+                               "worktree": "", "log_offset": 0, "brief_hash": pump.brief_hash(brief), "author": ""}
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                pump.finalize_one(root, st, job, {}, step_mode=True)
+            except pump.Wake:
+                pass
+        return st, brief, buf.getvalue()
+
+    # ① opencode 未冷却：out-opencode 撞限流退 75，不写 quota_hold、不锁 pi，任务书回队
+    st1, brief1, _ = run_case("p224a", "限流退出 75\n", cooldown=False)
+    assert "p224a" not in (st1.get("quota_hold") or {}), st1.get("quota_hold")
+    assert pump.quota_held(st1, "p224a", "pi", brief1) == 0, "健康 pi 被假锁"
+    assert os.path.isfile(os.path.join(pump.queue_dir(root), "p224a", "brief.md")), "任务书没回队"
+    # ② opencode 真冷却：quota_hold 记的是 actual_eng=opencode，不是 pi
+    st2, brief2, _ = run_case("p224b", "限流退出 75\n", cooldown=True)
+    h2 = (st2.get("quota_hold") or {}).get("p224b") or {}
+    assert h2.get("engine") == "opencode", h2
+    assert float(h2.get("until") or 0) > time.time(), h2
+    import copy
+    st2c = copy.deepcopy(st2)
+    assert pump.quota_held(st2c, "p224b", "pi", brief2) == 0, "pi 被 opencode 的额度账挡住"
+    assert pump.quota_held(st2, "p224b", "opencode", brief2) > 0, "真实引擎 opencode 应记冷却账"
+    # ③ mid_quota_switch 认“不在 fac run 里原地等”：白换一次回队，不记额度次数/假锁/环境失败
+    st3, brief3, out3 = run_case("p224c", "换 opencode 接着跑：pi 额度用完，不在 fac run 里原地等\n", cooldown=False)
+    assert int((st3.get("quota_switch") or {}).get("p224c") or 0) == 1, st3.get("quota_switch")
+    assert "p224c" not in (st3.get("quota_times") or {}) and "p224c" not in (st3.get("quota_hold") or {}), (st3.get("quota_times"), st3.get("quota_hold"))
+    assert "p224c" not in (st3.get("env_retries") or {}), st3.get("env_retries")
+    assert os.path.isfile(os.path.join(pump.queue_dir(root), "p224c", "brief.md")), "任务书没回队"
+    assert "交回来换人" in out3, out3
+    for name in ("pi", "opencode"):
+        try:
+            os.unlink(os.path.join(cf, name))
+        except OSError:
+            pass
+    print("P224OK")
+PY224
+)"; p224_rc=$?
+case "$p224_out" in *P224OK*) p224_ok=0;; (*) p224_ok=1;; esac
+[ "$p224_rc$p224_ok" = 00 ] || { echo "--55 #224(b) quota_hold 真实引擎--"; printf '%s\n' "$p224_out" | tail -25; }
+ok "#224(b) 同家替补跑进 out-opencode 退 75：quota_hold 记 actual_eng（opencode）不锁健康 pi；actual 未冷却不套 900s 假锁；mid_quota_switch 认“不在 fac run 里原地等”" $(( p224_rc | p224_ok ))
+
+# 56. 新10：审查 r2+、验收 r2+ 或同提交已有审查结果、界面走查 r2+ 的 brief 内嵌上轮/同提交 [阻断]/[中] findings 与结论摘录；
+#     脱敏截断 ≤2500 B；r1 审查/走查不摘；无落盘产物返回空；gen_brief 真的内嵌进任务书。
+p56_out="$(python3 - "$H" "$T" <<'PY56' 2>&1
+import os, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import brief_context, pump
+
+with tempfile.TemporaryDirectory(prefix="p56-", ignore_cleanup_errors=True) as root:
+    os.makedirs(os.path.join(root, ".factory"), exist_ok=True)
+    open(os.path.join(root, ".factory", "config"), "w", encoding="utf-8").write("FAC_UI=no\n")
+    def put(rel, text):
+        p = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "w", encoding="utf-8").write(text)
+    secret = "ghp_" + "A" * 36
+    put("_tmp/factory/p1-审查/out-eng/stdout.txt",
+        "轮次：r1\n[阻断] scripts/a.py:3 空输入崩 → 加判空 %s\n- [中] scripts/b.py:4 文案看错 → 改文案\n[低] scripts/c.py:5 命名\n结论：NO\n" % secret)
+    put("_tmp/factory/p1-审查/out-eng/old/0101-000000/stdout.txt", "[中] scripts/old.py:9 旧轮问题 → 补上\n结论：NO\n")
+    assert brief_context.prev_check_excerpt(fd=root, thing="p1", step="审查", round_no=1) == "", "审查 r1 不应摘"
+    ex = brief_context.prev_check_excerpt(fd=root, thing="p1", step="审查", round_no=2)
+    assert "[阻断]" in ex and "[中]" in ex and "结论：NO" in ex, ex
+    assert "[低]" not in ex and secret not in ex and "[已脱敏]" in ex, ex
+    assert "旧轮问题" in ex, ex
+    ex_fd = brief_context.prev_check_excerpt(fd=os.path.join(root, "_tmp", "factory"), thing="p1", step="审查", round_no=2)
+    assert ex_fd == ex, (ex_fd, ex)
+    ex_acc1 = brief_context.prev_check_excerpt(fd=root, thing="p1", step="验收", round_no=1)
+    assert "[阻断]" in ex_acc1 and "结论：NO" in ex_acc1, ex_acc1
+    assert brief_context.prev_check_excerpt(fd=root, thing="p2", step="验收", round_no=1) == "", "没有审查结果时验收 r1 应空"
+    put("_tmp/factory/p1-验收/out-eng/stdout.txt", "[阻断] scripts/acc.py:1 验收问题 → 修\n结论：NO\n")
+    ex_acc2 = brief_context.prev_check_excerpt(fd=root, thing="p1", step="验收", round_no=2)
+    assert "验收问题" in ex_acc2 and "[阻断]" in ex_acc2, ex_acc2
+    assert brief_context.prev_check_excerpt(fd=root, thing="p1", step="界面走查", round_no=1) == "", "走查 r1 不应摘"
+    put("_tmp/factory/p1-走查/out-eng/stdout.txt", "[中] scripts/walk.py:2 走查问题 → 改\n结论：NO\n")
+    ex_w2 = brief_context.prev_check_excerpt(fd=root, thing="p1", step="界面走查", round_no=2)
+    assert "走查问题" in ex_w2 and "[中]" in ex_w2, ex_w2
+    put("_tmp/factory/p3-审查/out-eng/stdout.txt", "[阻断] " + "很长" * 2000 + "\n结论：NO\n")
+    ex_long = brief_context.prev_check_excerpt(fd=root, thing="p3", step="审查", round_no=2)
+    assert 0 < len(ex_long.encode("utf-8")) <= 2500, len(ex_long.encode("utf-8"))
+    # F3 脱敏补齐：glpat-/sk_live_/ok_live_ 与 PEM 私钥正文块都抹掉，正文不残留
+    for tok in ("glpat-" + "B" * 20, "sk_live_" + "C" * 20, "ok_live_" + "D" * 20):
+        red = brief_context._redact("令牌 " + tok + " 结束")
+        assert tok not in red and "[已脱敏]" in red, red
+    for pem in ("-----BEGIN OPENSSH PRIVATE KEY-----\nMIIFakeKeyBodyAAAA\n-----END OPENSSH PRIVATE KEY-----",
+                "-----BEGIN RSA PRIVATE KEY-----\nRSAFakeBodyBBBB\n-----END RSA PRIVATE KEY-----"):
+        red = brief_context._redact("前\n" + pem + "\n后")
+        assert "FakeKeyBody" not in red and "FakeBody" not in red and "BEGIN" not in red and "END" not in red and "[已脱敏]" in red, red
+        assert red.startswith("前\n") and red.endswith("\n后"), red
+    brief = "角色：作者\n资源：cpu=0.5 mem=1\n时限：25 分钟\n# 任务：p1\n## 判据\n- A1 [测试] 跑 → 过\n"
+    b_rev = pump.gen_brief(root=root, thing="p1", step="审查", brief=brief, files=["a.py"], wt=root, out="", ui=False, round_no=2)
+    assert "## 上轮/同提交 findings 摘录" in b_rev and "[阻断]" in b_rev and "结论：NO" in b_rev, b_rev[:600]
+    acc = {"mode": "full", "reason": "影响面为全量", "original": False}
+    b_acc = pump.gen_brief(root=root, thing="p1", step="验收", brief=brief, files=["a.py"], wt=root, out="", ui=False, round_no=1, accept=acc)
+    assert "## 上轮/同提交 findings 摘录" in b_acc and "[阻断]" in b_acc, b_acc[:600]
+    b_walk = pump.gen_brief(root=root, thing="p1", step="走查", brief=brief, files=["a.py"], wt=root, out="", ui=False, round_no=2)
+    assert "## 上轮/同提交 findings 摘录" in b_walk and "走查问题" in b_walk, b_walk[:600]
+    print("P56OK")
+PY56
+)"; p56_rc=$?
+case "$p56_out" in *P56OK*) p56_ok=0;; (*) p56_ok=1;; esac
+[ "$p56_rc$p56_ok" = 00 ] || { echo "--56 新10 复审摘录--"; printf '%s\n' "$p56_out" | tail -25; }
+ok "新10 复审/并行重跑摘录：审查 r2+、验收 r2+/同提交已有审查、界面走查 r2+ 内嵌上轮 [阻断]/[中] 与结论，r1 不摘，脱敏（含 glpat-/sk_live_/ok_live_ 与 PEM 私钥正文块）截断 ≤2500 B，gen_brief 真内嵌" $(( p56_rc | p56_ok ))
+
+# 57. #226：已接入 .factory/design/、.factory/ui.tsv、.factory/ui-host.json 或显式 FAC_UI_DESIGN=on 的界面仓，
+#     自动生成的验收/走查任务书注入 fac ui shots（--list/--out）与 _tmp/evidence/manifest.json、measure.json、双宽截图要求；
+#     未接入仓、FAC_UI_DESIGN=off、需要：无界面、审查任务书不注入。
+p57_out="$(python3 - "$H" "$T" <<'PY57' 2>&1
+import os, subprocess, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import brief_context, pump
+ui_help = subprocess.run(["bash", os.path.join(H, "scripts", "fac"), "ui", "shots", "--help"], capture_output=True, text=True)
+ui_help_out = (ui_help.stdout or "") + (ui_help.stderr or "")
+assert ui_help.returncode == 0 and "--list" in ui_help_out and "--out" in ui_help_out, (ui_help.returncode, ui_help_out)
+os.environ.pop("FAC_UI_DESIGN", None)
+os.environ.pop("FAC_UI", None)
+with tempfile.TemporaryDirectory(prefix="p57-", ignore_cleanup_errors=True) as base:
+    def mk(name):
+        d = os.path.join(base, name)
+        os.makedirs(os.path.join(d, ".factory"), exist_ok=True)
+        return d
+    d0 = mk("none")
+    assert brief_context.uigate_design_active(root=d0) is False
+    d1 = mk("design"); os.makedirs(os.path.join(d1, ".factory", "design", "board"))
+    assert brief_context.uigate_design_active(root=d1) is True
+    d2 = mk("tsv"); open(os.path.join(d2, ".factory", "ui.tsv"), "w").write("board\t定稿\n")
+    assert brief_context.uigate_design_active(root=d2) is True
+    d3 = mk("host"); open(os.path.join(d3, ".factory", "ui-host.json"), "w").write("{\"mode\":\"host-extend\"}\n")
+    assert brief_context.uigate_design_active(root=d3) is True
+    d4 = mk("cfg"); open(os.path.join(d4, ".factory", "config"), "w").write("FAC_UI_DESIGN=on\n")
+    assert brief_context.uigate_design_active(root=d4) is True
+    d5 = mk("wt"); os.makedirs(os.path.join(d5, ".factory", "design", "m"))
+    assert brief_context.uigate_design_active(root=d0, wt=d5) is True
+    os.environ["FAC_UI_DESIGN"] = "on"; assert brief_context.uigate_design_active(root=d0) is True
+    os.environ["FAC_UI_DESIGN"] = "off"; assert brief_context.uigate_design_active(root=d1) is False
+    os.environ.pop("FAC_UI_DESIGN", None)
+    brief = "角色：作者\n资源：cpu=0.5 mem=1\n时限：25 分钟\n# 任务：ui\n## 判据\n- A1 [测试] 跑 → 过\n"
+    acc = {"mode": "full", "reason": "影响面为全量", "original": False}
+    b_acc = pump.gen_brief(root=d1, thing="ui", step="验收", brief=brief, files=["site/index.html"], wt=d1, out="", ui=True, round_no=1, accept=acc)
+    for mark in ("fac ui shots", "--list", "--out", "_tmp/evidence/manifest.json", "measure.json", "双宽截图"):
+        assert mark in b_acc, (mark, b_acc)
+    assert "fac ui grab" not in b_acc, b_acc
+    b_walk = pump.gen_brief(root=d1, thing="ui", step="走查", brief=brief, files=["site/index.html"], wt=d1, out="", ui=True, round_no=1)
+    assert "fac ui shots" in b_walk and "--list" in b_walk and "--out" in b_walk and "measure.json" in b_walk and "双宽截图" in b_walk, b_walk
+    b_rev = pump.gen_brief(root=d1, thing="ui", step="审查", brief=brief, files=["site/index.html"], wt=d1, out="", ui=True, round_no=1)
+    assert "fac ui shots" not in b_rev, b_rev
+    b_no = pump.gen_brief(root=d1, thing="ui", step="验收", brief=brief + "需要：无界面\n", files=["a.py"], wt=d1, out="", ui=False, round_no=1, accept=acc)
+    assert "fac ui shots" not in b_no, b_no
+    b_inact = pump.gen_brief(root=d0, thing="ui", step="验收", brief=brief, files=["site/index.html"], wt=d0, out="", ui=True, round_no=1, accept=acc)
+    assert "fac ui shots" not in b_inact, b_inact
+    os.environ["FAC_UI_DESIGN"] = "off"
+    b_off = pump.gen_brief(root=d1, thing="ui", step="验收", brief=brief, files=["site/index.html"], wt=d1, out="", ui=True, round_no=1, accept=acc)
+    os.environ.pop("FAC_UI_DESIGN", None)
+    assert "fac ui shots" not in b_off, b_off
+    os.environ["FAC_UI_DESIGN"] = "on"
+    b_on = pump.gen_brief(root=d0, thing="ui", step="验收", brief=brief, files=["site/index.html"], wt=d0, out="", ui=True, round_no=1, accept=acc)
+    os.environ.pop("FAC_UI_DESIGN", None)
+    assert "fac ui shots" in b_on, b_on
+    print("P57OK")
+PY57
+)"; p57_rc=$?
+case "$p57_out" in *P57OK*) p57_ok=0;; (*) p57_ok=1;; esac
+[ "$p57_rc$p57_ok" = 00 ] || { echo "--57 #226 抓图注入--"; printf '%s\n' "$p57_out" | tail -25; }
+ok "#226 已接入界面仓（design/ui.tsv/ui-host.json/FAC_UI_DESIGN=on）自动生成验收/走查任务书注入真实存在的 fac ui shots（含 --list/--out）与 manifest.json、measure.json、双宽截图；未接入/off/无界面/审查不注入" $(( p57_rc | p57_ok ))
+
+# 58. 瞬态/永久 stuck_key：瞬态只按阻塞活名、永久只按阻塞活名与永久原因类别排序，容量/负载数字微抖不重置计时；
+#     永久判定与“只剩永久出局原因”一致（混有永久+动态资源不算永久）；瞬态到阈值只 notify 一次，换阻塞活才重置。
+p58_out="$(python3 - "$H" "$T" <<'PY58' 2>&1
+import contextlib, io, os, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+
+with tempfile.TemporaryDirectory(prefix="p58-", ignore_cleanup_errors=True) as root:
+    os.makedirs(os.path.join(root, ".factory"), exist_ok=True)
+    open(os.path.join(root, ".factory", "config"), "w", encoding="utf-8").write("FAC_UI=no\n")
+    pump.active_project_leases = lambda r: []
+    st = {}
+    os.environ["FAC_PUMP_WAIT_NOTIFY_S"] = "1"
+    def blockers(cpu, load):
+        why = "放不下：空出核不够（要 0.5，扣后 %s：容量 4.0 − 此刻在用 %s）" % (cpu, load)
+        return why, [{"job": "pbusy", "why": why, "permanent": False}]
+    w1, wait1 = blockers("0.4", "3.6")
+    w2, wait2 = blockers("0.35", "3.65")
+    pump.update_stuck(root, st, 0, ["pbusy " + w1], waiting=wait1)
+    t0 = st["stuck_since"]
+    assert st["stuck_key"] == "T:pbusy", st["stuck_key"]
+    pump.update_stuck(root, st, 0, ["pbusy " + w2], waiting=wait2)
+    assert st["stuck_since"] == t0, "数字微抖重置了 stuck_since"
+    st["stuck_since"] = t0 - 2
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        pump.update_stuck(root, st, 0, ["pbusy " + w2], waiting=wait2)
+    assert buf.getvalue().count("队列在等：") == 1, buf.getvalue()
+    assert st.get("wait_notify_sent") is True, st
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        pump.update_stuck(root, st, 0, ["pbusy " + w1], waiting=wait1)
+    assert "队列在等：" not in buf.getvalue(), buf.getvalue()
+    w3, wait3 = blockers("0.4", "3.6")
+    wait3 = [dict(wait3[0], job="pother")]
+    with contextlib.redirect_stdout(buf):
+        pump.update_stuck(root, st, 0, ["pother " + w3], waiting=wait3)
+    assert st["stuck_key"] == "T:pother" and st["stuck_since"] > t0 - 2, st
+    # 永久判定必须与“只剩永久出局原因”一致：混着动态资源数字不算永久
+    mixed = ["项目排除了这个场所", "空出核不够（要 0.5，扣后 0.4：容量 4.0 − 此刻在用 3.6）"]
+    assert pump._placement_failure_permanent([{"reasons": mixed}]) is False, "混合动态资源原因不应判永久"
+    assert pump._placement_failure_permanent([{"reasons": ["整台都装不下（要 99 核、1G，整台 4 核、8G）"]}]) is True
+    assert pump._placement_failure_permanent([{"reasons": ["项目排除了这个场所"]}]) is True
+    mixed_why = "放不下：本机:项目排除了这个场所；空出核不够（要 0.5，扣后 0.4：容量 4.0 − 此刻在用 3.6）"
+    assert pump._permanent_blocker("pmix " + mixed_why) is False, "混有动态数字的阻塞原因不应判永久"
+    stm = {}
+    pump.update_stuck(root, stm, 0, ["pmix " + mixed_why])
+    assert stm["stuck_key"] == "T:pmix", stm["stuck_key"]
+    tm = stm["stuck_since"]
+    mixed_why2 = mixed_why.replace("扣后 0.4", "扣后 0.35").replace("此刻在用 3.6", "此刻在用 3.65")
+    pump.update_stuck(root, stm, 0, ["pmix " + mixed_why2])
+    assert stm["stuck_since"] == tm, "混合动态数字微抖重置了 stuck_since"
+    # 永久等待：stuck_key 只按阻塞活名与永久原因类别排序拼接，原因里的动态数字微抖不重置计时
+    os.environ["FAC_PUMP_STUCK_S"] = "1"
+    stp = {}
+    def perm(cpu, mem):
+        why = "放不下：本机:整台都装不下（要 99 核、1G，整台 %s 核、%sG）" % (cpu, mem)
+        return why, [{"job": "pbig", "why": why, "permanent": True}]
+    p1, pw1 = perm("4", "8")
+    p2, pw2 = perm("3.9", "7.8")
+    pump.update_stuck(root, stp, 0, ["pbig " + p1], waiting=pw1, step_mode=True)
+    kp = stp["stuck_key"]
+    tp = stp["stuck_since"]
+    assert kp == "P:pbig:整台都装不下" and "4" not in kp, kp
+    pump.update_stuck(root, stp, 0, ["pbig " + p2], waiting=pw2, step_mode=True)
+    assert stp["stuck_key"] == kp and stp["stuck_since"] == tp, "永久原因里的动态数字微抖重置了 stuck_since"
+    stp["stuck_since"] = tp - 2
+    with contextlib.redirect_stdout(io.StringIO()):
+        res = pump.update_stuck(root, stp, 0, ["pbig " + p2], waiting=pw2, step_mode=True)
+    assert res == "队列派不动", res
+    print("P58OK")
+PY58
+)"; p58_rc=$?
+case "$p58_out" in *P58OK*) p58_ok=0;; (*) p58_ok=1;; esac
+[ "$p58_rc$p58_ok" = 00 ] || { echo "--58 瞬态 stuck_key--"; printf '%s\n' "$p58_out" | tail -25; }
+ok "瞬态/永久 stuck_key：瞬态只按阻塞活名排序、永久按阻塞活名与永久原因类别排序，容量/负载数字微抖不重置 stuck_since；混有永久+动态原因按只剩永久出局原因判不永久；到阈值只 notify 一次、永久到时限叫醒队列派不动" $(( p58_rc | p58_ok ))
