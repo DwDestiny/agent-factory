@@ -37,6 +37,57 @@ def _fac_home(env=None):
     xdg = str(e.get("XDG_CONFIG_HOME", "") or "").strip()
     if xdg: return os.path.join(xdg, "factory")
     return os.path.join(os.path.expanduser("~"), ".config", "factory")
+def _machine_cfg(key, env=None):
+    """机器级设置：环境变量优先，其次 <FAC_HOME>/config；绝不读项目 .factory/config（和 placing._cfg 同一口径）。"""
+    v = str(_env(env).get(key, "") or "").strip()
+    if v: return v
+    try:
+        with open(os.path.join(_fac_home(env), "config"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                k, sep, val = line.rstrip("\n").partition("=")
+                if sep and k.strip() == key: return val.strip()
+    except OSError: pass
+    return ""
+def _positive_float(raw):
+    try: v = float(raw)
+    except (TypeError, ValueError): return None
+    if v != v or v in (float("inf"), float("-inf")) or v <= 0: return None
+    return v
+_PROC_SELF_RE = re.compile(r"^/proc/(?:self|thread-self)(?:/|$)")
+_PROC_CWD_RE = re.compile(r"^/proc/\d+/(?:task/\d+/)?cwd(?:/|$)")
+def _norm_proc_path(x):
+    n = os.path.normpath(x)
+    while n.startswith("//"): n = n[1:]   # POSIX normpath 保留恰好两个前导斜杠
+    return n
+def _proc_dynamic(x):
+    n = _norm_proc_path(x)
+    return bool(_PROC_SELF_RE.match(n) or _PROC_CWD_RE.match(n))
+def _dynamic_cwd_path(p):
+    """路径（含归一化与前导 // 折叠、任意中间目录软链接逐跳目标与真实路径）是否指向 /proc 的动态 cwd 语义。"""
+    if not isinstance(p, str) or not p: return False
+    if _proc_dynamic(p): return True
+    cur = "/" if p.startswith("/") else os.getcwd()
+    pending = [seg for seg in p.split("/") if seg not in ("", ".")]
+    hops = 0
+    while pending:
+        seg = pending.pop(0)
+        if seg == "..":
+            cur = os.path.dirname(cur.rstrip("/")) or "/"
+            continue
+        nxt = os.path.join(cur, seg)
+        if _proc_dynamic(nxt): return True
+        if os.path.islink(nxt):
+            hops += 1
+            if hops > 40: return True   # 软链接成环/过长：查不清按拦处理
+            try: tgt = os.readlink(nxt)
+            except OSError: return True
+            if _proc_dynamic(tgt): return True
+            tparts = [s for s in tgt.split("/") if s not in ("", ".")]
+            if os.path.isabs(tgt): cur = "/"
+            pending = tparts + pending
+            continue
+        cur = nxt
+    return _proc_dynamic(os.path.realpath(p))
 def _configured_codegraph_bin(env=None):
     try:
         with open(os.path.join(_fac_home(env), "codegraph-configured"), encoding="utf-8", errors="replace") as f:
@@ -45,6 +96,7 @@ def _configured_codegraph_bin(env=None):
                 if sep and k.strip() == "bin":
                     p = v.strip()
                     if not p or not os.path.isabs(p): continue
+                    if _dynamic_cwd_path(p): continue
                     rp = os.path.realpath(p)
                     if os.path.isfile(rp) and os.access(rp, os.X_OK): return p
     except OSError: pass
@@ -355,7 +407,7 @@ class _lock:
     def __exit__(self, *_):
         fcntl.flock(self.f.fileno(), fcntl.LOCK_UN); self.f.close()
 
-def ensure_worktree_index(root, wt, *, timeout_s=5.0, auto_init=False, env=None):
+def ensure_worktree_index(root, wt, *, timeout_s=5.0, init_timeout_s=None, auto_init=False, force_init=False, env=None):
     start, root, wt = time.monotonic(), os.path.abspath(root), os.path.abspath(wt or root)
     prof, provider, exe, _name = _backend(root, env)
     if prof["mode"] == "off": return _degraded(start, "FAC_CODEGRAPH=off")
@@ -363,23 +415,29 @@ def ensure_worktree_index(root, wt, *, timeout_s=5.0, auto_init=False, env=None)
     if provider != "codegraph": return _degraded(start, "本地 worktree 索引只由 codegraph 提供；当前推荐 {}".format(provider), target)
     if not exe: return _degraded(start, "找不到 codegraph CLI", target)
     same, root_idx = os.path.realpath(root) == os.path.realpath(wt), os.path.join(root, ".codegraph")
-    can_init = auto_init and _setting(root, "FAC_CODEGRAPH_AUTO_INIT", env).lower() not in OFFS and prof["tier"] == 1
-    if not same and not os.path.isdir(root_idx):
-        if not can_init: return _degraded(start, "root/.codegraph 不存在，且未允许 Tier 1 自动初始化", target)
-        first = ensure_worktree_index(root, root, timeout_s=timeout_s, auto_init=auto_init, env=env)
+    root_missing = not os.path.isdir(root_idx)
+    auto_ok = auto_init and _setting(root, "FAC_CODEGRAPH_AUTO_INIT", env).lower() not in OFFS
+    can_init = provider == "codegraph" and prof["tier"] in (1, 2) and (force_init or (auto_init and auto_ok))
+    first_build = root_missing and can_init
+    if not same and root_missing:
+        if not can_init: return _degraded(start, "root/.codegraph 不存在，且未允许自动初始化", target)
+        first = ensure_worktree_index(root, root, timeout_s=timeout_s, init_timeout_s=init_timeout_s, auto_init=auto_init, force_init=force_init, env=env)
         if not first.get("ok"): return first
-    if same and not os.path.isdir(root_idx) and not can_init: return _degraded(start, ".codegraph 不存在，且未允许 Tier 1 自动初始化", target)
+    if same and root_missing and not can_init: return _degraded(start, ".codegraph 不存在，且未允许自动初始化", target)
     copied = False
+    eff_init_tmo = _positive_float(init_timeout_s) if init_timeout_s is not None else _positive_float(_machine_cfg("FAC_CODEGRAPH_INIT_TIMEOUT_S", env))
+    if eff_init_tmo is None:
+        eff_init_tmo = max(300.0, float(timeout_s or 0))
     try:
         with _lock(root):
             err = _write_exclude(root if same else wt, timeout_s, env)
             if err: return _degraded(start, err, target)
-            if same and not os.path.isdir(root_idx) and can_init:
-                _run([exe, "init", "-y", "--local-only", "."], root, timeout_s, env)
+            if same and root_missing and can_init:
+                _run([exe, "init", "-y", "--local-only", "."], root, eff_init_tmo, env)
             if not same:
                 shutil.copytree(root_idx, os.path.join(wt, ".codegraph"), symlinks=True, dirs_exist_ok=True)
                 copied = True
-            rc, _out, errb = _run([exe, "sync"], root if same else wt, timeout_s, env)
+            rc, _out, errb = _run([exe, "sync"], root if same else wt, eff_init_tmo if first_build else timeout_s, env)
     except (OSError, shutil.Error) as e: return _degraded(start, "准备 worktree 索引失败：{}".format(e), target)
     if rc != 0: return _degraded(start, "codegraph sync 失败/超时：{}".format(placing.safe_text(errb.decode("utf-8", "replace"), keep_newlines=False)[:240]), target)
     r = status(root, wt, timeout_s=timeout_s, env=env)
