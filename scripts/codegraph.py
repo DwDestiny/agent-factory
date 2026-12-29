@@ -357,9 +357,9 @@ def profile_project(root, env=None):
                 "codegraph_bin": cg, "spannercg_bin": sp, "spannercg_endpoint": endpoint, "spannercg_ready": spanner_ready})
     return out
 def remote_repo_key(project):
-    """远端共享 codegraph 缓存目录名：只留字母数字 ._-，去掉开头的点/横线，和 remote.sh 的 REPO_KEY 同口径。"""
-    raw = str(project or "")
-    out = "".join(ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "-" for ch in raw)
+    """远端共享 codegraph 缓存目录名：只留 ASCII 字母数字 ._-（按 UTF-8 字节，和 tr 同口径），去掉开头的点/横线。"""
+    raw = str(project or "").encode("utf-8", "surrogateescape")
+    out = "".join(chr(b) if (48 <= b <= 57 or 65 <= b <= 90 or 97 <= b <= 122 or b in (46, 95, 45)) else "-" for b in raw)
     return out.lstrip(".-") or "project"
 
 def remote_plan(root, project="", env=None):

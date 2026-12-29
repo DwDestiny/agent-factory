@@ -355,6 +355,7 @@ def s_keys():
     assert codegraph.remote_plan(SMALL, "p")["enabled"] is False and codegraph.remote_plan(BIG, "p")["enabled"] is True, (codegraph.remote_plan(SMALL, "p"), codegraph.remote_plan(BIG, "p"))
     assert codegraph.remote_plan(BIG, "p", {"FAC_REMOTE_CODEGRAPH": "off"})["enabled"] is False
     assert codegraph.remote_repo_key("../a b") == "a-b" and codegraph.remote_repo_key("...") == "project"
+    assert codegraph.remote_repo_key("cg-中文") == "cg-------" and codegraph.remote_repo_key("项目") == "project"
     return "FAC_CODEGRAPH 等 5 个归项目级（含 FAC_REMOTE_CODEGRAPH），FAC_CODEGRAPH_BIN/TIMEOUT_S/INIT_TIMEOUT_S 与 FAC_SPANNERCG_* 归机器级；项目配置里的机器级键不生效；远端计划 Tier 1/2 开、Tier 3 与 off 关"
 
 def s_v167_status():
