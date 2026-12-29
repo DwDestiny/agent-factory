@@ -116,10 +116,14 @@ def pick_mode():
     return "cost" if (_cfg("FAC_PICK_MODE") or "").strip().lower() == "cost" else "efficiency"
 
 
+_CROSS_FAMILY_WARNED = set()
+
+
 def cross_family_mode(root=None):
     """异族审验模式：FAC_CROSS_FAMILY=prefer|strict（缺省 prefer）。
     读法：环境变量 > 项目 .factory/config（只认项目能写的键）> 本机 config（_cfg）> prefer；
-    归一化小写后 strict/严格/wait/等 算 strict，其余（含空串、prefer、非法值）一律 prefer。"""
+    归一化小写后 strict/严格/wait/等 算 strict，prefer 算 prefer，其余（含空串、非法值）一律 prefer；
+    非空非法值在 stderr 提示一次（同值同进程只打一行），不污染标准输出。"""
     raw = (os.environ.get("FAC_CROSS_FAMILY") or "").strip()
     if not raw and root:
         for k, v in places._read_config_kv(os.path.join(root, ".factory", "config"), allow=places.project_key):
@@ -128,8 +132,12 @@ def cross_family_mode(root=None):
                 break
     if not raw:
         raw = (_cfg("FAC_CROSS_FAMILY") or "").strip()
-    if raw.lower() in ("strict", "严格", "wait", "等"):
+    low = raw.lower()
+    if low in ("strict", "严格", "wait", "等"):
         return "strict"
+    if raw and low != "prefer" and raw not in _CROSS_FAMILY_WARNED:
+        _CROSS_FAMILY_WARNED.add(raw)
+        print("FAC_CROSS_FAMILY={} 不是有效取值（只认 prefer|strict），按 prefer 处理".format(raw), file=sys.stderr)
     return "prefer"
 
 
@@ -668,8 +676,167 @@ def parse_cooldown_until(spec, now=None):
     return None
 
 
-def write_cooldown(engine, until, reason=""):
-    _atomic_write(cooldown_path(engine), "%d %s\n" % (int(until), _cool_reason(reason)))
+def _free_day_trip_threshold():
+    """FAC_FREE_DAY_TRIP：同一 UTC 日免费引擎累计限流到几次算用坏（缺省 2）；非法值回退 2。"""
+    raw = (_cfg("FAC_FREE_DAY_TRIP") or "").strip()
+    try:
+        n = int(raw)
+    except (TypeError, ValueError):
+        return 2
+    return n if n >= 1 else 2
+
+
+def _free_day_count_path(engine):
+    return os.path.join(fac_home(), "free-streak", str(engine))
+
+
+def _free_day_utc(now):
+    return time.strftime("%Y-%m-%d", time.gmtime(now))
+
+
+def _free_day_state(engine):
+    """读 free-streak/<eng>：返回 (日期, 次数, last_until)；老 2 列格式没有 last_until 时返回空串。"""
+    if not engine or _bad_cooldown_engine(str(engine)):
+        return "", 0, ""
+    try:
+        with open(_free_day_count_path(engine), encoding="utf-8", errors="replace") as f:
+            parts = f.read().split()
+        if len(parts) >= 2:
+            return parts[0], max(0, int(parts[1])), (parts[2] if len(parts) >= 3 else "")
+    except (OSError, ValueError):
+        pass
+    return "", 0, ""
+
+
+def _free_day_count(engine, now):
+    day, count, _last = _free_day_state(engine)
+    return count if day and day == _free_day_utc(now) else 0
+
+
+@contextlib.contextmanager
+def _free_day_lock(engine):
+    """免费当日计数的读改写锁（和文件同目录的隐藏 .lock，flock 串行）；拿不到锁 yield False。"""
+    lock = None
+    try:
+        path = _free_day_count_path(engine)
+        d = os.path.dirname(path)
+        os.makedirs(d, exist_ok=True)
+        lock = open(os.path.join(d, "." + os.path.basename(path) + ".lock"), "a+", encoding="utf-8")
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    except OSError:
+        if lock is not None:
+            try:
+                lock.close()
+            except OSError:
+                pass
+        lock = None
+    try:
+        yield lock is not None
+    finally:
+        if lock is not None:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                lock.close()
+            except OSError:
+                pass
+
+
+def _valid_cooldown_until(engine, now):
+    try:
+        with open(cooldown_path(engine), encoding="utf-8", errors="replace") as f:
+            row = f.read().split(None, 1)
+        t = int(float(row[0]))
+    except (OSError, ValueError, IndexError, OverflowError):
+        return 0
+    return t if now < t < now + 691200 else 0
+
+
+def _sync_free_cooldown_streak(engine, now=None):
+    """免费引擎落盘 cooldown/<eng> 后，把 free-streak/<eng> 同步成 3 列并幂等计数：
+    fac 直接写 cooldown、opencode-run.py 或 write_cooldown 写的都算；同一 until 重复读取绝不双计；
+    兼容老 2 列 YYYY-MM-DD <count>，跨 UTC 日从 1 重新数。"""
+    now = time.time() if now is None else float(now)
+    if not engine or _bad_cooldown_engine(str(engine)):
+        return 0
+    until = _valid_cooldown_until(engine, now)
+    if not until:
+        return 0
+    if cost_of(engine) != "免费":
+        return 0
+    day_now = _free_day_utc(now)
+    with _free_day_lock(engine) as locked:
+        if not locked:
+            return _free_day_count(engine, now)
+        day, count, last_until = _free_day_state(engine)
+        if last_until == str(until):
+            return count if day == day_now else 0
+        n = count + 1 if day == day_now else 1
+        try:
+            _atomic_write(_free_day_count_path(engine), "%s %d %d\n" % (day_now, n, until))
+        except OSError:
+            return count if day == day_now else 0
+        return n
+
+
+def free_day_tripped(engine, now=None):
+    """这个免费引擎今天（UTC）累计限流次数到门槛了吗？阈值 FAC_FREE_DAY_TRIP 缺省 2，非法值回退 2。
+    读之前先按 cooldown/<eng> 幂等同步一次，fac 直接落盘的冷却也算数。"""
+    now = time.time() if now is None else float(now)
+    _sync_free_cooldown_streak(engine, now)
+    return _free_day_count(engine, now) >= _free_day_trip_threshold()
+
+
+def _bump_free_day_count(engine, now, until=None):
+    if not engine or _bad_cooldown_engine(str(engine)):
+        return 0
+    day_now = _free_day_utc(now)
+    with _free_day_lock(engine) as locked:
+        if not locked:
+            return 0
+        day, count, _last = _free_day_state(engine)
+        n = count + 1 if day == day_now else 1
+        text = "%s %d" % (day_now, n)
+        if until is not None:
+            text += " %d" % int(until)
+        try:
+            _atomic_write(_free_day_count_path(engine), text + "\n")
+        except OSError:
+            return 0
+        return n
+
+
+def _mark_free_day_until(engine, now, until):
+    """write_cooldown(count_free=False) 用：不累加计数，只记 last_until 防后续同步把它当新限流。"""
+    if not engine or _bad_cooldown_engine(str(engine)):
+        return 0
+    day_now = _free_day_utc(now)
+    until_i = int(until)
+    with _free_day_lock(engine) as locked:
+        if not locked:
+            return 0
+        day, count, last_until = _free_day_state(engine)
+        if last_until == str(until_i):
+            return count if day == day_now else 0
+        n = count if day == day_now else 0
+        try:
+            _atomic_write(_free_day_count_path(engine), "%s %d %d\n" % (day_now, n, until_i))
+        except OSError:
+            return 0
+        return n
+
+
+def write_cooldown(engine, until, reason="", count_free=True):
+    until_i = int(until)
+    _atomic_write(cooldown_path(engine), "%d %s\n" % (until_i, _cool_reason(reason)))
+    if cost_of(engine) == "免费":
+        now = time.time()
+        if count_free:
+            _bump_free_day_count(engine, now, until_i)
+        else:
+            _mark_free_day_until(engine, now, until_i)
     _drop_solo_trial(engine)
 
 
@@ -1148,7 +1315,7 @@ def probe_expired_cooldowns(now=None):
         if status == "failed":
             until = int(now + PROBE_COOLDOWN_S)
             try:
-                write_cooldown(name, until, reason)
+                write_cooldown(name, until, reason, count_free=False)
             except OSError:
                 pass
             out.append({"engine": name, "action": "probe_failed", "until": until, "reason": reason})
@@ -1227,6 +1394,7 @@ def _cooling_clock(ts, now=None):
 
 def _cooling_text(engine, now=None):
     now = time.time() if now is None else now
+    _sync_free_cooldown_streak(engine, now)
     try:
         with open(os.path.join(fac_home(), "cooldown", engine), encoding="utf-8") as f:
             row = f.read().split(None, 1)
@@ -2171,6 +2339,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             msg.append("没有能用的快速档，照常选")
             fast = False
     now = time.time()
+    for g in all_names:
+        _sync_free_cooldown_streak(g, now)
     warn, stop = quota_thresholds()
     snap = _dyn_snapshot(root, now)
     capped, capped_why = _dyn_caps(root, now, engines=all_names, snapshot=snap)
@@ -2488,8 +2658,15 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     if mode == "efficiency":
         # 效率优先：先稳态、再省钱，按量永远最后兜底。免费分三桶——达标的先上（小活/新活），
         # 免费池有效性差的整桶沉到最后与按量之前；订阅分健康/降级两桶，健康订阅接大活与返工。
+        # 免费引擎同一 UTC 日累计限流到 FAC_FREE_DAY_TRIP 次且存在健康订阅时也沉到 free_bad（无健康订阅仍可兜底）。
         # 订阅全冷时按 free_size_held 回退免费（不烧按量），按量只在免费与订阅都接不了时才轮到。
         bad_fams = set(free_failed)
+        sub_healthy, sub_degraded = [], []
+        for g in tiers["订阅"]:
+            if g in strict_ok and not eff_bad(g):
+                sub_healthy.append(g)
+            else:
+                sub_degraded.append(g)
         free_front, free_held, free_bad = [], [], []
         for g in tiers["免费"]:
             fam = places.family(g)
@@ -2497,14 +2674,10 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                 free_bad.append(g)
             elif prefer_sub_for_author:
                 free_held.append(g)
+            elif free_day_tripped(g, now) and sub_healthy:
+                free_bad.append(g)
             else:
                 free_front.append(g)
-        sub_healthy, sub_degraded = [], []
-        for g in tiers["订阅"]:
-            if g in strict_ok and not eff_bad(g):
-                sub_healthy.append(g)
-            else:
-                sub_degraded.append(g)
         order_groups = [free_front, sub_healthy, free_held, sub_degraded, free_bad, tiers["按量"]]
     else:
         order = ["免费", "订阅", "按量"]
@@ -2760,11 +2933,11 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
     停派线（缺省 95%）、并发满都不算能立即接活，返回空串，免得把另一家同样在歇的当替代者反复退 75；
     警示线（缺省 85%）只让同档排序降权、从不当成“接不了”。
     未点名审验遵循 FAC_CROSS_FAMILY=prefer|strict（默认 prefer 下异族暂不可用 0 秒回退健康同家）；
-    点名审验（任务书写了 引擎：）按 #200 绝不回退作者家（单家族机器除外）。"""
+    点名审验（任务书写了 引擎：且带非空理由）按 #200 绝不回退作者家（单家族机器除外）；只写引擎名没写理由的按未点名算。"""
     meta = _brief_meta(brief) if brief else {}
     if "只有那家能做" in (meta.get("reason") or ""):
         return ""
-    pinned_judge = bool(role in JUDGE_ROLES and meta.get("engine"))
+    pinned_judge = bool(role in JUDGE_ROLES and meta.get("engine") and (meta.get("reason") or "").strip())
     auths = []
     if role in JUDGE_ROLES:
         extra = (meta.get("author") or "") + " " + (os.environ.get("FAC_AUTHOR") or "")

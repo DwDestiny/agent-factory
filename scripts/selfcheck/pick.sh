@@ -3587,10 +3587,11 @@ has "$p51" 'prefer launched pi True True True' && has "$p51" 'strict waiting Tru
 ok "pump 放置满即时回退：prefer 下异族放不下立刻试同家并启动、spec 标记跨家回退且 launch 带 FAC_CROSS_FAMILY_FALLBACK=1，strict 留队报放不下，UI_ASK 绝不回退，launch 清残留 $a$b" $(( a | b ))
 
 # 52. has_alternative 点名审验 vs 未点名（默认 prefer）：三独立家族 enga engb engc，作者 engc、engb 冷却 600 秒；
-#     带点名 引擎：enga 的验收任务书绝不回退作者 engc，返回空等 engb；未点名验收照常 0 秒回退健康同家 engc；
+#     带理由点名 引擎：enga 自检 的验收任务书绝不回退作者 engc，返回空等 engb；未点名验收照常 0 秒回退健康同家 engc；
+#     只写 引擎：enga 没写理由与 pump.parse_brief 同口径按未点名算，照常回退 engc；
 #     清掉 engb 冷却后点名验收立即返回 engb；全池单家族 fam1/fam2（# 同一家：famA）点名 引擎：fam1 时姐妹 fam2 照常可用
 #     （负向核对：撤掉 no_single_fallback=pinned_judge 后点名审验会误返作者 engc，pinned 变 'engc'，必红；
-#       后置同家检查在 prefer 下不看 pinned_judge，点名审验也误返 engc，红；单家族被一起拦掉返回空，single 变 ''，红）
+#       后置同家检查在 prefer 下不看 pinned_judge，点名审验也误返 engc，红；把裸 引擎：enga 也当点名，bare 变 ''，红）
 D52="$T/altprefer52"; DH52="$D52/h"; DR52="$D52/r"
 mkdir -p "$DH52/engines" "$DH52/cooldown" "$DH52/quota" "$DR52/_tmp/factory"
 for e52 in enga engb engc; do printf '#!/usr/bin/env bash\necho 0 > "$3/rc"\n' > "$DH52/engines/$e52"; done
@@ -3607,21 +3608,162 @@ os.environ.pop("FAC_AUTHOR", None)
 cd = os.path.join(home, "cooldown")
 pinned = os.path.join(D, "pinned.md")
 unpinned = os.path.join(D, "unpinned.md")
+bare = os.path.join(D, "bare.md")
 single = os.path.join(D, "single.md")
 open(pinned, "w", encoding="utf-8").write("角色：验收\n引擎：enga 自检\n改动作者：engc\n\n# 验\n")
 open(unpinned, "w", encoding="utf-8").write("角色：验收\n改动作者：engc\n\n# 验\n")
+open(bare, "w", encoding="utf-8").write("角色：验收\n引擎：enga\n改动作者：engc\n\n# 验\n")
 open(single, "w", encoding="utf-8").write("角色：验收\n引擎：fam1 自检\n改动作者：fam1\n\n# 验\n")
 os.environ["FAC_ENGINES"] = "enga engb engc"
 open(os.path.join(cd, "engb"), "w", encoding="utf-8").write("%d 额度用完\n" % int(now + 600))
 print("pinned", repr(quota.has_alternative(root, "验收", "enga", brief=pinned)))
 print("unpinned", repr(quota.has_alternative(root, "验收", "enga", brief=unpinned)))
+print("bare", repr(quota.has_alternative(root, "验收", "enga", brief=bare)))
 os.remove(os.path.join(cd, "engb"))
 print("recovered", repr(quota.has_alternative(root, "验收", "enga", brief=pinned)))
 os.environ["FAC_ENGINES"] = "fam1 fam2"
 print("single", repr(quota.has_alternative(root, "验收", "fam1", brief=single)))
 PY52
 )"; a=$?
-has "$alt52" "pinned ''" && has "$alt52" "unpinned 'engc'" && has "$alt52" "recovered 'engb'" && has "$alt52" "single 'fam2'"; b=$?
+has "$alt52" "pinned ''" && has "$alt52" "unpinned 'engc'" && has "$alt52" "bare 'engc'" && has "$alt52" "recovered 'engb'" && has "$alt52" "single 'fam2'"; b=$?
 rm -rf "$D52"
 [ "$a$b" = 00 ] || { echo "--52 a=$a b=$b--"; echo "$alt52"; }
-ok "has_alternative 点名审验不回退作者家：默认 prefer 下三家族点名 enga 遇 engb 冷却返回空（不弹作者 engc），未点名照常回退 engc，engb 恢复即切 engb；单家族点名 fam1 姐妹 fam2 照常可用 $a$b" $(( a | b ))
+ok "has_alternative 点名审验不回退作者家：默认 prefer 下三家族带理由点名 enga 遇 engb 冷却返回空（不弹作者 engc），未点名与裸 引擎：enga 照常回退 engc，engb 恢复即切 engb；单家族点名 fam1 姐妹 fam2 照常可用 $a$b" $(( a | b ))
+
+# 53. 免费引擎同一 UTC 日累计限流达阈值（FAC_FREE_DAY_TRIP，缺省 2，非法值回退 2）后，efficiency 模式从 free_front 降入
+#     free_bad 排到健康订阅之后；只有存在健康订阅 sub_healthy 时才降级，无健康订阅时仍可兜底选出免费；跨 UTC 日归零；
+#     cost 模式不按此降级；quota.write_cooldown 写免费引擎时累加同一文件（<FAC_HOME>/free-streak/<eng>），付费不记，跨日重数；
+#     FAC_FREE_DAY_TRIP 归机器级配置键，项目 .factory/config 不可写。
+#     （负向核对：不看当日计数，two 仍选 f1，红；无健康订阅也把 f1 挪走，nosub 变空，红；write_cooldown 不记免费，wc2 仍 False，红；
+#       阈值非法当 0 不放行，cfgbad 变 f1，红；项目能写 FAC_FREE_DAY_TRIP，key 变 project，红）
+D53="$T/freeday53"; DH53="$D53/h"; DR53="$D53/r"
+mkdir -p "$DH53/engines" "$DR53/_tmp/factory"
+printf '#!/usr/bin/env bash\n# 收费：免费\necho 0 > "$3/rc"\n' > "$DH53/engines/f1"
+printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$DH53/engines/s1"
+chmod +x "$DH53/engines/"*
+fd53="$(FAC_HOME="$DH53" FAC_ENGINES='f1 s1' FAC_DYN_PICK=off python3 - "$H" "$D53" <<'PY53'
+import json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import places, quota
+D = sys.argv[2]; root = os.path.join(D, "r"); home = os.environ["FAC_HOME"]
+now = time.time()
+path = os.path.join(home, "free-streak", "f1")
+def put(day_offset, n):
+    day = time.strftime("%Y-%m-%d", time.gmtime(now + day_offset * 86400))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w", encoding="utf-8").write("%s %d\n" % (day, n))
+def pick():
+    return quota.select_engine(root, "调研").get("engine")
+print("key", places.key_class("FAC_FREE_DAY_TRIP"), places.project_key("FAC_FREE_DAY_TRIP"))
+print("threshold", quota._free_day_trip_threshold())
+put(0, 1); print("one", quota.free_day_tripped("f1", now), repr(pick()))
+put(0, 2); print("two", quota.free_day_tripped("f1", now), repr(pick()))
+put(-1, 5); print("yest", quota.free_day_tripped("f1", now), repr(pick()))
+os.environ["FAC_FREE_DAY_TRIP"] = "1"; put(0, 1)
+print("cfg1", quota._free_day_trip_threshold(), quota.free_day_tripped("f1", now), repr(pick()))
+os.environ["FAC_FREE_DAY_TRIP"] = "3"; put(0, 2)
+print("cfg3", quota._free_day_trip_threshold(), quota.free_day_tripped("f1", now), repr(pick()))
+os.environ["FAC_FREE_DAY_TRIP"] = "0"; put(0, 2)
+print("cfgbad", quota._free_day_trip_threshold(), quota.free_day_tripped("f1", now), repr(pick()))
+os.environ["FAC_FREE_DAY_TRIP"] = "maybe"; put(0, 2)
+print("cfgbad2", quota._free_day_trip_threshold(), quota.free_day_tripped("f1", now), repr(pick()))
+os.environ.pop("FAC_FREE_DAY_TRIP", None)
+put(0, 2); os.environ["FAC_PICK_MODE"] = "cost"
+print("cost", repr(pick()))
+os.environ.pop("FAC_PICK_MODE", None)
+qd = os.path.join(home, "quota"); os.makedirs(qd, exist_ok=True)
+iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 300))
+open(os.path.join(qd, "s1.json"), "w", encoding="utf-8").write(json.dumps(
+    {"plan": "p", "windows": [{"name": "5小时", "used_pct": 96.0, "resets_at": iso}]}))
+put(0, 2)
+print("nosub", quota.free_day_tripped("f1", now), repr(pick()))
+os.remove(os.path.join(qd, "s1.json"))
+try: os.remove(path)
+except OSError: pass
+quota.write_cooldown("f1", now + 60, "额度用完")
+parts = open(path, encoding="utf-8").read().split()
+print("wc1", quota._free_day_count("f1", now), len(parts) == 3 and parts[0] == time.strftime("%Y-%m-%d", time.gmtime(now)) and parts[2] == str(int(now + 60)))
+quota.write_cooldown("f1", now + 60, "额度用完")
+print("wc2", quota.free_day_tripped("f1", now))
+quota.write_cooldown("s1", now + 60, "额度用完")
+print("paid", os.path.exists(os.path.join(home, "free-streak", "s1")), quota.free_day_tripped("s1", now))
+put(-1, 2); quota.write_cooldown("f1", now + 60, "额度用完")
+print("wcday", quota._free_day_count("f1", now))
+PY53
+)"; a=$?
+has "$fd53" 'key machine False' && has "$fd53" 'threshold 2' \
+  && has "$fd53" "one False 'f1'" && has "$fd53" "two True 's1'" && has "$fd53" "yest False 'f1'" \
+  && has "$fd53" "cfg1 1 True 's1'" && has "$fd53" "cfg3 3 False 'f1'" \
+  && has "$fd53" "cfgbad 2 True 's1'" && has "$fd53" "cfgbad2 2 True 's1'" \
+  && has "$fd53" "cost 'f1'" && has "$fd53" "nosub True 'f1'" \
+  && has "$fd53" 'wc1 1 True' && has "$fd53" 'wc2 True' && has "$fd53" 'paid False False' \
+  && has "$fd53" 'wcday 1'; b=$?
+[ "$a$b" = 00 ] || { echo "--53 a=$a b=$b--"; echo "$fd53"; }
+ok "免费引擎同日累计限流降级：默认 2 次/日（FAC_FREE_DAY_TRIP 可配，非法值回退 2）达阈值且存在健康订阅时从 free_front 沉到 free_bad 让给订阅，无健康订阅/跨日/cost 模式照旧可选；write_cooldown 对免费引擎累加同一 free-streak 文件、付费不记、跨日重数；配置键归机器级 $a$b" $(( a | b ))
+
+# 54. 非空非法 FAC_CROSS_FAMILY=maybe：回退 prefer，stderr 提示一次（同值同进程不重复），stdout 干净；
+#     strict/空串不告警。
+#     （负向核对：非法值不提示 stderr 为空红；每次调用都打，wc 变 2 红；告警打到 stdout，cf54 多出字红）
+D54="$T/cf54"; mkdir -p "$D54"
+cf54="$(FAC_HOME="$D54/h" FAC_CROSS_FAMILY=maybe python3 - "$H" 2>"$D54/err" <<'PY54'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+print("maybe", quota.cross_family_mode())
+print("again", quota.cross_family_mode())
+os.environ["FAC_CROSS_FAMILY"] = "strict"
+print("strict", quota.cross_family_mode())
+os.environ["FAC_CROSS_FAMILY"] = ""
+print("empty", quota.cross_family_mode())
+PY54
+)"; a=$?
+err54="$(cat "$D54/err")"
+[ "$(wc -l < "$D54/err" | tr -d " ")" = 1 ] && has "$err54" 'FAC_CROSS_FAMILY' && has "$err54" 'maybe' && has "$err54" 'prefer' \
+  && [ "$cf54" = "$(printf 'maybe prefer\nagain prefer\nstrict strict\nempty prefer')" ]; b=$?
+rm -rf "$D53" "$D54"
+[ "$a$b" = 00 ] || { echo "--54 a=$a b=$b-- err=[$err54] out=[$cf54]"; }
+ok "非法 FAC_CROSS_FAMILY 告警：非空非法值 maybe 回退 prefer 并在 stderr 提示一次（同值同进程去重），strict/空串不告警，stdout 保持干净 $a$b" $(( a | b ))
+
+# 55. 其他免费引擎经 fac 直接写 $CFG/cooldown/<eng>（不调 quota.write_cooldown）：检查/选人路径幂等同步 free-streak/<eng> 3 列计数
+#     （第 1 个未来 until 记 1、同 until 重复读不双计、冷却过后第 2 个不同 until 记 2 达阈值 True），
+#     select_engine 把达阈值的 freeother 降居健康订阅 s1 之后；老 2 列 YYYY-MM-DD <count> 兼容，跨 UTC 日从 1 重新数。
+#     （负向核对：free_day_tripped 不调同步，second 仍 False 红；同 until 每次都 +1，same 变 2 红；select_engine 不看当日计数仍选 freeother，红）
+D55="$T/freeother55"; DH55="$D55/h"; DR55="$D55/r"
+mkdir -p "$DH55/engines" "$DR55/_tmp/factory"
+printf '#!/usr/bin/env bash\n# 收费：免费\necho 0 > "$3/rc"\n' > "$DH55/engines/freeother"
+printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$DH55/engines/s1"
+chmod +x "$DH55/engines/"*
+fo55="$(FAC_HOME="$DH55" FAC_ENGINES='freeother s1' FAC_DYN_PICK=off python3 - "$H" "$D55" <<'PY55'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+D = sys.argv[2]; root = os.path.join(D, "r"); home = os.environ["FAC_HOME"]
+now = time.time()
+cd = os.path.join(home, "cooldown"); os.makedirs(cd, exist_ok=True)
+path = os.path.join(home, "free-streak", "freeother")
+def fac_write(until):
+    open(os.path.join(cd, "freeother"), "w", encoding="utf-8").write("%d 额度用完\n" % int(until))
+def parts():
+    return open(path, encoding="utf-8").read().split()
+day = time.strftime("%Y-%m-%d", time.gmtime(now))
+u1 = int(now) + 600
+fac_write(u1)
+print("first", quota.free_day_tripped("freeother", now), quota._free_day_count("freeother", now), parts() == [day, "1", str(u1)])
+print("same", quota.free_day_tripped("freeother", now), quota._free_day_count("freeother", now), parts() == [day, "1", str(u1)])
+now2 = now + 1
+u2 = int(now2) + 1200
+fac_write(u2)
+print("second", quota.free_day_tripped("freeother", now2), quota._free_day_count("freeother", now2), parts() == [day, "2", str(u2)])
+os.remove(os.path.join(cd, "freeother"))
+print("select", quota.select_engine(root, "调研").get("engine"))
+print("still", quota.free_day_tripped("freeother", now2))
+yday = time.strftime("%Y-%m-%d", time.gmtime(now2 - 86400))
+open(path, "w", encoding="utf-8").write("%s 5\n" % yday)
+u3 = int(now2) + 1800
+fac_write(u3)
+print("old2", quota.free_day_tripped("freeother", now2), quota._free_day_count("freeother", now2), parts() == [day, "1", str(u3)])
+PY55
+)"; a=$?
+has "$fo55" 'first False 1 True' && has "$fo55" 'same False 1 True' \
+  && has "$fo55" 'second True 2 True' && has "$fo55" 'select s1' && has "$fo55" 'still True' \
+  && has "$fo55" 'old2 False 1 True'; b=$?
+rm -rf "$D55"
+[ "$a$b" = 00 ] || { echo "--55 a=$a b=$b--"; echo "$fo55"; }
+ok "其他免费引擎 fac 直接落盘 cooldown：free_day_tripped/select_engine 幂等同步 free-streak 3 列（同 until 不双计、第 2 个 until 达阈值降居健康订阅、老 2 列兼容跨日重数） $a$b" $(( a | b ))
