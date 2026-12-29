@@ -1150,6 +1150,7 @@ w("wecomcli-chat/SKILL.md", "# wecom\n")
 w("secret-skill/SKILL.md", "API_KEY=sk-live-AbCdEfGhIjKlMnOpQrSt\n")
 w("allow-skill/SKILL.md", "API_KEY=sk-live-AbCdEfGhIjKlMnOpQrSt\n")
 w("marker-skill/SKILL.md", "API_KEY=sk-live-AbCdEfGhIjKlMnOpQrSt  # fac-sanitize-ok\n")
+w("rmlink-skill/SKILL.md", "# rmlink\n")
 w("badref-skill/SKILL.md", "# badref\n")
 w("badref-skill/references/private.md", "内部项目 secret-term 的说明\n")
 w("sym-skill/SKILL.md", "# sym\n")
@@ -1194,6 +1195,12 @@ FAC_REMOTE_SKILLS='marker-skill' python3 "$H/scripts/skill_sync.py" sync --root 
 [ "$skb" = 2 ] && [ ! -e "$WTSK/_ref/skills/marker-skill" ] && has "$(cat "$T/skmarker.err")" 'sanitize' && has "$(cat "$T/skmarker.err")" '拦截' && [ -z "$(git -C "$WTSK" status --porcelain)" ]; skmarkerok=$?
 ok "W2-B 封闭复扫：项目 .factory/sanitize-allow 放行 SKILL.md 仍被强拦截，删目录、退出 2、工作树零脏树" $skallowok
 ok "W2-B 封闭复扫：密钥行尾带 # fac-sanitize-ok 仍被强拦截，删目录、退出 2、工作树零脏树" $skmarkerok
+# 删旧目标目录不跟随软链接改权限：预置指向外部 0600 文件的软链接，同步后外部文件权限不变
+printf 'external secret\n' > "$T/sklink-target"; chmod 600 "$T/sklink-target"
+mkdir -p "$WTSK/_ref/skills/rmlink-skill"; ln -s "$T/sklink-target" "$WTSK/_ref/skills/rmlink-skill/leak.txt"
+FAC_REMOTE_SKILLS='rmlink-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/skrmlink.out" 2> "$T/skrmlink.err"; skl=$?
+[ "$skl" = 0 ] && [ -f "$WTSK/_ref/skills/rmlink-skill/SKILL.md" ] && [ ! -L "$WTSK/_ref/skills/rmlink-skill/leak.txt" ] && python3 -c 'import os,sys; sys.exit(0 if (os.stat(sys.argv[1]).st_mode & 0o777)==0o600 else 1)' "$T/sklink-target" && [ -z "$(git -C "$WTSK" status --porcelain)" ]; sklinkok=$?
+ok "W2-B 删旧目标目录不跟随软链接改权限：预置指向外部 0600 文件的软链接，同步后外部文件仍是 0600" $sklinkok
 # fac 远程 push 前按需调用 + brief.run.md 尾段提示；密钥技能被拦时根本不 push
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 mkdir -p "$DRH/.local/bin"; printf '#!/bin/sh\nexit 0\n' > "$DRH/.local/bin/zcode"; chmod +x "$DRH/.local/bin/zcode"

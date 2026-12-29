@@ -305,12 +305,12 @@ def _rm_tree(base_real, target):
     for dp, ds, fs in os.walk(p, topdown=False, followlinks=False):
         for fn in fs:
             fp = os.path.join(dp, fn)
-            with contextlib.suppress(OSError):
-                os.chmod(fp, 0o644)
             if os.path.islink(fp):
                 os.unlink(fp)
-            else:
-                os.unlink(fp)
+                continue
+            with contextlib.suppress(OSError):
+                os.chmod(fp, 0o644)
+            os.unlink(fp)
         for dn in ds:
             dpth = os.path.join(dp, dn)
             if os.path.islink(dpth):
