@@ -501,84 +501,80 @@ if not inside:
 sys.exit(0)
 PYDEPG
 }
-# remote_deps_plan：读项目 .factory/config 的 FAC_REMOTE_DEPS（环境变量优先；缺省 auto），输出每行 kind<TAB>sha256<TAB>相对工作树的清单文件
+# remote_deps_plan：调 scripts/remote_deps.py plan（FAC_REMOTE_DEPS 环境变量优先，也读项目 .factory/config；缺省 auto），
+# 输出每行 kind<TAB>sha256<TAB>rel<TAB>slot<TAB>rel_dir<TAB>lock_name<TAB>manager；清单扫描与 Node 主版本解析都在 scripts/remote_deps.py 里
 remote_deps_plan() {
-  python3 - "$WT" "$ROOT" "${FAC_REMOTE_DEPS:-}" <<'PYRDP'
-import hashlib, os, re, sys
-wt, root, envval = sys.argv[1], sys.argv[2], sys.argv[3]
-val = envval.strip()
-if not val:
-    for base in (wt, root):
-        if base and os.path.isfile(os.path.join(base, ".factory", "config")):
-            try:
-                with open(os.path.join(base, ".factory", "config"), encoding="utf-8", errors="replace") as f:
-                    for raw in f:
-                        line = raw.rstrip("\r\n")
-                        if not line or line.lstrip().startswith("#") or "=" not in line: continue
-                        k, v = line.split("=", 1)
-                        if k.strip() == "FAC_REMOTE_DEPS":
-                            val = v.strip()
-            except OSError:
-                pass
-            if val: break
-if not val: val = "auto"
-low = val.lower()
-if low in ("off", "0", "no", "false"): sys.exit(0)
-def warn(rel, msg):
-    print("远程依赖：忽略清单路径 %s：%s" % (rel, msg), file=sys.stderr)
-def safe_rel(rel):
-    rel = rel.strip().replace("\\", "/")
-    parts = [x for x in rel.split("/") if x not in ("", ".")]
-    if not rel or rel.startswith("/") or not parts or any(x == ".." for x in parts):
-        warn(rel, "不在工作树内"); return None
-    cur = wt
-    for i, part in enumerate(parts):
-        cur = os.path.join(cur, part)
-        if os.path.islink(cur):
-            warn(rel, "%s 是软链接" % "/".join(parts[:i+1])); return None
-    rootreal = os.path.realpath(wt)
-    real = os.path.realpath(os.path.join(wt, *parts))
-    try:
-        inside = os.path.commonpath([rootreal, real]) == rootreal and real != rootreal
-    except ValueError:
-        inside = False
-    if not inside:
-        warn(rel, "真路径越出工作树（%s）" % real); return None
-    return "/".join(parts)
-def add(kind, rel):
-    rel_norm = safe_rel(rel)
-    if rel_norm is None: return
-    p = os.path.join(wt, *rel_norm.split("/"))
-    if not os.path.isfile(p): return
-    try: data = open(p, "rb").read()
-    except OSError: return
-    print("%s\t%s\t%s" % (kind, hashlib.sha256(data).hexdigest(), rel_norm))
-def auto_node():
-    if os.path.isfile(os.path.join(wt, "package-lock.json")): add("node", "package-lock.json")
-def auto_py():
-    for rel in ("requirements-dev.txt", "requirements.txt"):
-        if os.path.isfile(os.path.join(wt, rel)): add("py", rel); break
-if low == "auto":
-    auto_node(); auto_py()
-else:
-    for t in [x for x in re.split(r"[,;\s]+", val) if x]:
-        tl = t.lower()
-        if tl in ("off", "0", "no", "false"): sys.exit(0)
-        if tl == "auto": auto_node(); auto_py(); continue
-        if tl in ("node", "npm", "nodejs"): auto_node(); continue
-        if tl in ("py", "python", "python3", "pip", "venv"): auto_py(); continue
-        rel = t
-        if tl.startswith("node:"): add("node", t.split(":", 1)[1]); continue
-        if tl.startswith("py:"): add("py", t.split(":", 1)[1]); continue
-        bl = os.path.basename(rel).lower()
-        if bl == "package-lock.json" or bl.endswith("-lock.json") or "package" in bl: add("node", rel)
-        elif bl.startswith("requirements") or bl.endswith(".txt"): add("py", rel)
-PYRDP
+  python3 "$HERE/../remote_deps.py" plan "$WT" "$ROOT" "${FAC_REMOTE_DEPS:-}"
+}
+remote_node_major() {
+  python3 "$HERE/../remote_deps.py" node-major "$WT" "$ROOT"
+}
+# 远程准备 Node：按所需最低主版本扫描 PATH、~/.nvm、~/.fnm、~/.volta、~/fac/tools、homebrew，挑满足要求的最高版本，
+# 把它的 bin 目录原子写进远端 $ROUT/node-bin（start/依赖构建/探测都从这一份读），stdout 只回选中的 bin 目录
+remote_node_select() {
+  local need="$1" out rc best
+  local script
+  script="need=$(q "$need")
+outrel=$(q "$ROUT")
+home=\"\${HOME:-}\"
+{ [ -n \"\$home\" ] && [ \"\$home\" != / ]; } || { echo '远程没有 Node：家目录说不清' >&2; exit 3; }
+best=\"\"; bestmaj=-1; bestmin=-1; bestpat=-1; bestver=\"\"
+try_node() {
+  local c=\"\$1\" v n maj rest min rest2 pat
+  [ -n \"\$c\" ] || return 0
+  [ -f \"\$c\" ] || [ -L \"\$c\" ] || return 0
+  [ -x \"\$c\" ] || return 0
+  v=\"\$(\"\$c\" --version 2>/dev/null | head -n 1 | tr -d '\\r\\n ')\" || return 0
+  case \"\$v\" in v*) n=\"\${v#v}\";; *) n=\"\$v\";; esac
+  maj=\"\${n%%.*}\"; rest=\"\${n#*.}\"; [ \"\$rest\" = \"\$n\" ] && rest=0
+  min=\"\${rest%%.*}\"; rest2=\"\${rest#*.}\"; [ \"\$rest2\" = \"\$rest\" ] && rest2=0
+  pat=\"\${rest2%%[!0-9]*}\"; [ -n \"\$pat\" ] || pat=0
+  [ -n \"\$maj\" ] && [ -n \"\$min\" ] && [ -n \"\$pat\" ] || return 0
+  case \"\$maj\$min\$pat\" in *[!0-9]*) return 0;; esac
+  [ \"\$maj\" -ge \"\$need\" ] || return 0
+  if [ \"\$maj\" -gt \"\$bestmaj\" ] || { [ \"\$maj\" -eq \"\$bestmaj\" ] && { [ \"\$min\" -gt \"\$bestmin\" ] || { [ \"\$min\" -eq \"\$bestmin\" ] && [ \"\$pat\" -gt \"\$bestpat\" ]; }; }; }; then
+    best=\"\${c%/*}\"; bestmaj=\"\$maj\"; bestmin=\"\$min\"; bestpat=\"\$pat\"; bestver=\"\$v\"
+  fi
+}
+oldifs=\"\$IFS\"; IFS=:
+for d in \${PATH:-}; do [ -n \"\$d\" ] && try_node \"\$d/node\"; done
+IFS=\"\$oldifs\"
+try_node /usr/local/bin/node; try_node /usr/bin/node
+for c in \"\$home\"/.nvm/versions/node/v*/bin/node \"\$home\"/.nvm/versions/node/*/bin/node \\
+         \"\$home\"/.fnm/aliases/*/bin/node \"\$home\"/.fnm/node-versions/*/installation/bin/node \"\$home\"/.fnm/node-versions/*/bin/node \\
+         \"\$home\"/.fnm/*/bin/node \"\$home\"/.fnm/*/*/bin/node \"\$home\"/.fnm/*/*/*/bin/node \\
+         \"\$home\"/.local/share/fnm/node-versions/*/installation/bin/node \\
+         \"\$home\"/.volta/tools/image/node/*/bin/node \"\$home\"/.volta/bin/node \\
+         \"\$home\"/fac/tools/*/bin/node \"\$home\"/fac/tools/*/*/bin/node \\
+         /opt/homebrew/opt/node@*/bin/node /opt/homebrew/opt/node/bin/node \\
+         /usr/local/opt/node@*/bin/node; do try_node \"\$c\"; done
+if [ -z \"\$best\" ]; then
+  echo \"远程没有满足 Node >= \${need} 的可用版本（需要 Node 主版本 >= \${need}；检查了 PATH、~/.nvm、~/.fnm、~/.volta、~/fac/tools、/opt/homebrew/opt/node@*/bin）\" >&2
+  exit 4
+fi
+f=\"\$home/\$outrel/node-bin\"
+mkdir -p \"\$home/\$outrel\" 2>/dev/null || { echo \"远程结果目录建不了：\$outrel\" >&2; exit 3; }
+if [ -L \"\$f\" ]; then echo \"远程 \$outrel/node-bin 是软链接，拒绝写入\" >&2; exit 3; fi
+tmp=\"\$f.tmp.\$\$\"
+if [ -L \"\$tmp\" ] || [ -e \"\$tmp\" ]; then echo \"远程暂存文件已存在：\$tmp\" >&2; exit 3; fi
+printf '%s\\n' \"\$best\" > \"\$tmp\" && mv -f \"\$tmp\" \"\$f\" || { rm -f \"\$tmp\" 2>/dev/null || :; echo \"远程 Node 选择结果写不进 \$outrel/node-bin\" >&2; exit 3; }
+echo \"FACNODEBIN=\$best\"
+echo \"远程 Node 已选：\${bestver:-?}（\${best}），需要 >= \${need}\" >&2
+"
+  out="$(rsh "$script" 2>&1)"; rc=$?
+  if [ "$rc" != 0 ]; then
+    printf '%s\n' "$out" | tail -n 4 >&2
+    return 1
+  fi
+  best="$(printf '%s\n' "$out" | sed -n 's/^FACNODEBIN=//p' | tail -n 1)"
+  printf '%s\n' "$out" | grep -v '^FACNODEBIN=' >&2 || :
+  if [ -z "$best" ]; then echo "远程 Node 主版本选择结果为空" >&2; return 1; fi
+  printf '%s' "$best"
 }
 # 远程侧脚本正文：按 plan（base64，避免引号/换行）查共享缓存、命中建软链接并写 exclude，未命中在锁内构建并写 .ready；全程只降级不失败
-deps_script_body() {   # <plan base64> [noguard]：嵌进 start 时外层已定义过 TOOLGUARD，传 noguard 不重复印（远程命令行有长度上限）
-  local b64="$1" noguard="${2:-}" inst="${FAC_REMOTE_DEPS_INSTALL:-on}"
-  printf 'PLAN_B64=%s\nRW=%s\nROUT=%s\nDEPS_INSTALL=%s\nREPO_KEY=%s\n' "$b64" "$(q "$RW")" "$(q "$ROUT")" "$(q "$inst")" "$(q "$REPO_KEY")"
+deps_script_body() {   # <plan base64> [noguard] [gate]：嵌进 start 时外层已定义过 TOOLGUARD，传 noguard 不重复印（远程命令行有长度上限）
+  local b64="$1" noguard="${2:-}" gate="${3:-0}" inst="${FAC_REMOTE_DEPS_INSTALL:-on}"
+  printf 'PLAN_B64=%s\nRW=%s\nROUT=%s\nDEPS_INSTALL=%s\nDEPS_GATE=%s\nREPO_KEY=%s\n' "$b64" "$(q "$RW")" "$(q "$ROUT")" "$(q "$inst")" "$(q "$gate")" "$(q "$REPO_KEY")"
   printf 'TOOLS_KIT=%s\nexport FAC_REMOTE_DEPS_LOCK_WAIT=%s\n' "$(q "$KIT")" "$(q "${FAC_REMOTE_DEPS_LOCK_WAIT:-}")"
   [ -n "$noguard" ] || printf '%s\n' "$TOOLGUARD"
   cat <<'EOD'
@@ -593,8 +589,14 @@ tools_guard "deps/$REPO_KEY" dir || { echo "远程依赖：拒绝准备共享缓
 depsroot="$TOOLS_DIR/deps/$REPO_KEY"
 rw="$home/$RW"
 outdir="$home/$ROUT"
+nodebin=""
+if [ -f "$outdir/node-bin" ] && [ ! -L "$outdir/node-bin" ]; then
+  nodebin="$(cat "$outdir/node-bin" 2>/dev/null || :)"
+  if [ -n "$nodebin" ] && [ -d "$nodebin" ]; then PATH="$nodebin:$PATH"; export PATH; export FAC_EXTRA_PATH="$nodebin"; else nodebin=""; fi
+fi
 allow="${DEPS_INSTALL:-on}"
 case "$allow" in off|0|no|false|OFF|NO|FALSE|False) allow=0;; *) allow=1;; esac
+missing_required=0
 mkdir -p "$depsroot" 2>/dev/null || { echo "远程依赖：共享缓存目录建不了，跳过：$depsroot" >&2; exit 0; }
 tools_guard "deps/$REPO_KEY" dir || { echo "远程依赖：拒绝准备共享缓存：$TOOLS_GUARD_WHY" >&2; exit 3; }
 sha256_file() {
@@ -628,9 +630,12 @@ add_exclude() {
   if [ -f "$e" ] && ! grep -qxF "$entry" "$e" 2>/dev/null; then printf '%s\n' "$entry" >> "$e" 2>/dev/null || :; fi
 }
 link_dep() {
-  local cache="$1" inner="$2" name="$3" entry="$4" link target cur
+  local cache="$1" inner="$2" name="$3" entry="$4" link target cur parent
   [ -d "$rw" ] || return 0
-  target="$cache/$inner"; link="$rw/$name"
+  target="$cache/$inner"; link="$rw/$name"; parent="${link%/*}"
+  if [ "$parent" != "$rw" ] && [ "$parent" != "$link" ]; then
+    [ -d "$parent" ] && [ ! -L "$parent" ] || { echo "远程依赖：$name 的父目录不在或不是目录，跳过链接" >&2; return 0; }
+  fi
   if [ -L "$link" ]; then
     cur="$(readlink "$link" 2>/dev/null || : )"
     [ "$cur" = "$target" ] || rm -f "$link" 2>/dev/null || :
@@ -708,14 +713,23 @@ clean_cache_dir() {
   rm -rf "$final" 2>/dev/null || :
   return 0
 }
-while IFS=$'\t' read -r kind full rel; do
+while IFS=$'\t' read -r kind full rel slot rel_dir lock_name manager; do
   [ -n "${kind:-}" ] || continue
   case "$kind" in node|py) ;; *) continue;; esac
   case "$full" in ''|*[!0-9a-f]*) continue;; esac
   [ "${#full}" -ge 32 ] || continue
   case "$rel" in ''|/*|../*|*/../*|*'/..'|*' '*|*$'\t'*|*$'\n'*|*$'\r'*) continue;; esac
-  if [ "$kind" = node ]; then inner="node_modules"; name="node_modules"; entry="node_modules"; tool="npm"
-  else inner=".venv"; name=".venv"; entry=".venv"; tool="python3"; fi
+  [ -n "${rel_dir:-}" ] || rel_dir="$(dirname "$rel")"
+  case "$rel_dir" in /*|..|../*|*/../*|*'/..'|*' '*|*$'\t'*|*$'\n'*|*$'\r'*) continue;; esac
+  [ -n "${slot:-}" ] || slot="$(basename "$rel")"
+  case "$slot" in ''|*[!A-Za-z0-9._-]*) slot="$(basename "$rel")";; esac
+  if [ "$kind" = node ]; then
+    inner="node_modules"; tool="${manager:-npm}"
+    if [ "$rel_dir" = "." ]; then name="node_modules"; entry="node_modules"; else name="$rel_dir/node_modules"; entry="/$rel_dir/node_modules"; fi
+  else
+    inner=".venv"; tool="python3"
+    if [ "$rel_dir" = "." ]; then name=".venv"; entry=".venv"; else name="$rel_dir/.venv"; entry="/$rel_dir/.venv"; fi
+  fi
   hit="$(find_ready_cache "$kind" "$inner" "$full")"
   if [ -z "$hit" ]; then
     incomplete="$(find_incomplete_cache "$kind" "$inner" "$full")"
@@ -738,8 +752,9 @@ while IFS=$'\t' read -r kind full rel; do
         if [ -n "$hit" ]; then exit 0; fi
         tools_guard "$rel_final" dir || { echo "远程依赖：拒绝操作共享缓存 ${rel_final}：$TOOLS_GUARD_WHY" >&2; exit 3; }
         final="$depsroot/$kind-$full"
-        m="$outdir/deps-manifest/$(basename "$rel")"
-        [ -f "$m" ] || m="$rw/$rel"
+        m="$outdir/deps-manifest/$slot"
+        if [ ! -f "$m" ] || [ -L "$m" ]; then m="$outdir/deps-manifest/$(basename "$rel")"; fi
+        if [ ! -f "$m" ] || [ -L "$m" ]; then m="$rw/$rel"; fi
         if [ ! -f "$m" ] || [ -L "$m" ]; then echo "远程依赖：找不到清单文件 ${rel}，降级跳过安装（$kind-${full:0:16}）" >&2; exit 0; fi
         verify_hash "$m" "$full" "清单 ${rel}" || exit 1
         if [ "$kind" = node ]; then
@@ -748,13 +763,16 @@ while IFS=$'\t' read -r kind full rel; do
           rm -rf "$tmp" 2>/dev/null || :
           if ! mkdir -p "$tmp" 2>/dev/null; then echo "远程依赖：临时目录建不了，降级跳过安装" >&2; exit 0; fi
           tools_guard "deps/$REPO_KEY/.tmp-node-$$" dir || { echo "远程依赖：拒绝操作临时缓存目录：$TOOLS_GUARD_WHY" >&2; exit 3; }
-          cp "$m" "$tmp/package-lock.json" 2>/dev/null || { echo "远程依赖：清单 ${rel} 拷进构建目录失败，降级跳过安装（$kind-${full:0:16}）" >&2; exit 1; }   # 自定义 lockfile 名（npm-shrinkwrap.json 等）统一叫 package-lock.json，npm ci 才认
-          verify_hash "$tmp/package-lock.json" "$full" "拷进构建目录的 ${rel}" || exit 1
-          pj="$outdir/deps-manifest/package.json"; [ -f "$pj" ] || pj="$rw/package.json"
+          mname="package-lock.json"; cmd="npm ci --no-audit --no-fund"
+          case "${manager:-npm}" in pnpm) mname="pnpm-lock.yaml"; cmd="pnpm install --frozen-lockfile";; yarn) mname="yarn.lock"; cmd="yarn install --frozen-lockfile";; esac
+          cp "$m" "$tmp/$mname" 2>/dev/null || { echo "远程依赖：清单 ${rel} 拷进构建目录失败，降级跳过安装（$kind-${full:0:16}）" >&2; exit 1; }
+          verify_hash "$tmp/$mname" "$full" "拷进构建目录的 ${rel}" || exit 1
+          if [ "$rel_dir" = "." ]; then pj="$outdir/deps-manifest/package.json"; [ -f "$pj" ] || pj="$rw/package.json"
+          else pj="$outdir/deps-manifest/$slot.package.json"; [ -f "$pj" ] || pj="$rw/$rel_dir/package.json"; fi
           [ -f "$pj" ] && [ ! -L "$pj" ] && cp "$pj" "$tmp/package.json" 2>/dev/null || :
-          if ( cd "$tmp" && npm ci --no-audit --no-fund >"$tmp/.install.log" 2>&1 ) && [ -d "$tmp/node_modules" ] && [ ! -L "$tmp/node_modules" ]; then
+          if ( cd "$tmp" && $cmd >"$tmp/.install.log" 2>&1 ) && [ -d "$tmp/node_modules" ] && [ ! -L "$tmp/node_modules" ]; then
             if [ -e "$final" ] || [ -L "$final" ]; then clean_cache_dir "$final" "$rel_final" || exit 3; fi
-            if ! verify_hash "$tmp/package-lock.json" "$full" "发布 .ready 前的 ${rel}"; then exit 1; fi
+            if ! verify_hash "$tmp/$mname" "$full" "发布 .ready 前的 ${rel}"; then exit 1; fi
             if mkdir -p "$final" 2>/dev/null && mv "$tmp/node_modules" "$final/node_modules" 2>/dev/null; then
               publish_ready "$final" "$full" "$rel_final"; prc=$?
               if [ "$prc" = 0 ]; then echo "远程依赖：已构建共享缓存 $final" >&2
@@ -791,8 +809,13 @@ while IFS=$'\t' read -r kind full rel; do
       hit="$(find_ready_cache "$kind" "$inner" "$full")"
     fi
   fi
-  if [ -n "$hit" ]; then link_dep "$hit" "$inner" "$name" "$entry"; fi
+  if [ -n "$hit" ]; then link_dep "$hit" "$inner" "$name" "$entry";
+  elif [ "${DEPS_GATE:-0}" = 1 ] && [ "$rel_dir" != "." ]; then
+    missing_required=1
+    echo "远程依赖：缺少必填子目录依赖缓存（${rel_dir}/${inner}，清单 ${rel}），当前离线或无法构建；prepare 提前退出" >&2
+  fi
 done <<<"$plan"
+if [ "${missing_required:-0}" = 1 ] && [ "${DEPS_GATE:-0}" = 1 ]; then exit 4; fi
 exit 0
 )
 EOD
@@ -857,21 +880,31 @@ exit 0" 2>&1)"; rc=$?
   [ -n "$DEP_WHY" ] || DEP_WHY="校验没通过（$(twhy "$rc" "$T_SSH")）"
   return 1
 }
-remote_deps_apply() {   # <prepare|start>：prepare 时顺带把清单暂存到远程结果目录，供还没有工作树时按 lockfile 构建
-  local mode="${1:-prepare}" plan b64 rc f rel inst base
+remote_deps_apply() {   # <prepare|stage>：暂存多目录清单（槽位 ID + 根目录旧名兼容）到远端 deps-manifest；prepare 时执行前置校验
+  local mode="${1:-prepare}" plan b64 rc rel slot rel_dir lock_name manager dk dh ln mg base pj gate stage
   plan="$(remote_deps_plan)" || plan=""
   [ -n "$plan" ] || return 0
+  gate=0; [ "$mode" = prepare ] && gate=1
+  stage=0; case "$mode" in prepare|stage) stage=1;; esac
   inst="${FAC_REMOTE_DEPS_INSTALL:-on}"
   case "$inst" in off|0|no|false|OFF|NO|FALSE|False) ;; *)
-    if [ "$mode" = prepare ] && [ -z "${FAC_REMOTE_DEPS_SKIP_STAGE:-}" ]; then
+    if [ "$stage" = 1 ] && [ -z "${FAC_REMOTE_DEPS_SKIP_STAGE:-}" ]; then
       deps_out_check dir || { echo "拒绝同步依赖清单到远端 $ROUT/deps-manifest：${DEP_WHY}" >&2; return 1; }
-      while IFS=$'\t' read -r _dk _dh rel; do
+      while IFS=$'\t' read -r dk dh rel slot rel_dir lock_name manager; do
         [ -n "${rel:-}" ] || continue
         dep_local_guard "$rel" || continue
         [ -f "$WT/$rel" ] || continue
-        base="$(basename "$rel")"
+        case "${slot:-}" in ''|*[!A-Za-z0-9._-]*) slot="$(basename "$rel")";; esac
+        base="$slot"
         deps_out_check file "$base" || { echo "拒绝同步依赖清单到远端 $ROUT/deps-manifest/${base}：${DEP_WHY}" >&2; return 1; }
         xfer rsync -a "$WT/$rel" "$H:$ROUT/deps-manifest/$base" >/dev/null 2>&1 || :
+        if [ "${rel_dir:-.}" = "." ]; then
+          base="$(basename "$rel")"
+          if [ "$base" != "$slot" ]; then
+            deps_out_check file "$base" || { echo "拒绝同步依赖清单到远端 $ROUT/deps-manifest/${base}：${DEP_WHY}" >&2; return 1; }
+            xfer rsync -a "$WT/$rel" "$H:$ROUT/deps-manifest/$base" >/dev/null 2>&1 || :
+          fi
+        fi
       done <<<"$plan"
       if printf '%s\n' "$plan" | grep -q '^node	'; then
         if [ -e "$WT/package.json" ] || [ -L "$WT/package.json" ]; then
@@ -880,12 +913,24 @@ remote_deps_apply() {   # <prepare|start>：prepare 时顺带把清单暂存到�
             xfer rsync -a "$WT/package.json" "$H:$ROUT/deps-manifest/package.json" >/dev/null 2>&1 || :
           fi
         fi
+        while IFS=$'\t' read -r dk dh rel slot rel_dir lock_name manager; do
+          [ "$dk" = node ] || continue
+          [ -n "${rel_dir:-}" ] && [ "$rel_dir" != "." ] || continue
+          case "${slot:-}" in ''|*[!A-Za-z0-9._-]*) continue;; esac
+          pj="$rel_dir/package.json"
+          dep_local_guard "$pj" || continue
+          [ -f "$WT/$pj" ] || continue
+          base="$slot.package.json"
+          deps_out_check file "$base" || { echo "拒绝同步依赖清单到远端 $ROUT/deps-manifest/${base}：${DEP_WHY}" >&2; return 1; }
+          xfer rsync -a "$WT/$pj" "$H:$ROUT/deps-manifest/$base" >/dev/null 2>&1 || :
+        done <<<"$plan"
       fi
     fi ;;
   esac
   b64="$(printf '%s' "$plan" | base64 | tr -d '\n')"
-  rsh "$(deps_script_body "$b64")"; rc=$?
+  rsh "$(deps_script_body "$b64" "" "$gate")"; rc=$?
   if [ "$rc" = 3 ]; then echo "拒绝准备远程依赖：共享缓存路径越界或是软链接（见上），未写入、未删除" >&2; return 1; fi
+  if [ "$rc" = 4 ]; then echo "远程依赖：缺少必填子目录依赖缓存，prepare 提前退出，请换一台已备好缓存的机器" >&2; return 1; fi
   if [ "$rc" != 0 ]; then echo "远程依赖：准备命令失败（$(twhy "$rc" "$T_SSH")），降级继续" >&2; fi
   return 0
 }
@@ -2250,7 +2295,7 @@ rm -rf "\$old"
 EOSS
   rsh "$swap" || exit 1
   ui_shots_sync || exit 1
-  remote_deps_apply prepare || exit 1
+  remote_deps_apply stage || exit 1
   xfer rsync -a "$HERE/../note.sh" "$H:$ROUT/notes/note.sh" || exit 1
   [ -d "${FAC_NOTE_DIR:-}" ] && xfer rsync -a "$FAC_NOTE_DIR/" "$H:$ROUT/notes/" 2>/dev/null || :
   xfer rsync -a "$BRIEF" "$H:$ROUT/brief.run.md" || exit 1
@@ -2302,6 +2347,15 @@ prepare)
   # 工人命令怎么找只写在一处：kit 里那份 fac-path.sh（fac_path cli：~/.local/bin 加工具目录下的 */bin，按远程自己的 FAC_TOOLS_DIR），和机器探测、远程 runner 是同一份。
   # 别处再写一遍就是第二份 PATH：工人 CLI 只装在工具目录下时，机器探测说有、这里却说缺
   CLI="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import places; print(places.cli_of(sys.argv[2]))' "$HERE/.." "$ENG" 2>/dev/null)"; CLI="${CLI:-$ENG}"   # 启动脚本写了“用的命令”的照它找
+  # 项目要求 Node 主版本时先在这台机器上找匹配版本：找不到就立刻退非 0（换机），不等到工人跑满超时才 ENV 作废
+  if ! node_major="$(remote_node_major)"; then echo "Node 主版本要求解析失败（检查 FAC_NODE_MIN/.nvmrc/.node-version/package.json#engines.node）" >&2; exit 1; fi
+  node_bin=""
+  if [ -n "$node_major" ]; then
+    if ! node_bin="$(remote_node_select "$node_major")"; then
+      echo "远程没有满足 Node >= ${node_major} 的可用版本：prepare 提前退出，换一台有匹配 Node 的机器" >&2; exit 1
+    fi
+    echo "远程 Node 主版本满足：需要 >= ${node_major}，使用 ${node_bin}" >&2
+  fi
   probe_cmd=". \"\$HOME/$(q "$KIT")/fac-path.sh\"; fac_path cli; command -v $(q "$CLI") >/dev/null || command -v $(q "$ENG") >/dev/null || command -v $(q "${ENG%-*}") >/dev/null"
   retry_sleep="${FAC_SSH_RETRY_SLEEP:-1}"; case "$retry_sleep" in ''|*[!0-9]*) retry_sleep=1;; esac
   prc=0; try=0; retried=0
@@ -2320,7 +2374,7 @@ prepare)
   remote_deps_apply prepare || exit 1
   EP2="${FAC_ENGINE_SCRIPT:-$HERE/../engines/$ENG}"
   grep -q -- '--probe' "$EP2" 2>/dev/null || exit 0   # 启动脚本没实现 --probe 的没什么可探（要构建工具的活选场所时已经不放远程）
-  FAC_BOX_KIT="$KIT" FAC_BOX_ENGINE="$ENG" FAC_NEED_TOOLS="${FAC_NEED_TOOLS:-}" python3 - "$HERE/.." "$H" "$SSHX" <<'PYBOX'
+  FAC_BOX_KIT="$KIT" FAC_BOX_ENGINE="$ENG" FAC_BOX_ROUT="$ROUT" FAC_NEED_TOOLS="${FAC_NEED_TOOLS:-}" python3 - "$HERE/.." "$H" "$SSHX" <<'PYBOX'
 import json, os, shlex, sys
 sys.path.insert(0, sys.argv[1])
 import places
@@ -2328,7 +2382,9 @@ kit, eng = os.environ["FAC_BOX_KIT"], os.environ["FAC_BOX_ENGINE"]
 need = [t for t in os.environ.get("FAC_NEED_TOOLS", "").split() if t]
 # 远程那边：PATH、工具目录按 kit 里那份 fac-path.sh 算（fac_path cli，和 runner 给工人的是同一条；远程自己的 FAC_TOOLS_DIR），先打一行有效值，再叫启动脚本的 --probe（它自己 20 秒封顶）
 qkit = shlex.quote(kit)   # kit 路径不带空格和引号（fac/kit/<工人>）；下面用拼的，$HOME 要留在远程展开
+q_rout = shlex.quote(os.environ.get("FAC_BOX_ROUT") or "")
 script = '. "$HOME/' + qkit + '/fac-path.sh"; fac_path cli\n' + places.TOOLS_ENC_SH   # 有效值百分号编码（带空格的路径不切断这一行），和机器探测的 tools= 同一段
+script += 'nb=$(cat "$HOME/' + q_rout + '/node-bin" 2>/dev/null) || nb=""\n[ -z "$nb" ] || [ ! -d "$nb" ] || { export FAC_EXTRA_PATH="$nb"; PATH="$nb:$PATH"; export PATH; }\n'
 script += 'printf \'FACBOXDIR tools=%s\\n\' "$(fac_tools_enc "$FAC_TOOLS_DIR")"\n'
 # 任务书点名的提交、分支（FAC_MATERIAL，fac 给的一行 JSON，都带提交号）在远程裸仓库里核（克隆就从它来）：和工具探测同一次 --probe，在工人的沙箱里跑。
 # 核的是 push 推上去的 refs/heads/fac/mat-<提交号> 指着那个提交（不推共用名，各推各的）。缺了打 FACMATMISS 行，按材料报（标准错误“材料缺：”、标准输出 FACMATSKIP），
@@ -2377,6 +2433,7 @@ PYBOX
   exit $? ;;
 start)
   BRANCH="$(wbranch "$(git -C "$WT" rev-parse --abbrev-ref HEAD)")"; envs="$(envlines)"
+  if ! node_major="$(remote_node_major)"; then echo "Node 主版本要求解析失败（检查 FAC_NODE_MIN/.nvmrc/.node-version/package.json#engines.node）" >&2; exit 1; fi
   ref_ok || { echo "工作树的 _ref 不能同步到远程：${REF_WHY}" >&2; exit 1; }
   # 远程机多半没配署名，工人第一次提交报 Author identity unknown：把主控机作者工作树的 user.name、user.email（生效值）写进远程克隆的本地 config，不碰远程全局配置。
   # 主控机取不到的项不写，提示一行。值经 q 转义：引号、空格、中文原样过去
@@ -2441,7 +2498,16 @@ rmdel work "\$JOB" || { echo "\$DELWHY" >&2; exit 3; }   # 上一轮的克隆：
 git clone -q "\$HOME/fac/$PROJECT.git" "\$HOME/\$RW" -b "\$BRANCH"
 if [ -L "\$HOME/\$RW/_tmp" ]; then echo "分支里的 _tmp 是软链接，不派：会写到、删到别处去" >&2; exit 3; fi   # fac run 派之前就拦了，这里是最后一道
 rm -rf "\$HOME/\$RW/_tmp/evidence"
+nodebin=""
+if [ -n "$(q "$node_major")" ] && [ -f "\$out/node-bin" ] && [ ! -L "\$out/node-bin" ]; then
+  nodebin="\$(cat "\$out/node-bin" 2>/dev/null || :)"
+  if [ -n "\$nodebin" ] && [ -d "\$nodebin" ]; then export FAC_EXTRA_PATH="\$nodebin"; PATH="\$nodebin:\$PATH"; export PATH; else nodebin=""; fi
+fi
 $deps_part
+if [ -n "\$nodebin" ]; then
+  mkdir -p "\$HOME/\$RW/_tmp/bin" 2>/dev/null || :
+  for nb_t in node npm npx pnpm yarn; do [ -x "\$nodebin/\$nb_t" ] || continue; ln -sfn "\$nodebin/\$nb_t" "\$HOME/\$RW/_tmp/bin/\$nb_t" 2>/dev/null || :; done
+fi
 if [ -d "\$out/ref" ]; then
   if [ -L "\$HOME/\$RW/_ref" ]; then echo "参考目录 _ref 在远程工作树里是软链接，不派" >&2; exit 3; fi
   mkdir -p "\$HOME/\$RW/_ref"
@@ -2462,6 +2528,7 @@ EOFENV
 # #106：把远端有效工具目录透传给 runner/工人（engine-lib.sh 照它把工具目录只读挂进 bwrap 沙箱）；FAC_UI_SHOTS_DIR 跟着指到 \$TOOLS_DIR/ui-shots
 (export LC_ALL=C; printf 'export FAC_TOOLS_DIR=%q\n' "\$TOOLS_DIR") >> "\$out/run.env"
 if [ "\${UI_SHOTS_ON:-0}" = 1 ]; then (export LC_ALL=C; printf 'export FAC_UI_SHOTS_DIR=%q\n' "\$TOOLS_DIR/ui-shots") >> "\$out/run.env"; fi
+if [ -n "\${FAC_EXTRA_PATH:-}" ]; then (export LC_ALL=C; printf 'export FAC_EXTRA_PATH=%q\nexport PATH=%q:"\$PATH"\n' "\$FAC_EXTRA_PATH" "\$FAC_EXTRA_PATH") >> "\$out/run.env"; fi
 # 这件活的临时目录：~/fac/out/<活名>/tmp，活结束连结果目录一起删。路径超过 64 字节就放不下套接字了（上限 104 字节），换短的专属目录 /tmp/fac-<uid>/<活名>，路径登记在结果目录里
 t="\$HOME/fac/out/\$JOB/tmp"   # 活名用上面写进 run.env 的 JOB 变量，不在双引号里拼转义过的活名：中文会留下一串转义，收尾时对不上目录（2026-12-15）
 if [ "\${#t}" -gt 64 ]; then t="/tmp/fac-\$(id -u)/\$JOB"; mkdir -p "\${t%/*}"; printf '%s\n' "\$t" > "\$out/tmpdir"; fi
