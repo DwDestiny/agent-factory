@@ -89,9 +89,13 @@ def reset_from(headers, body=b""):
         sec = reset - now
     return sec, reset
 
-def is_long_quota(status, body_text):
+def is_billing_fault(status, body_text):
     if status == 402:
         return True
+    low = (body_text or "").lower()
+    return any(k in low for k in ("wallet_required", "billing_error", "payment_required", "insufficient_balance"))
+
+def is_long_quota(status, body_text):
     if status != 429:
         return False
     low = (body_text or "").lower()
@@ -143,6 +147,7 @@ class Relay:
         # 都解析不出记 0，由启动脚本按 ENGINE_COOLDOWN_SECONDS 兜底。
         rates = [r for r in recs if r.get("kind") == "rate"]
         quotas = [r for r in recs if r.get("kind") == "quota"]
+        billings = [r for r in recs if r.get("kind") == "billing"]
         if rates:
             future = [r["reset"] for r in rates if r["reset"] > now]
             if future:
@@ -155,8 +160,14 @@ class Relay:
             return
         future = [r["reset"] for r in quotas if r["reset"] > now]
         reset = min(future) if future else 0
-        write_state(self.state_path, {"kind": "quota", "retry_after": (reset - now) if reset else 0,
-                                      "reset": reset, "reason": "额度用完"})
+        if quotas:
+            write_state(self.state_path, {"kind": "quota", "retry_after": (reset - now) if reset else 0,
+                                          "reset": reset, "reason": "额度用完"})
+            return
+        if billings:
+            write_state(self.state_path, {"kind": "billing", "retry_after": 0, "reset": 0,
+                                          "reason": "付费钱包余额不足或需绑定钱包（HTTP 402），非免费日额度"})
+            return
     def log(self, msg):
         line = "%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), msg)
         with self.lock:
@@ -243,7 +254,8 @@ def make_handler(relay):
                 body_text = data[:4096].decode("utf-8", "replace")
                 hd = dict((k.lower(), v) for k, v in hs)
                 long_q = is_long_quota(status, body_text)
-                kind_line = "quota" if (status == 402 or long_q) else "rate"
+                billing = is_billing_fault(status, body_text)
+                kind_line = "billing" if billing else ("quota" if long_q else "rate")
                 sec, reset = reset_from(hd, data)
                 rec = {"line": line["name"], "status": status, "retry_after": sec, "reset": reset, "kind": kind_line, "long": long_q}
                 attempts.append(rec)

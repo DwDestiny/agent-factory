@@ -56,7 +56,7 @@ ENGINE_MODELS=free-small,free-large
 ENGINE_LINE=线路一|https://api.example.invalid/v1|~/keys/line-one
 ```
 
-`ENGINE_LINE` 可重复，格式 `名字|上游地址|密钥文件`。上游限流（429）或额度不足（402）会换下一条；全都不行，冷却时刻写进 `<输出目录>/cooldown`，`fac` 到点接着派。配了 `ENGINE_MODELS` 就必须配一个白名单里的 `ENGINE_MODEL`；转发进程还会检查 JSON 请求里的 `model`，白名单外直接 403。配错就不启动。单行旧写法 `ENGINE_UPSTREAM` + `ENGINE_KEY_FILE` 也认。密钥文件本身自动从沙箱里盖住；日志只写线路名、状态码和路径，不写密钥。
+`ENGINE_LINE` 可重复，格式 `名字|上游地址|密钥文件`。上游限流/长额度（429）会换下一条；全线路都不行时，恢复/冷却时刻写进 `<输出目录>/cooldown`，`fac` 到点接着派。付费钱包/余额不足（402）属于账号/钱包故障而不是免费日额度：全线路 402 时转发状态标 `billing`，启动脚本写 `<输出目录>/engine-fault.txt`，由调度按 30 分钟工人故障冷却处理（不写 `<输出目录>/cooldown` 和 `quota-exhausted.txt`）。直连 `rc=0` 的短输出只有整份流是纯原始 402 错误响应，或前序非冒号汇报行后紧跟显式 HTTP/SDK 协议错误头+计费 JSON/dict 时，才改判 `上游故障`（`rc=1`）并写 `engine-fault.txt`。不对人类自然语言汇报/进度句猜词：`我修复了...：`、`I fixed ...:`、`已修复...`、`HTTP 402 wallet_required fixed` 或无错误头的裸 JSON 前有叙述句时保持 `rc=0`、判 `other`，不写 `engine-fault.txt` 和 `cooldown`。配了 `ENGINE_MODELS` 就必须配一个白名单里的 `ENGINE_MODEL`；转发进程还会检查 JSON 请求里的 `model`，白名单外直接 403。配错就不启动。单行旧写法 `ENGINE_UPSTREAM` + `ENGINE_KEY_FILE` 也认。密钥文件本身自动从沙箱里盖住；日志只写线路名、状态码和路径，不写密钥。
 
 ### 同一个 CLI 当另一个名字
 
