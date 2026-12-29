@@ -862,3 +862,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **`新102`/`新103`（`fac start` 子 worktree 前置拒绝与副作用顺序、`fac trial` 多余参数、`fac health --drop` 缺参、`FAC_CROSS_FAMILY` 非法值提示、UDS `ycp/shutdown` 与 HTTP 口径说明）**：UDS 说明与 `codegraph.md`/`health-score.md` 随 PR `#237` 合入 `0.15.0`；代码收口与 `新83`（`source=prose` 中途话 `valid=false`）、`quota.py` F1、`codegraph` `/proc/self/cwd` 均已落入 `0.16` Wave 1（`W1-A`/`W1-C`/`W1-F`/`W1-G`）。
    - **安全与发版扫源补充**：`codegraph-configured` 相对 `bin:` 风险已由 `5b04e1d6` 根治；`sanitize.py` 默认扫描 `.git/config` 口径、`codegraph init` 失败回滚 marker 与 `release` 反引号扫源细化转入 `0.16` 跟进。
 
+
+## 第四十八次巡园 2026-12-29（garden-sweep-1229-0745，pi2）
+
+窗口自 `9550bd4c` 至 `a870316d`（含 `v0.15.0` 正式版 `a9bbbe28` 与 `0.16` 排版本入表）；主桶 `37,229/38,000 B`、`plan` 桶 `14,784/16,000 B`，保留占用 0；3 件 9 行过程打分全部通过。
+
+1. **新提 `新104`/`新105` 与当场去向**：
+   - **`新104`（任务书要求新建未登记 `features/*.md` 被 `verify-check` 拦截）**：`W1-A` 已在返工中删除 `structured-io.md` 并并入既有 `accept-verdict.md` 过关；后续在 `.factory/brief-check.sh` 补入队预检拦截未登记地图新文件名。
+   - **`新105`（旧审查摘录行未标已核销与共同前提冲突致假 FAIL）**：排入 `0.16` 园丁跟进，为 `accept` 注入的旧审查行补已核销标记与同提交互核。
+   - **在途修复闭环**：`新83`（`W1-A` 已过审验待合批）、`新21` `.agent/skills/split-factory` 软链与 `skill_links_check`（`W1-G` 在审验）、`W1-F` 免费引擎计数（返工中）、`codegraph.md` 本机级配置（`W1-C` 在验收）均随 `v0.16.0` Wave 1 合批根治。
+
+
