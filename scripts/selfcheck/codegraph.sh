@@ -352,11 +352,11 @@ def s_keys():
     cfg = os.path.join(T, "cg-config"); w(T, "cg-config", "FAC_CODEGRAPH=codegraph\nFAC_SPANNERCG_ENDPOINT=https://spanner.invalid\nFAC_CODEGRAPH_BIN=/x/codegraph\nFAC_CODEGRAPH_INIT_TIMEOUT_S=9\n")
     got = dict(places._read_config_kv(cfg, allow=places.project_key))
     assert got == {"FAC_CODEGRAPH": "codegraph"}, got   # 项目 .factory/config 里写机器级的键，读了也不算
-    assert codegraph.remote_plan(SMALL, "p")["enabled"] is False and codegraph.remote_plan(BIG, "p")["enabled"] is True, (codegraph.remote_plan(SMALL, "p"), codegraph.remote_plan(BIG, "p"))
-    assert codegraph.remote_plan(BIG, "p", {"FAC_REMOTE_CODEGRAPH": "off"})["enabled"] is False
-    assert codegraph.remote_repo_key("../a b") == "a-b" and codegraph.remote_repo_key("...") == "project"
-    assert codegraph.remote_repo_key("cg-中文") == "cg-------" and codegraph.remote_repo_key("项目") == "project"
-    return "FAC_CODEGRAPH 等 5 个归项目级（含 FAC_REMOTE_CODEGRAPH），FAC_CODEGRAPH_BIN/TIMEOUT_S/INIT_TIMEOUT_S 与 FAC_SPANNERCG_* 归机器级；项目配置里的机器级键不生效；远端计划 Tier 1/2 开、Tier 3 与 off 关"
+    p1 = codegraph.remote_plan(SMALL); p2 = codegraph.remote_plan(BIG)
+    assert p1["enabled"] is False and p2["enabled"] is True and "repo_key" not in p2, (p1, p2)
+    assert codegraph.remote_plan(BIG, env={"FAC_REMOTE_CODEGRAPH": "off"})["enabled"] is False
+    assert not hasattr(codegraph, "remote_repo_key")   # 远端缓存键只由 remote.sh 的 REPO_KEY 算一份，Python 侧不再重复
+    return "FAC_CODEGRAPH 等 5 个归项目级（含 FAC_REMOTE_CODEGRAPH），FAC_CODEGRAPH_BIN/TIMEOUT_S/INIT_TIMEOUT_S 与 FAC_SPANNERCG_* 归机器级；项目配置里的机器级键不生效；远端计划 Tier 1/2 开、Tier 3 与 off 关且不再另算 repo_key"
 
 def s_v167_status():
     use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167")
@@ -745,7 +745,7 @@ else: sys.exit(2)
     wantz = os.path.join(rhz, ".local", "bin")
     assert wantz in run_env_extra(envz).split(":"), (wantz, rawz)   # 正：子 shell source 后展开得到中文真实路径
     assert wantz not in rawz, rawz   # 反：run.env 原文按 %q 转义不含中文原文，旧的字面子串断言在中文路径下必红
-    return "假 SSH/假 codegraph：远端有 CLI 时 prepare 在 ~/fac/codegraph/<repo_key> init+sync（二次增量只 sync），start 把快照放进工作树并写 info/exclude 保持零脏树、bin 进 run.env FAC_EXTRA_PATH；缺 CLI/off/sync 失败/超时各一行诊断且退 0；中文路径 TMPDIR 下 source run.env 正反核对通过"
+    return "假 SSH/假 codegraph：远端有 CLI 时 prepare 在 ~/fac/codegraph/<REPO_KEY> init+sync（二次增量只 sync），start 把快照放进工作树并写 info/exclude 保持零脏树、bin 进 run.env FAC_EXTRA_PATH；缺 CLI/off/sync 失败/超时各一行诊断且退 0；中文路径 TMPDIR 下 source run.env 正反核对通过"
 
 CHECKS = [
     ("项目画像分级：小仓/纯 Shell 仓 Tier 3 零落盘，大仓选 Tier 1", s_tier),

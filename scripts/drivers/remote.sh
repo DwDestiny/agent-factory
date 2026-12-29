@@ -49,7 +49,7 @@ else
 fi
 TMO="${FAC_TMO:-3600}"; BASE="${FAC_BASE:-main}"; ROOT="${FAC_PROJECT_ROOT:-$WT}"; PROJECT="${FAC_PROJECT:-$(basename "$ROOT")}"
 if [ -z "${PROJECT:-}" ]; then [ -n "${ROOT:-}" ] && PROJECT="$(basename "$ROOT")"; fi
-# 共享依赖缓存按项目分目录的 repo-key：只留字母数字 ._-，去掉开头的点/横线，不留下跨目录穿越
+# 共享依赖/codegraph 缓存按项目分目录的 repo-key（唯一真源：依赖缓存和远端 codegraph 都用这一份）：只留字母数字 ._-，去掉开头的点/横线，不留下跨目录穿越
 REPO_KEY="$(printf '%s' "$PROJECT" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-' | sed 's/^[.-]*//')"
 [ -n "$REPO_KEY" ] || REPO_KEY="project"
 BARE="fac/$PROJECT.git"; RW="fac/work/$JOB"; ROUT="fac/out/$JOB"; KIT="fac/kit/$ENG"
@@ -571,7 +571,7 @@ echo \"远程 Node 已选：\${bestver:-?}（\${best}），需要 >= \${need}\" 
   if [ -z "$best" ]; then echo "远程 Node 主版本选择结果为空" >&2; return 1; fi
   printf '%s' "$best"
 }
-# 远端 codegraph 按需共享建库：Tier 1/2、FAC_REMOTE_CODEGRAPH != off 且远端有 codegraph 时，在 ~/fac/codegraph/<repo_key>
+# 远端 codegraph 按需共享建库：Tier 1/2、FAC_REMOTE_CODEGRAPH != off 且远端有 codegraph 时，在 ~/fac/codegraph/<REPO_KEY>
 # 初始化/增量 init -y --local-only . + sync，把快照与 codegraph 所在 bin 放进结果目录；另写一份小脚本
 # codegraph-apply.sh 供 start 克隆后把快照放进工作树、写 info/exclude 和 run.env 的 FAC_EXTRA_PATH（不撑大 start 的远程命令行）。
 # 没装、超时、失败都只打一行非阻断诊断，照常放行（沿用主控机注入的脱敏简报）。
@@ -2542,7 +2542,7 @@ prepare)
   ui_shots_sync || exit 1
   remote_deps_apply prepare || exit 1
   BRANCH="$(wbranch "$(git -C "$WT" rev-parse --abbrev-ref HEAD)")"
-  cg_line="$(python3 "$HERE/../codegraph.py" remote-plan --root "$ROOT" --project "$PROJECT" 2>/dev/null | python3 -c 'import json,sys
+  cg_line="$(python3 "$HERE/../codegraph.py" remote-plan --root "$ROOT" 2>/dev/null | python3 -c 'import json,sys
 try:
     d=json.load(sys.stdin); print(("1" if d.get("enabled") else "0"), d.get("timeout_s") or 300)
 except Exception:

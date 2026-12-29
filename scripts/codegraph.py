@@ -356,14 +356,9 @@ def profile_project(root, env=None):
                 "doc_files": docs, "shell_doc_ratio": round(ratio, 4), "strong_typed_files": strong, "has_topology": topology,
                 "codegraph_bin": cg, "spannercg_bin": sp, "spannercg_endpoint": endpoint, "spannercg_ready": spanner_ready})
     return out
-def remote_repo_key(project):
-    """远端共享 codegraph 缓存目录名：只留 ASCII 字母数字 ._-（按 UTF-8 字节，和 tr 同口径），去掉开头的点/横线。"""
-    raw = str(project or "").encode("utf-8", "surrogateescape")
-    out = "".join(chr(b) if (48 <= b <= 57 or 65 <= b <= 90 or 97 <= b <= 122 or b in (46, 95, 45)) else "-" for b in raw)
-    return out.lstrip(".-") or "project"
-
 def remote_plan(root, project="", env=None):
-    """远端 prepare 的 codegraph 计划：Tier 1/2 且 FAC_REMOTE_CODEGRAPH != off 才按需建远端共享索引。"""
+    """远端 prepare 的 codegraph 计划：Tier 1/2 且 FAC_REMOTE_CODEGRAPH != off 才按需建远端共享索引。
+    project 保留兼容旧调用；远端共享缓存目录名只由 remote.sh 的 REPO_KEY 算一份，Python 侧不再另算。"""
     root = os.path.abspath(root)
     prof = profile_project(root, env)
     mode = (_setting(root, "FAC_REMOTE_CODEGRAPH", env) or "auto").strip().lower()
@@ -373,7 +368,7 @@ def remote_plan(root, project="", env=None):
     reason = "FAC_REMOTE_CODEGRAPH=off" if mode == "off" else ("" if enabled else "项目画像 Tier {}，不建远端索引".format(tier))
     tmo = _positive_float(_machine_cfg("FAC_CODEGRAPH_INIT_TIMEOUT_S", env))
     if tmo is None: tmo = 300.0
-    return {"enabled": enabled, "tier": tier, "mode": mode, "reason": reason, "repo_key": remote_repo_key(project), "timeout_s": tmo}
+    return {"enabled": enabled, "tier": tier, "mode": mode, "reason": reason, "timeout_s": tmo}
 
 def _backend(root, env):
     prof = profile_project(root, env)
