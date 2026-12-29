@@ -561,7 +561,7 @@ PYCG
 chmod +x "$T/fakecg/codegraph"
 RUNRC() { FAC_CODEGRAPH="${CG_MODE:-codegraph}" FAC_CODEGRAPH_BIN="$T/fakecg/codegraph" python3 "$H/scripts/repo-check.py" "$@"; }   # 小仓画像是 Tier 3，auto 下不用图谱，照提示设 FAC_CODEGRAPH=codegraph
 NOCLI() { FAC_CODEGRAPH=codegraph FAC_CODEGRAPH_BIN="$T/fakecg/no-such-codegraph" python3 "$H/scripts/repo-check.py" "$@"; }
-SPY() {  # $1 记哪个后端函数，其余是 repo-check 的参数：和 RUNRC 同一套环境真跑，只是把后端函数收到的 timeout_s 写在 stderr 末行 TIMEOUT_S=
+SPY() {  # $1 记哪个后端函数，其余是 repo-check 的参数：和 RUNRC 同一套环境真跑，只是把后端函数收到的 timeout_s / init_timeout_s 写在 stderr 末行 QUERY_TO= / INIT_TO=
   FAC_CODEGRAPH="${CG_MODE:-codegraph}" FAC_CODEGRAPH_BIN="$T/fakecg/codegraph" python3 - "$H/scripts" "$1" "${@:2}" <<'PYSPY'
 import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -579,7 +579,8 @@ try:
     exec(compile(open(rc, encoding="utf-8").read(), rc, "exec"), {"__name__": "__main__"})
 except SystemExit as e:
     code = e.code if isinstance(e.code, int) else 1
-print("TIMEOUT_S=" + json.dumps(seen.get("timeout_s")), file=sys.stderr)
+print("QUERY_TO=" + json.dumps(seen.get("timeout_s")), file=sys.stderr)
+print("INIT_TO=" + json.dumps(seen.get("init_timeout_s")), file=sys.stderr)
 sys.exit(code)
 PYSPY
 }
@@ -620,7 +621,7 @@ import json, sys
 a = json.load(open(sys.argv[1])); b = json.load(open(sys.argv[2]))
 assert a['graph']['provider'] == 'codegraph' and a['graph']['fresh'] is True, a
 assert b['graph']['synced'] is True and b['graph']['fresh'] is True, b
-assert b['init'] == {'ok': True, 'timeout_s': 120.0, 'error': ''}, b
+assert b['init'] == {'ok': True, 'timeout_s': 300.0, 'error': ''}, b
 PY
 e=$?
 ! has "$(cat "$T/gs.txt")" '按内部仓库查' && ! has "$(cat "$T/gi.txt")" '按内部仓库查' && has "$(cat "$T/gi.txt")" 'synced=True'; f=$?
@@ -637,15 +638,24 @@ PY
 e=$?
 has "$(cat "$T/gi.fail.txt")" 'sync exploded' && has "$(cat "$T/gi.fail.txt")" '图谱索引没有同步成功'; f=$?
 [ $a -ne 0 ] && [ $b -ne 0 ] && [ $e = 0 ] && [ $f = 0 ]; ok "graph-init：sync 超时（FAC_CODEGRAPH_INIT_TIMEOUT_S=0.5）、失败都退 1，JSON 的 init.error 和文本都写明原因" $?
-# 超时：init 默认 120 秒（负向核对：init 沿用 5 秒查询超时，第一条红），FAC_CODEGRAPH_INIT_TIMEOUT_S 优先、其次 FAC_CODEGRAPH_TIMEOUT_S，坏值退回默认不崩；status 仍是 5 秒
+# 超时：init 默认 300 秒（负向核对：init 沿用 5 秒查询超时，第一条红），FAC_CODEGRAPH_INIT_TIMEOUT_S 优先，FAC_CODEGRAPH_TIMEOUT_S 不再影响 init 只影响查询；坏值（abc、0、-3）退回默认不崩；status 仍是 5 秒
 SPY ensure_worktree_index "$G" --graph-init --json > /dev/null 2> "$T/sp1.err"; a=$?
 FAC_CODEGRAPH_INIT_TIMEOUT_S=7 SPY ensure_worktree_index "$G" --graph-init --json > /dev/null 2> "$T/sp2.err"; b=$?
 FAC_CODEGRAPH_TIMEOUT_S=9 SPY ensure_worktree_index "$G" --graph-init --json > /dev/null 2> "$T/sp3.err"; c=$?
 FAC_CODEGRAPH_INIT_TIMEOUT_S=abc FAC_CODEGRAPH_TIMEOUT_S=def SPY ensure_worktree_index "$G" --graph-init --json > "$T/sp4.out" 2> "$T/sp4.err"; d=$?
+FAC_CODEGRAPH_INIT_TIMEOUT_S=0 SPY ensure_worktree_index "$G" --graph-init --json > "$T/sp4z.out" 2> "$T/sp4z.err"; initrc0=$?
+FAC_CODEGRAPH_INIT_TIMEOUT_S=-3 SPY ensure_worktree_index "$G" --graph-init --json > "$T/sp4n.out" 2> "$T/sp4n.err"; initrcneg=$?
 SPY status "$G" --graph-status --json > /dev/null 2> "$T/sp5.err"; e=$?
 FAC_CODEGRAPH_TIMEOUT_S=abc SPY status "$G" --graph-status --json > /dev/null 2> "$T/sp6.err"; f=$?
-has "$(cat "$T/sp1.err")" 'TIMEOUT_S=120.0' && has "$(cat "$T/sp2.err")" 'TIMEOUT_S=7.0' && has "$(cat "$T/sp3.err")" 'TIMEOUT_S=9.0' && has "$(cat "$T/sp4.err")" 'TIMEOUT_S=120.0' && has "$(cat "$T/sp5.err")" 'TIMEOUT_S=5.0' && has "$(cat "$T/sp6.err")" 'TIMEOUT_S=5.0' && ! has "$(cat "$T/sp4.out" "$T/sp4.err")" 'Traceback'; g=$?
-[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $g = 0 ]; ok "超时：--graph-init 默认 120 秒、FAC_CODEGRAPH_INIT_TIMEOUT_S 优先于 FAC_CODEGRAPH_TIMEOUT_S、坏值退回默认不崩；status 仍 5 秒" $?
+python3 - "$T/sp4z.out" "$T/sp4n.out" <<'PY'
+import json, sys
+for p in sys.argv[1:]:
+    d = json.load(open(p))
+    assert d['init']['ok'] is True and d['init']['timeout_s'] == 300.0, (p, d)
+PY
+initjsonrc=$?
+has "$(cat "$T/sp1.err")" 'QUERY_TO=5.0' && has "$(cat "$T/sp1.err")" 'INIT_TO=300.0' && has "$(cat "$T/sp2.err")" 'QUERY_TO=5.0' && has "$(cat "$T/sp2.err")" 'INIT_TO=7.0' && has "$(cat "$T/sp3.err")" 'QUERY_TO=9.0' && has "$(cat "$T/sp3.err")" 'INIT_TO=300.0' && has "$(cat "$T/sp4.err")" 'QUERY_TO=5.0' && has "$(cat "$T/sp4.err")" 'INIT_TO=300.0' && has "$(cat "$T/sp4z.err")" 'QUERY_TO=5.0' && has "$(cat "$T/sp4z.err")" 'INIT_TO=300.0' && has "$(cat "$T/sp4n.err")" 'QUERY_TO=5.0' && has "$(cat "$T/sp4n.err")" 'INIT_TO=300.0' && has "$(cat "$T/sp5.err")" 'QUERY_TO=5.0' && has "$(cat "$T/sp6.err")" 'QUERY_TO=5.0' && ! has "$(cat "$T/sp4.out" "$T/sp4.err" "$T/sp4z.out" "$T/sp4z.err" "$T/sp4n.out" "$T/sp4n.err")" 'Traceback'; g=$?
+[ $a = 0 ] && [ $b = 0 ] && [ $c = 0 ] && [ $d = 0 ] && [ $initrc0 = 0 ] && [ $initrcneg = 0 ] && [ $e = 0 ] && [ $f = 0 ] && [ $initjsonrc = 0 ] && [ $g = 0 ]; ok "超时：--graph-init 默认 300 秒、FAC_CODEGRAPH_INIT_TIMEOUT_S 优先且不回退 FAC_CODEGRAPH_TIMEOUT_S（后者只管查询）、坏值/0/-3 退回默认 300 不崩；status 仍 5 秒" $?
 # FAC_CODEGRAPH=off：三处原因一致（负向核对：原因过 codegraph_brief.graph_meta 被清成空串，中间两条红）
 CG_MODE=off RUNRC "$G" --graph --json > "$T/off.g.json" 2>&1; a=$?
 CG_MODE=off RUNRC "$G" --graph-status --json > "$T/off.s.json" 2>&1; b=$?

@@ -2,7 +2,7 @@
 """Input: 仓库目录（默认当前）；可选 --arch（详细架构耦合体检）、--json（结构化输出）、--graph（并入代码图谱循环依赖）、--graph-status（查询图谱状态）、--graph-init（初始化/同步图谱索引）、-h/--help；可选 .factory/repo-ok（放行：规则名 路径片段 理由）、.factory/private-words（不许公开的词）。
 Output: 每个毛病一行“必须/建议 [规则] ……”；有“必须”就退出 1，不认识的旗标退出 2。--json 输出 findings、arch 与 growth（公开仓转化体检），--graph* 时附 graph 元数据（--graph-init 另附 init：ok / timeout_s / error）。Pos: fac repo 调用。
 只读性：默认体检和 --arch 只读、不联网、不执行项目的脚本。--graph-status 只探测本机图谱 CLI（跑 `<cli> status --json`）；--graph 向图谱后端查循环依赖，索引新鲜时 codegraph.py 会把结果缓存进 <仓库>/_tmp/factory/cg-cache/（目标仓没忽略 _tmp/ 时，这次新写的那份查完就删，不留脏目录）；--graph-init 会在工作树里建/同步 .codegraph/ 索引、写 .git/info/exclude 和 _tmp/factory/cg-cache/ 的锁文件并调用外部 CLI，失败或超时退出 1。"""
-import ast, json, os, posixpath, re, signal, subprocess, sys, urllib.parse
+import ast, json, math, os, posixpath, re, signal, subprocess, sys, urllib.parse
 from collections import Counter
 
 try:
@@ -39,14 +39,16 @@ if '-h' in argv or '--help' in argv:
 root = os.path.abspath(next((a for a in argv if not a.startswith('-')), '.'))
 def run(*a, cwd=root):
     return subprocess.run(a, cwd=cwd, capture_output=True, text=True, errors='replace')
-QUERY_TIMEOUT_S, INIT_TIMEOUT_S = 5.0, 120.0   # 建索引要扫全仓，和 status/cycles 的查询超时分开
+QUERY_TIMEOUT_S, INIT_TIMEOUT_S = 5.0, 300.0   # 建索引要扫全仓，和 status/cycles 的查询超时分开
 def _env_float(keys, default):
-    """按顺序取第一个能解析成数的环境变量；坏值（abc、空）跳过用默认，不抛 Traceback。"""
+    """按顺序取第一个能解析成正有限浮点数的环境变量；坏值（abc、空、<=0、非有限）跳过用默认，不抛 Traceback。"""
     for k in keys:
         try:
-            return float(os.environ.get(k) or '')
+            v = float(os.environ.get(k) or '')
         except (ValueError, TypeError):
             continue
+        if math.isfinite(v) and v > 0:
+            return v
     return default
 _GRAPH_OFF = {'provider': 'none', 'fresh': False, 'complete': False, 'degraded_reason': 'FAC_CODEGRAPH=off'}
 def _graph_backend_state():
@@ -224,11 +226,12 @@ if graph_status:
 
 # --graph-init：初始化/同步图谱索引。没同步成功（失败、超时、被关掉、没装 CLI）退 1，原因写在文本和 JSON 里，不藏进 degraded_reason 退 0
 if graph_init:
-    _timeout = _env_float(('FAC_CODEGRAPH_INIT_TIMEOUT_S', 'FAC_CODEGRAPH_TIMEOUT_S'), INIT_TIMEOUT_S)
+    _timeout = _env_float(('FAC_CODEGRAPH_INIT_TIMEOUT_S',), INIT_TIMEOUT_S)
+    _query_timeout = _env_float(('FAC_CODEGRAPH_TIMEOUT_S',), QUERY_TIMEOUT_S)
     _res = _graph_backend_state()
     if _res is None:
         try:
-            _res = _codegraph_mod.ensure_worktree_index(root, root, timeout_s=_timeout, auto_init=True, env=None)
+            _res = _codegraph_mod.ensure_worktree_index(root, root, timeout_s=_query_timeout, auto_init=True, force_init=True, init_timeout_s=_timeout, env=None)
         except Exception as _e:
             _res = dict(_GRAPH_OFF, degraded_reason=str(_e))
     _why = '' if _res.get('synced') is True and _res.get('ok') is not False else (_res.get('degraded_reason') or '图谱索引没有同步成功')

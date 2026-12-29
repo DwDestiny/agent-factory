@@ -31,7 +31,7 @@ fac repo
 ## 写在哪
 
 - 项目 `.factory/config`：`FAC_CODEGRAPH`、`FAC_CODEGRAPH_AUTO_INIT`（`on`/`off`）、`FAC_CODEGRAPH_DEPTH`（1 到 5，默认 2）、`FAC_CODEGRAPH_BRIEF`（`on`/`off`）。
-- 本机 `~/.config/factory/config`：`FAC_CODEGRAPH_BIN`、`FAC_CODEGRAPH_TIMEOUT_S` 和 `FAC_SPANNERCG_BIN`、`FAC_SPANNERCG_ENDPOINT`、`FAC_SPANNERCG_PROJECT`、`FAC_SPANNERCG_INSTANCE`、`FAC_SPANNERCG_DATABASE`。端点、项目号只认本机这份，写进项目配置无效并告警。
+- 本机 `~/.config/factory/config`：`FAC_CODEGRAPH_BIN`、`FAC_CODEGRAPH_TIMEOUT_S`、`FAC_CODEGRAPH_INIT_TIMEOUT_S`（首次建库与紧随首轮 sync 的独立超时，默认 300 秒）和 `FAC_SPANNERCG_BIN`、`FAC_SPANNERCG_ENDPOINT`、`FAC_SPANNERCG_PROJECT`、`FAC_SPANNERCG_INSTANCE`、`FAC_SPANNERCG_DATABASE`。本机这份的键（端点、项目号、init 超时等）写进项目配置无效并告警；`FAC_CODEGRAPH_INIT_TIMEOUT_S` 只认环境变量与本机配置，日常查询超时仍由 `FAC_CODEGRAPH_TIMEOUT_S` 管。
 
 ```ini
 # .factory/config（跟仓库走）
@@ -42,6 +42,7 @@ FAC_CODEGRAPH_DEPTH=2
 ```ini
 # ~/.config/factory/config（不进仓库，不写密钥）
 FAC_CODEGRAPH_TIMEOUT_S=5
+FAC_CODEGRAPH_INIT_TIMEOUT_S=300
 FAC_SPANNERCG_ENDPOINT=localhost:9010
 ```
 
@@ -57,4 +58,4 @@ fac fulltest      # 分级链路按图谱入边只升不降
 
 ## 本机全局配置（一次授权）
 
-用户授权后运行 `fac start --setup-codegraph`：安装 CLI → `codegraph install -y` 接入全局 MCP → 原子写 `<FAC_HOME>/codegraph-configured`；Tier 1/2 仓额外跑 `codegraph init -y --local-only .`。暂不用运行 `fac start --decline-codegraph`（写 `codegraph-declined`，本机全局不再提示）。
+用户授权后运行 `fac start --setup-codegraph`：安装 CLI → `codegraph install -y` 接入全局 MCP → 原子写 `<FAC_HOME>/codegraph-configured`；Tier 1/2 仓额外跑 `codegraph init -y --local-only .`。读取 `bin:` 时强制绝对路径与普通可执行文件校验，并拒绝 `/proc/self`、`/proc/thread-self`、`/proc/<pid>/cwd` 等动态 cwd 语义路径（含前导 `//` 归一化与任意中间目录软链接逐跳）。暂不用运行 `fac start --decline-codegraph`（写 `codegraph-declined`，本机全局不再提示）。
