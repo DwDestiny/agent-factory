@@ -897,7 +897,7 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 
 1. **新提 `新109`/`新110` 与当场去向**：
    - **`新109`（等待/超时计时键含动态数字或永久判定用 `any` 导致永不叫醒）**：`W1-H`（`8d4e9023`）已在返工改 `all` 且永久/瞬态 `stuck_key` 去动态负载数字并通过验收，待随 Batch 2B 合入。
-   - **`新110`（任务书注入不存在的 `fac ui grab` 且自检锁死错串）**：`W1-H` 已改注入 `fac ui shots --list ... --out ...` 并先真跑 `--help` 核参过验；后续在 `.factory/brief-check.sh` 与 `ctl` 补“注入命令真跑 `--help` 核存在”。
+   - **`新110`（任务书注入不存在的 ui grab 错子命令且自检锁死错串）**：`W1-H` 已改注入 `fac ui shots --list ... --out ...` 并先真跑 `--help` 核参过验；后续在 `.factory/brief-check.sh` 与 `ctl` 补“注入命令真跑 `--help` 核存在”。
 2. **老类拦截闭环与 0.16 收口去向**：
    - **已在在途切片修净**：`新6`（`brief_context._redact` 补 `glpat-`/`sk_live_`/`ok_live_`/PEM，`W1-H`）、`新15`（`skill_sync` 封闭直调 `_scan_bytes` 不吃 allow/行内标记，`W2-B`）、`新7`（`_rm_tree` 先判 `islink` 再 `chmod`，`W2-B`）、`新18`/`新17`/`新16`/`新5`（`enginefault` 复用 `_billing_hit`、`placing` 统一 `target_label`、`health_score` 真实 `fail_kind` + 独立 6h 窗 + 锚定高分带传递排序、`codegraph` 统一 `REPO_KEY` 与 `fac-path.sh`、`codegraph.sh` `source run.env` 抗中文 TMPDIR，`W1-B`/`W2-D`/`W2-A` 分别随 Batch 2A/2B 合入）。
    - **随 `0.16.0` 发版文档切片一次补齐（`新21`）**：同步更新 `.agents/skills/verify-factory/features/` 中 `accept-verdict.md`、`remote-lifecycle.md`、`codegraph.md`、`health-score.md`、`cli-health.md`、`prose-gates.md`、`dispatch-room.md`。
