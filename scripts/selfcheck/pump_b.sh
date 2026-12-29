@@ -791,6 +791,152 @@ case "$arauto_out" in *ARAUTOOK*) arauto_ok=0;; (*) arauto_ok=1;; esac
 [ "$arauto_rc$arauto_ok" = 00 ] || { echo "--53 FAC_AUTO_REWORK 五道护栏--"; printf '%s\n' "$arauto_out" | tail -45; }
 ok "FAC_AUTO_REWORK 默认 2 轮与五道硬护栏：0|1|2 解析/钳位/非法告警；默认 2 轮内不同错自动入队、到顶/同错两轮/BLOCKED/ENV/判不了/敏感领域/扩地盘/删断言任一停并升级主控 AI；events.jsonl 审计；返工书锁原地盘禁删断言且交卷照跑审查+验收+CI；显式 =0 保持手动返工" $(( arauto_rc | arauto_ok ))
 
+# 53b. 返工护栏边界回归 F1–F4：
+#     F1 护栏② 明确拒绝 step.block=True 与阻断级 severity（阻断/blocker/critical/high，无敏感词也拦）并升级主控；局部[中] block=False 局部单测失败允许自动返工；
+#     F2 护栏③ 失败指纹只取 status==FAIL 的步骤，同一失败在 CI=SKIP 与 CI=PASS 两轮算出完全一致的 fail_sig，第 2 轮同错立刻触发护栏③升级主控；
+#     F3 护栏⑤ 模拟主控 >30 分钟未读，自动返工/升级审计仍直接原子落盘 .factory/pump/events.jsonl（统一 JSON 行），绝不落进 events.pending.json；
+#     F4 护栏④ 真实临时 git 仓工作树最近提交 diff：测试文件净删 assert/用例行（失败文本不含删测试/断言字样）或新增 skip 标记立刻拦停升级主控；只改实现文件未删断言放行；无工作树/非 git/无 HEAD^ 安全跳过
+#     （负向核对：护栏② 不看 block/severity、护栏③ 把 PASS/SKIP 算进签名、护栏⑤ 走 append_event 落 pending、护栏④ 不看真实 diff，对应断言各红）
+arfix_out="$(python3 - "$H" "$T" <<'PYARFIX' 2>&1
+import json, os, shutil, subprocess, sys, tempfile, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump_rework, wakes
+root = tempfile.mkdtemp(dir=os.path.abspath(T))
+try:
+    os.environ.pop("FAC_AUTO_REWORK", None)
+    # F1：阻断级 severity（无敏感词）与 block=True 一律拦停升级主控
+    for sev in ("阻断", "blocker", "critical", "high", "HIGH"):
+        ok, why = pump_rework.check_auto_rework(
+            max_rounds=2, rounds=0, statuses=["FAIL"],
+            findings=[{"severity": sev, "where": "src/a.py:1", "what": "核心逻辑错误"}], audit=False)
+        assert not ok and "护栏②" in why and "主控" in why and "技术决策" in why, (sev, ok, why)
+    plan_blk = {"steps": {"审查": {"status": "FAIL", "block": True,
+        "findings": [{"severity": "中", "where": "src/a.py:1", "what": "核心逻辑错误"}]}}}
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, plan=plan_blk, audit=False)
+    assert not ok and "护栏②" in why and "block" in why and "主控" in why, (ok, why)
+    # F1 正向：局部 [中]、block=False 的局部单测失败允许自动返工
+    plan_ok = {"steps": {"审查": {"status": "FAIL", "block": False,
+        "findings": [{"severity": "中", "where": "tests/test_a.py:3", "what": "局部单测断言失败", "expect": "改对"}]}}}
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, plan=plan_ok, audit=False)
+    assert ok and "五道护栏通过" in why, (ok, why)
+
+    # F2：只取 FAIL 步骤；CI=SKIP 与 CI=PASS 两轮同一审查失败 fail_sig 严格一致，第 2 轮立刻触发护栏③
+    def plan_ci(ci_status):
+        return {"steps": {
+            "审查": {"status": "FAIL", "block": False,
+                     "findings": [{"severity": "中", "where": "tests/test_a.py:12", "what": "局部断言失败", "expect": "改对"}]},
+            "验收": {"status": "PASS"},
+            "CI": {"status": ci_status},
+        }}
+    sig_skip = pump_rework.fail_signature(plan=plan_ci("SKIP"))
+    sig_pass = pump_rework.fail_signature(plan=plan_ci("PASS"))
+    assert sig_skip and sig_skip == sig_pass, (sig_skip, sig_pass)
+    assert pump_rework.fail_signature(findings=["同一局部失败"], statuses=["FAIL", "SKIP"]) == \
+           pump_rework.fail_signature(findings=["同一局部失败"], statuses=["FAIL", "PASS"])
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=1, plan=plan_ci("PASS"),
+                                            last_fail_sig=sig_skip, fail_sig=sig_pass, audit=False)
+    assert not ok and "护栏③" in why and "同错连犯两轮" in why and "主控" in why and "换层" in why, (ok, why)
+    sig_other = pump_rework.fail_signature(findings=["另一处局部失败"])
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=1, plan=plan_ci("PASS"),
+                                            last_fail_sig=sig_skip, fail_sig=sig_other, audit=False)
+    assert ok, (ok, why)
+
+    # F3：主控 >30 分钟未读，自动返工/升级审计仍落 events.jsonl，不落 events.pending.json
+    f3 = tempfile.mkdtemp(dir=os.path.abspath(T))
+    try:
+        os.makedirs(os.path.join(f3, ".factory", "pump"), exist_ok=True)
+        rp = os.path.join(f3, ".factory", "pump", "events.read")
+        open(rp, "w", encoding="utf-8").write("0\n")
+        old = time.time() - 7200
+        os.utime(rp, (old, old))
+        assert wakes.reader_absent(f3) is True, "夹具要先真的进主控 >30 分钟未读场景"
+        ok, why = pump_rework.check_auto_rework(
+            root=f3, thing="f3ok", max_rounds=2, rounds=0, statuses=["FAIL"],
+            findings=[{"severity": "中", "where": "tests/a.py:1", "what": "局部失败"}])
+        assert ok, why
+        ok, why = pump_rework.check_auto_rework(
+            root=f3, thing="f3bad", max_rounds=2, rounds=0, statuses=["FAIL"],
+            findings=[{"severity": "阻断", "where": "src/a.py:1", "what": "核心逻辑错误"}])
+        assert not ok and "护栏②" in why, (ok, why)
+        evp = os.path.join(f3, ".factory", "pump", "events.jsonl")
+        pend = os.path.join(f3, ".factory", "pump", "events.pending.json")
+        assert os.path.isfile(evp), "events.jsonl 没落盘"
+        assert not os.path.exists(pend), "审计被分流进 events.pending.json"
+        rows = [json.loads(x) for x in open(evp, encoding="utf-8").read().splitlines() if x.strip()]
+        assert len(rows) == 2, rows
+        assert any(r.get("reason") == "自动返工" and "f3ok" in str(r.get("action")) for r in rows), rows
+        assert any(r.get("reason") == "自动返工升级" and "f3bad" in str(r.get("action"))
+                   and "主控技术决策" in str(r.get("action")) for r in rows), rows
+        keys = ("id", "t", "job", "reason", "action", "state", "thing", "cat", "level", "snap", "count", "last")
+        for r in rows:
+            assert all(k in r for k in keys), r
+    finally:
+        shutil.rmtree(f3, ignore_errors=True)
+
+    # F4：真实临时 git 仓里构造返工提交，检查工作树最近提交 diff
+    def git(*a, cwd=None):
+        return subprocess.run(["git", "-C", cwd or root, "-c", "user.name=t", "-c", "user.email=t@t"] + list(a),
+                              capture_output=True, text=True)
+    git("init", "-q")
+    os.makedirs(os.path.join(root, "tests")); os.makedirs(os.path.join(root, "src"))
+    open(os.path.join(root, "tests", "test_a.py"), "w", encoding="utf-8").write(
+        "def test_ok():\n    assert 1 == 1\n    assert 2 == 2\n")
+    open(os.path.join(root, "src", "app.py"), "w", encoding="utf-8").write("x = 1\n")
+    git("add", "-A"); git("commit", "-qm", "init")
+    def wt_for(name):
+        wt = os.path.join(root, "_tmp", "wt-" + name)
+        os.makedirs(os.path.dirname(wt), exist_ok=True)
+        r = git("worktree", "add", "-q", "-b", "factory/" + name, wt, "HEAD")
+        assert r.returncode == 0, r.stderr
+        return wt
+    # 无工作树 / 非 git 工作树 / 没有上一提交（无返工提交）：安全跳过并放行
+    ok, why = pump_rework.check_auto_rework(root=root, thing="f4nowt", max_rounds=2, rounds=0,
+                                            statuses=["FAIL"], findings=["tests/test_a.py:1 局部单测失败"])
+    assert ok, ("无工作树应安全跳过", ok, why)
+    os.makedirs(os.path.join(root, "_tmp", "wt-f4nogit"), exist_ok=True)
+    ok, why = pump_rework.check_auto_rework(root=root, thing="f4nogit", max_rounds=2, rounds=0,
+                                            statuses=["FAIL"], findings=["tests/test_a.py:1 局部单测失败"])
+    assert ok, ("非 git 工作树应安全跳过", ok, why)
+    wt0 = wt_for("f4empty")
+    ok, why = pump_rework.check_auto_rework(root=root, thing="f4empty", max_rounds=2, rounds=0,
+                                            statuses=["FAIL"], findings=["tests/test_a.py:1 局部单测失败"])
+    assert ok, ("没有上一提交应安全跳过", ok, why)
+    # 负向：返工提交删除测试文件里的 assert 行（失败文本不含删测试/断言字样）→ 护栏④拦停并升级主控
+    wtd = wt_for("f4del")
+    open(os.path.join(wtd, "tests", "test_a.py"), "w", encoding="utf-8").write(
+        "def test_ok():\n    assert 1 == 1\n")
+    git("add", "-A", cwd=wtd); git("commit", "-qm", "返工", cwd=wtd)
+    ok, why = pump_rework.check_auto_rework(root=root, thing="f4del", max_rounds=2, rounds=0,
+                                            statuses=["FAIL"], findings=["tests/test_a.py:1 局部单测失败"])
+    assert not ok and "护栏④" in why and "主控" in why and "技术决策" in why, (ok, why)
+    ev4 = open(os.path.join(root, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+    assert "自动返工升级" in ev4 and "f4del" in ev4 and "主控技术决策" in ev4, ev4
+    # 正向：返工提交只改实现文件、未删断言 → 放行
+    wti = wt_for("f4impl")
+    open(os.path.join(wti, "src", "app.py"), "w", encoding="utf-8").write("x = 2\n")
+    git("add", "-A", cwd=wti); git("commit", "-qm", "返工改实现", cwd=wti)
+    ok, why = pump_rework.check_auto_rework(root=root, thing="f4impl", max_rounds=2, rounds=0,
+                                            statuses=["FAIL"], findings=["src/app.py:1 局部单测失败"])
+    assert ok, ("只改实现文件应放行", ok, why)
+    # 负向：返工提交在测试文件新增 skip/xfail 标记 → 护栏④拦停并升级主控
+    wts = wt_for("f4skip")
+    open(os.path.join(wts, "tests", "test_a.py"), "w", encoding="utf-8").write(
+        "import pytest\n@pytest.mark.skip\ndef test_ok():\n    assert 1 == 1\n    assert 2 == 2\n")
+    git("add", "-A", cwd=wts); git("commit", "-qm", "返工加跳过", cwd=wts)
+    ok, why = pump_rework.check_auto_rework(root=root, thing="f4skip", max_rounds=2, rounds=0,
+                                            statuses=["FAIL"], findings=["tests/test_a.py:1 局部单测失败"])
+    assert not ok and "护栏④" in why and "跳过" in why and "主控" in why, (ok, why)
+    print("ARFIXOK")
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYARFIX
+)"
+arfix_rc=$?
+case "$arfix_out" in *ARFIXOK*) arfix_ok=0;; (*) arfix_ok=1;; esac
+[ "$arfix_rc$arfix_ok" = 00 ] || { echo "--53b 返工护栏 F1–F4 边界回归--"; printf '%s\n' "$arfix_out" | tail -45; }
+ok "返工护栏边界 F1–F4：阻断级/block=True 拦停升级、局部[中]放行；失败指纹忽略 PASS/SKIP 同错两轮触发护栏③；主控 >30 分钟未读审计仍落 events.jsonl 不落 pending；真实 git diff 净删断言/新增 skip 拦停升级、只改实现放行、无工作树/非 git/无返工提交安全跳过" $(( arfix_rc | arfix_ok ))
+
 # 54. 队列目录没有 brief.md：真空壳目录过了安全宽限（FAC_EMPTY_QUEUE_GRACE_S，缺省 5 秒）scan_queue 才 os.rmdir、不告警，宽限以内刚建出来的空目录不动
 #     （防撞 queue_add 的 makedirs → os.replace）；里面还有文件的一个不删、也不生成“缺任务书 brief.md”错误行——基线 e577bc76 就是这样：
 #     fac proto 带 externalRef 派过的活出队后只剩 meta.json，报成缺任务书会让常驻泵误叫醒退出、不再收作者结果、不排审验；

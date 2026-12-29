@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -27,6 +28,10 @@ SENSITIVE_RE = re.compile(
 TEST_DELETE_RE = re.compile(
     r"(删|删除|去掉|弱化|清掉).{0,10}(测试|断言)|(测试|断言).{0,10}(删|去掉|弱化|清掉)|"
     r"(delete|remove|drop|skip).{0,16}(test|assert)|pytest\.skip|unittest\.skip|\bxit\(", re.I)
+BLOCK_SEVERITIES = ("阻断", "blocker", "critical", "high")
+TEST_ASSERT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:assert\w*|ok\s|chk\b|expect\s*\(|def\s+test_|it\s*\(|test\s*\()")
+TEST_SKIP_RE = re.compile(r"skip|xfail|@pytest\.mark\.skip|it\.skip|test\.skip", re.I)
 
 
 def auto_rework_rounds(raw=None):
@@ -133,23 +138,49 @@ def _norm_sig_line(s):
     return s
 
 
+def _fail_rows_from_plan(plan):
+    """只取 status == FAIL 的步骤及其失败问题/位置；PASS/SKIP/BLOCKED 等步骤完全不参与指纹。"""
+    rows, fail_statuses = [], []
+    if not isinstance(plan, dict):
+        return rows, fail_statuses
+    steps = plan.get("steps") if isinstance(plan.get("steps"), dict) else {}
+    for _name, x in steps.items():
+        if not isinstance(x, dict):
+            continue
+        if str(x.get("status") or "").upper() != "FAIL":
+            continue
+        fail_statuses.append("FAIL")
+        for f in _as_list(x.get("findings")):
+            if isinstance(f, dict):
+                rows.append(" ".join(str(f.get(k) or "") for k in ("severity", "where", "what", "expect")))
+            elif f:
+                rows.append(str(f))
+        for pr in _as_list(x.get("problems")):
+            if pr:
+                rows.append(str(pr))
+        if x.get("why"):
+            rows.append(str(x.get("why")))
+    return rows, fail_statuses
+
+
 def fail_signature(plan=None, findings=None, problems=None, statuses=None):
-    """失败指纹：只看失败的问题/断言/状态，归一空白大小写，用来发现同错连犯两轮。"""
-    rows, pstatuses, _files, _terr = _plan_rows(plan)
+    """失败指纹：只纳入 status == FAIL 的步骤及其标准化失败问题/位置指纹，归一空白大小写；
+    PASS/SKIP 等非失败步骤彻底忽略，保证同一失败在不同 CI 状态或轮次下指纹严格一致。"""
+    rows, fail_statuses = _fail_rows_from_plan(plan)
     if findings is not None:
         rows = _as_list(findings) + _as_list(problems)
     elif problems is not None:
         rows = _as_list(problems)
     if statuses is not None:
-        pstatuses = _as_list(statuses)
+        fail_statuses = [str(s) for s in _as_list(statuses) if str(s).strip().upper() == "FAIL"]
     bits = []
     for x in rows:
         if isinstance(x, dict):
             bits.append(_norm_sig_line(" ".join(str(x.get(k) or "") for k in ("severity", "where", "what", "expect"))))
         else:
             bits.append(_norm_sig_line(x))
-    for x in pstatuses:
-        bits.append(_norm_sig_line(x))
+    if fail_statuses:
+        bits.append("fail")
     bits = sorted({b for b in bits if b})
     if not bits:
         return ""
@@ -200,14 +231,232 @@ def _in_territory(path, territory):
 
 
 def _audit(root, st, thing, reason, action):
+    """自动返工派发/护栏升级审计：直接原子追加到 <root>/.factory/pump/events.jsonl，
+    不因主控未读被 wakes.append_event 分流到 events.pending.json；统一 JSON 行结构。"""
     if not root:
         return
     try:
         import wakes
-        # 审计用项目级事件（job 留空），不会被同一件活后面的叫醒顶掉；活名写在 action 里
-        wakes.append_event(root, st if isinstance(st, dict) else {}, "", reason, action)
+        try:
+            import placing
+            reason = placing.safe_text(reason)
+            action = placing.safe_text(action)
+        except Exception:
+            pass
+        path = wakes.events_path(root)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with wakes.event_lock(root):
+            now = time.time()
+            ps = wakes.ProjectState(root, now=now)
+            snap = ps.snapshot("")
+            stx = st if isinstance(st, dict) else None
+            ev_probe = {"reason": reason, "action": action}
+            row = {"id": wakes.next_event_id(root, stx), "t": wakes.iso(now), "job": "",
+                   "reason": reason, "action": action, "state": snap.get("phase", ""),
+                   "thing": "", "cat": wakes.cat_of(ev_probe), "level": wakes.level_of(ev_probe),
+                   "snap": snap, "count": 1, "last": wakes.iso(now)}
+            line = wakes.dumps_row(row) + "\n"
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.write(fd, line.encode("utf-8"))
+            finally:
+                os.close(fd)
+            if stx is not None:
+                try:
+                    stx["ev_next"] = max(int(stx.get("ev_next", 1) or 1), int(row["id"]) + 1)
+                except (TypeError, ValueError):
+                    stx["ev_next"] = int(row["id"]) + 1
+        return
     except Exception:
         pass
+    # 兜底：wakes 不可用时也把同结构的一行直接追加进 events.jsonl，绝不落 events.pending.json
+    try:
+        path = os.path.join(root, ".factory", "pump", "events.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        now = time.time()
+        iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        row = {"id": 1, "t": iso, "job": "", "reason": reason, "action": action, "state": "", "thing": "",
+               "cat": "decide", "level": "notify", "snap": {}, "count": 1, "last": iso}
+        line = json.dumps(row, ensure_ascii=False) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
+
+
+def _blocker_detail(plan=None, findings=None, problems=None, kwargs=None):
+    """护栏②：步骤 block=True 或任意 finding/problem 属阻断级（阻断/blocker/critical/high）。"""
+    if isinstance(kwargs, dict) and kwargs.get("block") is True:
+        return "block=True"
+    steps = {}
+    if isinstance(plan, dict):
+        if plan.get("block") is True:
+            return "plan.block=True"
+        if isinstance(plan.get("steps"), dict):
+            steps = plan["steps"]
+    for name, x in steps.items():
+        if isinstance(x, dict) and x.get("block") is True:
+            return "步骤 {} 的 block=True".format(name)
+
+    def sev_of(x):
+        if isinstance(x, dict):
+            return str(x.get("severity") or "").strip()
+        s = str(x or "").strip()
+        m = re.match(r"^(?:[-*]\s*)?[\[【]?([^\]】\s:：,，]{1,20})[\]】]?", s)
+        return m.group(1).strip() if m else ""
+
+    cands = [("finding", x) for x in _as_list(findings)]
+    cands += [("problem", x) for x in _as_list(problems)]
+    for name, x in steps.items():
+        if isinstance(x, dict):
+            cands += [("步骤 {} finding".format(name), f) for f in _as_list(x.get("findings"))]
+            cands += [("步骤 {} problem".format(name), pr) for pr in _as_list(x.get("problems"))]
+    for src, x in cands:
+        sev = sev_of(x)
+        if sev and sev.lower() in BLOCK_SEVERITIES:
+            return "{} severity={}".format(src, sev)
+    return ""
+
+
+def _worktree_path(root, thing, plan=None, st=None, kwargs=None):
+    """找到这次返工对应的工作树：显式 worktree/wt 参数、状态里的 inflight、任务书头部声明，最后回落 _tmp/wt-<活名>。"""
+    thing = str(thing or "")
+    if not thing and isinstance(plan, dict):
+        thing = str(plan.get("author_job") or "")
+
+    def resolve(v):
+        v = str(v or "").strip()
+        if not v:
+            return ""
+        if os.path.isabs(v) or not root:
+            return v
+        return os.path.join(root, v)
+
+    kw = kwargs if isinstance(kwargs, dict) else {}
+    for k in ("worktree", "wt"):
+        p = resolve(kw.get(k))
+        if p:
+            return p
+    if isinstance(plan, dict):
+        for k in ("worktree", "wt"):
+            p = resolve(plan.get(k))
+            if p:
+                return p
+    if isinstance(st, dict):
+        inf = st.get("inflight") if isinstance(st.get("inflight"), dict) else {}
+        keys = [thing] if thing else []
+        if isinstance(plan, dict) and plan.get("author_job"):
+            keys.append(str(plan.get("author_job")))
+        for k in keys:
+            x = inf.get(k)
+            if isinstance(x, dict):
+                p = resolve(x.get("worktree"))
+                if p:
+                    return p
+    if not root or not thing:
+        return ""
+    default = os.path.join(root, "_tmp", "wt-" + thing)
+    declared = ""
+    for fn in (os.path.join(root, "_tmp", "factory", thing, "brief.run.md"),
+               os.path.join(root, "_tmp", "factory", thing, "brief.md"),
+               os.path.join(root, ".factory", "queue", thing, "brief.md")):
+        try:
+            if not os.path.isfile(fn):
+                continue
+            with open(fn, encoding="utf-8", errors="replace") as fh:
+                for line in fh.read().splitlines()[:80]:
+                    if not line.strip() or line.lstrip().startswith("#"):
+                        break
+                    if line.startswith("工作树："):
+                        declared = line[len("工作树："):].strip()
+                        break
+            if declared:
+                break
+        except OSError:
+            break
+    if declared:
+        p = resolve(declared)
+        try:
+            real_root = os.path.realpath(root)
+            real = os.path.realpath(p)
+            rel = os.path.relpath(real, real_root)
+            if rel != os.curdir and not rel.startswith(".." + os.sep) and rel != ".." and not os.path.isabs(rel) and os.path.isdir(real):
+                return p
+        except (OSError, ValueError):
+            pass
+    return default
+
+
+def _is_test_path(path):
+    p = str(path or "").replace("\\", "/").lstrip("./")
+    if not p:
+        return False
+    low = p.lower()
+    if low.startswith("scripts/selfcheck/"):
+        return True
+    if "test" in low or "spec" in low:
+        return True
+    base = low.rsplit("/", 1)[-1]
+    return fnmatch.fnmatch(base, "*_test.*") or fnmatch.fnmatch(base, "*.test.*") or fnmatch.fnmatch(base, "*.spec.*")
+
+
+def _test_diff_violation(wt):
+    """护栏④真实 diff：检查工作树最近提交（HEAD^...HEAD）里测试文件是否净删断言/用例行或新增跳过标记。
+    工作树不存在、不是 git 仓、没有上一提交（无返工提交）都安全跳过返回空串。"""
+    if not wt or not os.path.isdir(wt):
+        return ""
+
+    def git(*args):
+        try:
+            return subprocess.run(["git", "-C", wt, "-c", "core.quotepath=false"] + list(args),
+                                  capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+
+    p = git("rev-parse", "--is-inside-work-tree")
+    if not p or p.returncode != 0 or (p.stdout or "").strip() != "true":
+        return ""
+    p = git("rev-parse", "--verify", "HEAD^")
+    if not p or p.returncode != 0:
+        return ""
+    p = git("diff", "--name-only", "-z", "HEAD^...HEAD")
+    if not p or p.returncode != 0:
+        return ""
+    names = [x for x in (p.stdout or "").split("\0") if x]
+    test_names = [x for x in names if _is_test_path(x)]
+    if not test_names:
+        return ""
+    deleted_total = added_total = 0
+    skip_hits = []
+    for name in test_names:
+        d = git("diff", "--no-color", "--unified=0", "HEAD^...HEAD", "--", name)
+        if not d or d.returncode != 0:
+            continue
+        in_hunk = False
+        for line in (d.stdout or "").splitlines():
+            if line.startswith("@@"):
+                in_hunk = True
+                continue
+            if not in_hunk:
+                continue
+            if line.startswith("+"):
+                body = line[1:]
+                if TEST_SKIP_RE.search(body):
+                    skip_hits.append("{}:{}".format(name, body.strip()[:80]))
+                if TEST_ASSERT_RE.search(body):
+                    added_total += 1
+            elif line.startswith("-"):
+                body = line[1:]
+                if TEST_ASSERT_RE.search(body):
+                    deleted_total += 1
+    if skip_hits:
+        return "测试文件新增跳过标记（{}）".format("；".join(skip_hits[:3]))
+    if deleted_total > added_total:
+        return "测试文件净删断言/用例行（删 {} 行 > 增 {} 行）".format(deleted_total, added_total)
+    return ""
 
 
 class AutoReworkDecision(tuple):
@@ -240,9 +489,10 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
                       files=None, raw=None, audit=True, **kwargs):
     """五道硬护栏，返回 AutoReworkDecision(ok, reason)。任一不满足立即停自动返工并升级主控 AI 技术决策：
     ① 轮次 < max_rounds 且仅含明确 FAIL（含 BLOCKED/ENV/判不了一律叫主控）；
-    ② 仅限局部单测/lint/类型/代码小缺陷，findings 触及契约/接口协议/.factory/goal.md/schema/扩地盘越界/外部凭据/安全权限一律叫主控；
-    ③ 对比上轮失败指纹 last_fail_sig，同错连犯两轮立刻叫主控换层；
-    ④ 锁死原地盘、禁删测试断言；
+    ② 仅限局部单测/lint/类型/代码小缺陷；步骤 block=True 或 finding severity 属阻断级（阻断/blocker/critical/high），
+       或 findings 触及契约/接口协议/.factory/goal.md/schema/扩地盘越界/外部凭据/安全权限，一律叫主控；
+    ③ 对比上轮失败指纹 last_fail_sig（只取 FAIL 步骤，忽略 PASS/SKIP），同错连犯两轮立刻叫主控换层；
+    ④ 锁死原地盘、禁删测试断言（含工作树最近提交真实 diff 的净删断言/新增 skip 检查）；
     ⑤ 记 events.jsonl 审计，交卷后照跑全套跨家审查+验收+CI。"""
     # 参数兼容：也认 round_no/round 与把 plan 当第一个位置参数
     if isinstance(root, dict) and plan is None:
@@ -252,6 +502,7 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
     if "round" in kwargs and not rounds:
         rounds = kwargs.get("round")
     rows, pstatuses, pfiles, pterr = _plan_rows(plan)
+    raw_findings, raw_problems, raw_statuses = findings, problems, statuses
     if findings is None:
         findings = rows
     if problems is None:
@@ -294,7 +545,11 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
     elif status_vals and not any(s.upper() == "FAIL" for s in status_vals) and not findings and not problems:
         deny = "护栏①：没有明确 FAIL，停止自动返工，升级主控 AI 做技术决策"
 
-    # ② 仅限局部单测/lint/类型/代码小缺陷；敏感领域一律叫主控
+    # ② 仅限局部单测/lint/类型/代码小缺陷；阻断级/敏感领域一律叫主控
+    if not deny:
+        bd = _blocker_detail(plan=plan, findings=raw_findings, problems=raw_problems, kwargs=kwargs)
+        if bd:
+            deny = "护栏②：{}，属阻断级非局部缺陷，停止自动返工，升级主控 AI 做技术决策".format(bd)
     if not deny:
         m = SENSITIVE_RE.search(all_text)
         if m:
@@ -306,7 +561,7 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
 
     # ③ 同错连犯两轮（失败指纹）
     if not deny:
-        cur_sig = fail_sig if fail_sig is not None else fail_signature(plan=plan, findings=findings, problems=problems, statuses=statuses)
+        cur_sig = fail_sig if fail_sig is not None else fail_signature(plan=plan, findings=raw_findings, problems=raw_problems, statuses=raw_statuses)
         prev = last_fail_sig if last_fail_sig else stored_last_fail_sig(st, thing)
         if prev and cur_sig and str(prev) == str(cur_sig):
             deny = "护栏③：同错连犯两轮（失败指纹 {} 一致），立刻停止自动返工、升级主控 AI 换层/改方案".format(str(cur_sig)[:12])
@@ -321,6 +576,11 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
         m = TEST_DELETE_RE.search(all_text)
         if m:
             deny = "护栏④：问题涉及删除或弱化测试断言（{}），违反锁死原地盘与禁删测试断言，停止自动返工，升级主控 AI".format(m.group(0))
+    if not deny:
+        wt = _worktree_path(root, thing, plan=plan, st=st, kwargs=kwargs)
+        bad = _test_diff_violation(wt)
+        if bad:
+            deny = "护栏④：返工最近提交{}，违反锁死原地盘与禁删测试断言，停止自动返工，升级主控 AI 做技术决策".format(bad)
 
     ok = not deny
     if ok:
