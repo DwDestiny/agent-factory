@@ -590,15 +590,18 @@ case "$ciarc_out" in *CIARCHOK*) ciarc_ok=0;; (*) ciarc_ok=1;; esac
 [ "$ciarc_rc$ciarc_ok" = 00 ] || { echo "--52 CI 归档收口--"; printf '%s\n' "$ciarc_out" | tail -30; }
 ok "CI 归档收口：第二轮中途打断后顶层 stdout 是本轮占位且归档日志路径真实存在，六件同批归档、归档 result.json 不留 out-ci/ci.log/check.log 悬空指针" $(( ciarc_rc | ciarc_ok ))
 
-# 53. FAC_AUTO_REWORK：on/1/true 开、off/0/false/空关；=1 自动返工严格一轮，未改任务书不二次自动返工；
-#     主控改过任务书重派的作者轮收活时清掉旧 auto_rework 标记、恢复 plan.auto 资格；=0 恒不自动入队；
-#     自动入队那行日志说的是实际生效的值（命令行带的 1、项目配置写的 true），不再写死 =on
-#     （负向核对：conclude 的日志改回写死 FAC_AUTO_REWORK=on，log1/log2 里没有 =1、=true，红）
+# 53. FAC_AUTO_REWORK 默认 2 与五道硬护栏：
+#     0/off/false 关、1 允许 1 轮、2/on/true 允许 2 轮、>2 钳位 2、非法告警退回默认 2、缺省 2；
+#     默认 2 时第一轮失败自动入队第 1 轮、第 2 轮（不同错）仍自动入队；轮次到顶/同错连犯两轮/BLOCKED/ENV/判不了/
+#     契约接口协议 goal.md schema 扩地盘越界 外部凭据 安全权限/删测试断言 任一触发立即停自动返工并升级主控 AI（不甩用户）；
+#     每次决定记 events.jsonl 审计；自动返工交卷后照跑审查+验收+CI；返工书写明锁死原地盘与禁删测试断言；
+#     显式设 FAC_AUTO_REWORK=0 测关闭路径 100% 保留原手动返工（不入队、不写 auto_rework 标记、提示不自动返工）
+#     （负向核对：默认改回 0 / 不解析 2 / 少任一护栏 / 不写审计 / 返工书少护栏句，断言红）
 arauto_out="$(python3 - "$H" "$T" <<'PYARAUTO' 2>&1
-import contextlib, io, os, shutil, subprocess, sys, tempfile, time
+import contextlib, io, json, os, shutil, subprocess, sys, tempfile, time
 H, T = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.path.join(H, "scripts"))
-import pump
+import pump, pump_rework
 root = tempfile.mkdtemp(dir=os.path.abspath(T))
 try:
     def git(*a, cwd=None):
@@ -608,9 +611,49 @@ try:
     git("add", "a"); git("commit", "-qm", "init")
     os.makedirs(os.path.join(root, ".factory"), exist_ok=True)
     open(os.path.join(root, ".factory", "config"), "w").write("FAC_UI=no\n")
-    assert pump._auto_rework_enabled("on") and pump._auto_rework_enabled("1") and pump._auto_rework_enabled("true")
-    assert not pump._auto_rework_enabled("off") and not pump._auto_rework_enabled("0") and not pump._auto_rework_enabled("false") and not pump._auto_rework_enabled("")
-    st = {}
+    # 解析口径：默认 2；0/off/false 关；1 一轮；2/on/true 两轮；>2 钳位 2；非法告警退回 2
+    for raw, want in ((None, 2), ("", 2), ("0", 0), ("off", 0), ("false", 0), ("1", 1), ("2", 2),
+                      ("on", 2), ("true", 2), ("3", 2), ("99", 2)):
+        got = pump_rework.auto_rework_rounds(raw)
+        assert got == want, (raw, got, want)
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        assert pump_rework.auto_rework_rounds("bogus") == 2
+        assert pump._auto_rework_rounds("bogus") == 2
+    assert "警告" in err.getvalue() and "FAC_AUTO_REWORK" in err.getvalue(), err.getvalue()
+    assert pump._auto_rework_enabled("") is True and pump._auto_rework_enabled("2") is True
+    assert pump._auto_rework_enabled("1") is True and pump._auto_rework_enabled("0") is False
+    # 五道护栏直接正反核对（can_auto_rework 布尔入口 + check_auto_rework 带原因）
+    assert pump_rework.can_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=["tests/test_a.py:12 断言失败"])
+    assert pump_rework.can_auto_rework(max_rounds=2, rounds=1, statuses=["FAIL"], findings=["lint 未使用变量"], fail_sig="b", last_fail_sig="a")
+    assert not pump_rework.can_auto_rework(max_rounds=2, rounds=2, statuses=["FAIL"], findings=["x"])
+    for bad_status in ("BLOCKED", "ENV", "判不了"):
+        ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL", bad_status], findings=["x"], audit=False)
+        assert not ok and "主控" in why and bad_status in why, (bad_status, ok, why)
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], verdicts={"审查": "判不了"}, findings=["x"], audit=False)
+    assert not ok and "判不了" in why, (ok, why)
+    for word in ("契约", "接口协议", ".factory/goal.md", "schema", "扩地盘越界", "外部凭据", "安全权限"):
+        ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=["[中] 改动 " + word], audit=False)
+        assert not ok and "主控" in why and "护栏②" in why, (word, ok, why)
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=["x"], territory=["src/**"], files=["other/a.py"], audit=False)
+    assert not ok and "扩地盘" in why, (ok, why)
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=["x"], territory=["src/**"], files=["src/a.py"], audit=False)
+    assert ok, why
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=["tests/a.py:3 删除测试断言"], audit=False)
+    assert not ok and "测试断言" in why, (ok, why)
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=["x"], last_fail_sig="abc", fail_sig="abc", audit=False)
+    assert not ok and "同错连犯两轮" in why and "换层" in why, (ok, why)
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=["x"], last_fail_sig="abc", fail_sig="def", audit=False)
+    assert ok, why
+    # 审计：放行/升级都写 events.jsonl
+    audit_root = tempfile.mkdtemp(dir=os.path.abspath(T))
+    os.makedirs(os.path.join(audit_root, ".factory", "pump"))
+    assert pump_rework.can_auto_rework(root=audit_root, thing="ja", max_rounds=2, rounds=0, statuses=["FAIL"], findings=["tests/a.py:1 断言失败"])
+    assert not pump_rework.can_auto_rework(root=audit_root, thing="jb", max_rounds=2, rounds=0, statuses=["FAIL"], findings=["[中] 接口协议 变更"])
+    evs = open(os.path.join(audit_root, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+    assert "自动返工" in evs and "自动返工升级" in evs and "主控技术决策" in evs, evs
+    shutil.rmtree(audit_root, ignore_errors=True)
+
     def make_job(job):
         wt = os.path.join(root, "_tmp", "wt-" + job)
         os.makedirs(os.path.dirname(wt), exist_ok=True)
@@ -620,7 +663,7 @@ try:
         out = os.path.join(fd, "out-zcode")
         os.makedirs(out, exist_ok=True)
         return wt, fd, out
-    def run_author(job, wt, fd, out, text):
+    def run_author(job, wt, fd, out, text, st):
         os.makedirs(fd, exist_ok=True)
         open(os.path.join(fd, "brief.md"), "w", encoding="utf-8").write(text)
         open(os.path.join(out, "stdout.txt"), "w", encoding="utf-8").write("报告\n")
@@ -631,58 +674,112 @@ try:
                                                 "worktree": wt, "before_head": "", "log_offset": 0, "brief_hash": pump.brief_hash(text)}
         pump.finalize_one(root, st, job, {}, step_mode=True)
         return st["checks"][job]
-    def fail_conclude(job):
+    def fail_conclude(job, st, problem="审查问题：还不对"):
         plan = st["checks"][job]
         for step, x in plan["steps"].items():
             if x.get("status") == "":
                 x["status"] = "PASS"; x["out"] = "/tmp/" + step
         plan["steps"]["审查"]["status"] = "FAIL"
-        plan["steps"]["审查"]["why"] = "审查问题：还不对"
-        plan["steps"]["审查"]["problems"] = ["审查问题：还不对"]
+        plan["steps"]["审查"]["why"] = problem
+        plan["steps"]["审查"]["problems"] = [problem]
         buf = io.StringIO()
         try:
             with contextlib.redirect_stdout(buf):
                 pump.conclude(root, st, job, True)
-        except pump.Wake:
-            pass
+        except pump.Wake as w:
+            buf.write("叫醒：{}：{}".format(w.reason, w.action))
         return buf.getvalue()
-    os.environ["FAC_AUTO_REWORK"] = "1"
+    os.environ.pop("FAC_AUTO_REWORK", None)
+    open(os.path.join(root, ".factory", "config"), "w").write("FAC_UI=no\n")
+    brief = "角色：作者\n地盘：src/**\n资源：cpu=0.1 mem=0.1\n# 初稿\n"
+    st = {}
+    # 默认 2 轮：首轮失败自动第 1 轮；自动轮交卷照跑审查+验收+CI；不同错再自动第 2 轮；第 3 次到顶升级主控
     job = "arauto1"
     wt, fd, out = make_job(job)
-    brief = "角色：作者\n资源：cpu=0.1 mem=0.1\n# 初稿\n"
-    assert run_author(job, wt, fd, out, brief).get("auto") is True
-    log1 = fail_conclude(job)
+    plan0 = run_author(job, wt, fd, out, brief, st)
+    assert plan0.get("auto") is True and plan0.get("auto_max_rounds") == 2, plan0
+    assert all(k in plan0["steps"] for k in ("审查", "验收", "CI")), plan0["steps"]
+    log1 = fail_conclude(job, st, "审查问题：局部断言失败")
     qb = os.path.join(root, ".factory", "queue", job, "brief.md")
     assert os.path.isfile(qb) and job in (st.get("auto_rework") or {}), (qb, st.get("auto_rework"))
-    assert "FAC_AUTO_REWORK=1：返工任务书已自动入队（第 1 轮）" in log1 and "FAC_AUTO_REWORK=on" not in log1, ("自动入队日志没照实际生效的 1 说", log1)
+    assert "FAC_AUTO_REWORK=2：返工任务书已自动入队（第 1 轮）" in log1 and "护栏" in log1, log1
+    rw1 = open(os.path.join(fd, "rework-1.md"), encoding="utf-8").read()
+    assert "锁死原地盘" in rw1 and "禁止删除或弱化测试断言" in rw1 and "全套跨家审查+验收+CI" in rw1, rw1
+    evs = open(os.path.join(root, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+    assert "自动返工" in evs and "五道护栏通过" in evs, evs
     auto_text = open(qb, encoding="utf-8").read()
     pump.dequeue(root, job)
-    assert run_author(job, wt, fd, out, auto_text).get("auto") is False, "自动返工那轮不能再拿到第二次自动返工"
-    fail_conclude(job)
-    assert not os.path.isfile(qb) and job in (st.get("auto_rework") or {}), "未改任务书时不得二次自动入队或清掉标记"
-    modified = auto_text + "\n主控改过一行\n"
-    plan3 = run_author(job, wt, fd, out, modified)
-    assert plan3.get("auto") is True, "主控改过任务书重派后应恢复自动返工资格"
-    assert job not in (st.get("auto_rework") or {}), "主控重派轮收活时旧 auto_rework 标记应清零：%r" % (st.get("auto_rework"),)
-    # 命令行没带、项目 .factory/config 写 true：照样只自动入队一轮，日志说的是 true
+    plan1 = run_author(job, wt, fd, out, auto_text, st)
+    assert plan1.get("auto") is True and plan1.get("auto_round") is True, plan1
+    log2 = fail_conclude(job, st, "验收问题：另一个局部缺陷")
+    assert os.path.isfile(qb) and "第 2 轮" in log2 and "FAC_AUTO_REWORK=2" in log2, (qb, log2)
+    auto_text2 = open(qb, encoding="utf-8").read()
+    pump.dequeue(root, job)
+    plan2 = run_author(job, wt, fd, out, auto_text2, st)
+    assert plan2.get("auto") is False and plan2.get("auto_round") is True, plan2
+    log3 = fail_conclude(job, st, "验收问题：第三轮还有局部缺陷")
+    assert not os.path.isfile(qb), "轮次到顶不得再自动入队"
+    assert "主控" in log3 and "技术决策" in log3 and "不甩给用户" in log3 and "轮次已满" in log3, log3
+    evs = open(os.path.join(root, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+    assert "自动返工升级" in evs and "主控技术决策" in evs, evs
+
+    # 同错连犯两轮：第 1 轮自动后第 2 轮同样问题 -> 停自动、叫主控换层
+    os.environ.pop("FAC_AUTO_REWORK", None)
+    st2 = {}
+    job = "arauto2"
+    wt, fd, out = make_job(job)
+    run_author(job, wt, fd, out, brief, st2)
+    fail_conclude(job, st2, "审查问题：同一个局部断言失败")
+    qb = os.path.join(root, ".factory", "queue", job, "brief.md")
+    assert os.path.isfile(qb), qb
+    auto_text = open(qb, encoding="utf-8").read()
+    pump.dequeue(root, job)
+    run_author(job, wt, fd, out, auto_text, st2)
+    log_same = fail_conclude(job, st2, "审查问题：同一个局部断言失败")
+    assert not os.path.isfile(qb), "同错连犯两轮不得自动入队"
+    assert "同错连犯两轮" in log_same and "主控" in log_same and "换层" in log_same, log_same
+
+    # =1 只允许 1 轮：第 1 轮自动后，即使换成不同错也停并升级主控
+    os.environ["FAC_AUTO_REWORK"] = "1"
+    st3 = {}
+    job = "arauto3"
+    wt, fd, out = make_job(job)
+    run_author(job, wt, fd, out, brief, st3)
+    log_a = fail_conclude(job, st3, "审查问题：第一轮局部问题")
+    qb = os.path.join(root, ".factory", "queue", job, "brief.md")
+    assert os.path.isfile(qb) and "FAC_AUTO_REWORK=1：返工任务书已自动入队（第 1 轮）" in log_a, log_a
+    auto_text = open(qb, encoding="utf-8").read()
+    pump.dequeue(root, job)
+    run_author(job, wt, fd, out, auto_text, st3)
+    log_b = fail_conclude(job, st3, "审查问题：换了个局部问题")
+    assert not os.path.isfile(qb) and "轮次已满" in log_b and "主控" in log_b, log_b
+
+    # 项目 .factory/config 写 true：默认按 2 轮，日志照实际生效的 true 说
     os.environ.pop("FAC_AUTO_REWORK", None)
     open(os.path.join(root, ".factory", "config"), "w").write("FAC_UI=no\nFAC_AUTO_REWORK=true\n")
-    job2 = "arauto2"
-    wt2, fd2, out2 = make_job(job2)
-    assert run_author(job2, wt2, fd2, out2, brief).get("auto") is True
-    log2 = fail_conclude(job2)
-    assert os.path.isfile(os.path.join(root, ".factory", "queue", job2, "brief.md")), "配置写 true 没自动入队"
-    assert "FAC_AUTO_REWORK=true：返工任务书已自动入队（第 1 轮）" in log2 and "FAC_AUTO_REWORK=on" not in log2, ("自动入队日志没照实际生效的 true 说", log2)
+    st4 = {}
+    job = "arauto4"
+    wt, fd, out = make_job(job)
+    assert run_author(job, wt, fd, out, brief, st4).get("auto") is True
+    log_true = fail_conclude(job, st4, "审查问题：局部问题 true")
+    assert os.path.isfile(os.path.join(root, ".factory", "queue", job, "brief.md"))
+    assert "FAC_AUTO_REWORK=true：返工任务书已自动入队（第 1 轮）" in log_true, log_true
+    pump.dequeue(root, job)
+
+    # 显式设 FAC_AUTO_REWORK=0 测关闭路径：100% 原手动返工（不自动入队、不写标记、提示不自动返工）
     os.environ["FAC_AUTO_REWORK"] = "0"
-    job0 = "arauto0"
-    wt0, fd0, out0 = make_job(job0)
-    assert run_author(job0, wt0, fd0, out0, brief).get("auto") is False
-    fail_conclude(job0)
-    assert not os.path.isfile(os.path.join(root, ".factory", "queue", job0, "brief.md")) and job0 not in (st.get("auto_rework") or {}), "FAC_AUTO_REWORK=0 恒不得自动入队"
+    open(os.path.join(root, ".factory", "config"), "w").write("FAC_UI=no\n")
+    st0 = {}
+    job = "arauto0"
+    wt, fd, out = make_job(job)
+    assert run_author(job, wt, fd, out, brief, st0).get("auto") is False
+    log0 = fail_conclude(job, st0, "审查问题：关闭开关手动返工")
+    assert not os.path.isfile(os.path.join(root, ".factory", "queue", job, "brief.md")) and job not in (st0.get("auto_rework") or {}), "FAC_AUTO_REWORK=0 恒不得自动入队"
+    assert "要返工" in log0 and "不自动返工" in log0, log0
     # 关闭时主控改任务书重派：旧 auto_rework 标记也要清掉（按“本次不是自动返工轮”判断，不依赖开关开着）
-    st.setdefault("auto_rework", {})[job0] = {"hash": "旧指纹", "round": 9}
-    plan0b = run_author(job0, wt0, fd0, out0, brief + "\n主控又改一行\n")
-    assert plan0b.get("auto") is False and job0 not in (st.get("auto_rework") or {}), "关闭开关时改任务书重派也要清掉旧的 auto_rework 标记：%r" % (st.get("auto_rework"),)
+    st0.setdefault("auto_rework", {})[job] = {"hash": "旧指纹", "round": 9}
+    plan0b = run_author(job, wt, fd, out, brief + "\n主控又改一行\n", st0)
+    assert plan0b.get("auto") is False and job not in (st0.get("auto_rework") or {}), "关闭开关时改任务书重派也要清掉旧的 auto_rework 标记：%r" % (st0.get("auto_rework"),)
     print("ARAUTOOK")
 finally:
     os.environ.pop("FAC_AUTO_REWORK", None)
@@ -691,8 +788,8 @@ PYARAUTO
 )"
 arauto_rc=$?
 case "$arauto_out" in *ARAUTOOK*) arauto_ok=0;; (*) arauto_ok=1;; esac
-[ "$arauto_rc$arauto_ok" = 00 ] || { echo "--53 FAC_AUTO_REWORK--"; printf '%s\n' "$arauto_out" | tail -35; }
-ok "FAC_AUTO_REWORK=1 自动返工严格一轮：未改任务书不二次入队，主控改过重派收活清零旧标记并恢复资格；on/1/true 开、off/0/false/空关；自动入队日志照实际生效的值说（命令行的 1、项目配置的 true）" $(( arauto_rc | arauto_ok ))
+[ "$arauto_rc$arauto_ok" = 00 ] || { echo "--53 FAC_AUTO_REWORK 五道护栏--"; printf '%s\n' "$arauto_out" | tail -45; }
+ok "FAC_AUTO_REWORK 默认 2 轮与五道硬护栏：0|1|2 解析/钳位/非法告警；默认 2 轮内不同错自动入队、到顶/同错两轮/BLOCKED/ENV/判不了/敏感领域/扩地盘/删断言任一停并升级主控 AI；events.jsonl 审计；返工书锁原地盘禁删断言且交卷照跑审查+验收+CI；显式 =0 保持手动返工" $(( arauto_rc | arauto_ok ))
 
 # 54. 队列目录没有 brief.md：真空壳目录过了安全宽限（FAC_EMPTY_QUEUE_GRACE_S，缺省 5 秒）scan_queue 才 os.rmdir、不告警，宽限以内刚建出来的空目录不动
 #     （防撞 queue_add 的 makedirs → os.replace）；里面还有文件的一个不删、也不生成“缺任务书 brief.md”错误行——基线 e577bc76 就是这样：
