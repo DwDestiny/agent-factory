@@ -904,5 +904,18 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **记入后续园丁跟进**：`remote.sh ref_ok` 同步收口为封闭扫描（`新15`/`新18`）、`CI failure ran` 不判 ENV（`新13`/`新81`）、同根因 ≥3 轮 FAIL 停派（`新106`）、`split-factory/SKILL.md` 压缩补齐六条硬规。
 
 
+## 第五十一次巡园 2026-12-29（garden-sweep-1229-1800，pi2）
+
+窗口自 `2026-12-29 15:32:04` 起 6 提交（`7aacd514`、`f00894d2`、`23cc684e`、`bc2ff02f`、`d342472e`、`1d3025a1`，即 PR `#244` 与 PR `#246`）；主桶 `37,229/38,000 B`（余 `771 B`）、`plan` 桶 `14,784/16,000 B`（余 `1,216 B`），保留占用 0；3 件 9 行过程打分（`v015b2-features-sync`、`v015b2-opencode-quota` 三项全过；`v016-remote-codegraph-验收` 要求不过，由 `fac swept` 入账）。
+
+1. **新提 `新111` 与当场去向**：
+   - **`新111`（自检可配旋钮用 `FAC_` 前缀被入口 `unset ${!FAC_@}` 清空，负向核对假通过）**：`W2-A`（`31953219`）已改名 `CG_SELFCHECK_MAX_S`（默认 45 秒、显式 `0` 必红）并经独立验收 r4 实测正反通过，待随 Batch 2C 合入。
+2. **老类收口与 0.16 跟进**：
+   - **已随 Batch 2A/2B 落地**：`新109`/`新110`/`新6`/`新7` 已随 `d342472e` 与 `1d3025a1` 合入；`23cc684e` 已同步 `features/health-score.md`。
+   - **随 `0.16.0` 发版文档切片补齐（`新21`）**：一次性补齐 `features/` 地图增量（`health-score.md` 402/30 分钟冷却、`dispatch-room.md`/`prose-gates.md`/`accept-verdict.md`/`ui-gate.md` 泵瞬态等待与 UI 抓图注入、`remote-lifecycle.md`/`sanitize.md` `skill_sync` 白名单同步、`fulltest.md` `#238` 矩阵与 `verify-factory/SKILL.md` `ctl clean` 留证要求）。
+   - **记入后续园丁跟进**：`text.sh` 支持连字符子命令并跳过 `weeds.md` 历史引用（`新17`）、`remote.sh ref_ok` 统一改用封闭扫描（`新15`/`新18`）、合批 `land.md` 首行短标题校验（`新14`）、`fulltest` 审查 r2 三条低项与 `split-factory/SKILL.md` 压缩补七条硬规。
+
+
+
 
 
