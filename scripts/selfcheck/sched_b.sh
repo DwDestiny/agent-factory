@@ -1124,3 +1124,93 @@ has "$o8" 'rc=1 dir=root/_tmp/factory/failr/evidence why=退出 23：rsync: conn
 [ "$e1$e2$e3$e4$e5$e6$e7$e8" = 00000000 ]; r=$?; [ $r = 0 ] || { echo "--18e 落点=$e1 两活隔离=$e2 独立树=$e3 验收=$e4 没有=$e5 软链接=$e6 超时码=$e7 退出码=$e8--"; cat "$T/pe.out"; }
 rm -rf "$PER" "$T/pe.out"
 ok "远程证据落点 pull_evidence：WT == ROOT 非验收时两件远端活各落 _tmp/factory/<活名>/evidence 互不覆盖；独立工作树、验收角色仍落工作树 _tmp/evidence；远程没有写 evidence-none；工作树 _tmp 是软链接拦住不往别处写" $r
+
+# W2-B 本机白名单全局 Skill 脱敏同步到工作树只读参考目录 _ref/skills/（离线正反回归）：
+# 白名单命中同步、解引用/只读/零脏树、配置与环境变量两路；非白名单与 lark-*/wecomcli-* 硬拒；硬过滤隐藏/.env/大文件/二进制/专属名 references/逃逸软链；
+# 含疑似密钥时 sanitize.py 复扫熔断删目录并拦截；fac 远程 push 前调用并在 brief.run.md 尾段加提示，被拦时不派工
+SKR="$HOME/.claude/skills"; mkdir -p "$SKR"
+python3 - "$SKR" "$T" <<'PYSK'
+import os, sys
+skr, t = sys.argv[1], sys.argv[2]
+def w(rel, data):
+    p = os.path.join(skr, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+    mode = "wb" if isinstance(data, bytes) else "w"
+    with open(p, mode) as f: f.write(data)
+w("good-skill/SKILL.md", "# good skill\n")
+w("good-skill/references/guide.md", "指南\n")
+w("good-skill/small.txt", "small\n")
+w("good-skill/.hidden", "hidden\n")
+w("good-skill/.env", "ENV=1\n")
+w("good-skill/big.txt", "a" * (256 * 1024 + 1))
+w("good-skill/bin.dat", b"\x00\x01\x02binary")
+w("other-skill/SKILL.md", "# other\n")
+w("lark-private/SKILL.md", "# lark\n")
+w("wecomcli-chat/SKILL.md", "# wecom\n")
+w("secret-skill/SKILL.md", "API_KEY=sk-live-AbCdEfGhIjKlMnOpQrSt\n")
+w("badref-skill/SKILL.md", "# badref\n")
+w("badref-skill/references/private.md", "内部项目 secret-term 的说明\n")
+w("sym-skill/SKILL.md", "# sym\n")
+w("cfg-skill/SKILL.md", "# cfg\n")
+with open(os.path.join(t, "outside-skill.txt"), "w") as f: f.write("OUTSIDE\n")
+os.symlink(os.path.join(t, "outside-skill.txt"), os.path.join(skr, "sym-skill", "leak.txt"))
+PYSK
+printf 'secret-term\n' > "$CF/project-terms"
+printf '# 任务\n技能：good-skill\n资源：cpu=0.1 mem=0.1。\n' > "$T/sk-brief.md"
+git worktree add -q _tmp/wt-skl -b sklw 2>/dev/null || git worktree add -q _tmp/wt-skl
+WTSK="$SP/_tmp/wt-skl"
+FAC_REMOTE_SKILLS='good-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief "$T/sk-brief.md" > "$T/sk1.out" 2> "$T/sk1.err"; sk1=$?
+EXSK="$(git -C "$WTSK" rev-parse --git-path info/exclude)"; case "$EXSK" in /*) ;; *) EXSK="$WTSK/$EXSK";; esac
+[ "$sk1" = 0 ] && [ -f "$WTSK/_ref/skills/good-skill/SKILL.md" ] && [ "$(cat "$WTSK/_ref/skills/good-skill/SKILL.md")" = '# good skill' ] && [ -f "$WTSK/_ref/skills/good-skill/references/guide.md" ] && [ ! -e "$WTSK/_ref/skills/other-skill" ] && [ ! -e "$WTSK/_ref/skills/good-skill/.hidden" ] && [ ! -e "$WTSK/_ref/skills/good-skill/.env" ] && [ ! -e "$WTSK/_ref/skills/good-skill/big.txt" ] && [ ! -e "$WTSK/_ref/skills/good-skill/bin.dat" ] && [ ! -w "$WTSK/_ref/skills/good-skill/SKILL.md" ] && { grep -qxF '_ref/' "$EXSK" || grep -qxF '/_ref/' "$EXSK"; } && [ -z "$(git -C "$WTSK" status --porcelain)" ] && git -C "$WTSK" check-ignore -q _ref/skills/good-skill/SKILL.md; sk2=$?
+ok "W2-B 白名单命中同步：按任务书点名与白名单求交拷入 _ref/skills/<技能>/（只读、解引用），隐藏/.env/超 256KB/二进制不拷入；经 git rev-parse --git-path info/exclude 写排除规则，linked worktree 工作树零脏树" $sk2
+mkdir -p "$T/skhome"; printf 'FAC_REMOTE_SKILLS=cfg-skill\n' > "$T/skhome/config"
+env -u FAC_REMOTE_SKILLS FAC_HOME="$T/skhome" python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/skcfg.out" 2> "$T/skcfg.err"; sk3=$?
+[ "$sk3" = 0 ] && [ -f "$WTSK/_ref/skills/cfg-skill/SKILL.md" ] && [ ! -e "$WTSK/_ref/skills/good-skill" ] && [ -z "$(git -C "$WTSK" status --porcelain)" ]; sk4=$?
+ok "W2-B 白名单也能从本机 ~/.config/factory/config 读（FAC_HOME）；同步时清掉不在本次命中集合里的旧技能目录，工作树仍零脏树" $sk4
+FAC_REMOTE_SKILLS='good-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief <(printf '技能：other-skill\n') > "$T/sknw.out" 2> "$T/sknw.err"; sk5=$?
+FAC_REMOTE_SKILLS='lark-private' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/sklark.out" 2> "$T/sklark.err"; sk6=$?
+FAC_REMOTE_SKILLS='wecomcli-chat' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/skwc.out" 2> "$T/skwc.err"; sk7=$?
+[ "$sk5" != 0 ] && [ "$sk6" != 0 ] && [ "$sk7" != 0 ] && [ ! -e "$WTSK/_ref/skills/other-skill" ] && [ ! -e "$WTSK/_ref/skills/lark-private" ] && [ ! -e "$WTSK/_ref/skills/wecomcli-chat" ] && has "$(cat "$T/sknw.err")" '非白名单' && has "$(cat "$T/sklark.err")" '拒绝' && has "$(cat "$T/skwc.err")" '拒绝'; sk8=$?
+ok "W2-B 非白名单技能与 lark-*/wecomcli-* 硬拒：任务书点名白名单外技能、白名单写 lark-/wecomcli- 都退出非 0，目标目录不建、不拷" $sk8
+FAC_REMOTE_SKILLS='badref-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/skbr.out" 2> "$T/skbr.err"; sk9=$?
+FAC_REMOTE_SKILLS='sym-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/sksy.out" 2> "$T/sksy.err"; sk10=$?
+FAC_REMOTE_SKILLS='secret-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/sksec.out" 2> "$T/sksec.err"; sk11=$?
+[ "$sk9" = 0 ] && [ -f "$WTSK/_ref/skills/badref-skill/SKILL.md" ] && [ ! -e "$WTSK/_ref/skills/badref-skill/references/private.md" ] && [ "$sk10" != 0 ] && [ "$sk11" != 0 ] && [ ! -e "$WTSK/_ref/skills/sym-skill" ] && [ ! -e "$WTSK/_ref/skills/secret-skill" ] && [ "$(cat "$T/outside-skill.txt")" = OUTSIDE ] && has "$(cat "$T/skbr.err")" '专属名' && has "$(cat "$T/sksy.err")" '逃逸软链' && has "$(cat "$T/sksec.err")" 'sanitize' && has "$(cat "$T/sksec.err")" '拦截' && [ -z "$(git -C "$WTSK" status --porcelain)" ]; sk12=$?
+ok "W2-B 硬过滤与脱敏熔断：references/ 含其他仓库专属名的文件不拷入、逃逸软链被拦；含疑似密钥经 sanitize.py scan --all --root 复扫命中后删除该技能目录并报错拦截（退出非 0），工作树仍零脏树" $sk12
+# fac 远程 push 前按需调用 + brief.run.md 尾段提示；密钥技能被拦时根本不 push
+printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
+mkdir -p "$DRH/.local/bin"; printf '#!/bin/sh\nexit 0\n' > "$DRH/.local/bin/zcode"; chmod +x "$DRH/.local/bin/zcode"
+SKPB="$T/skpb"; mkdir -p "$SKPB"
+cat > "$SKPB/rsync" <<EW2B
+#!/usr/bin/env bash
+args=()
+skip=0
+for a in "\$@"; do
+  if [ "\$skip" = 1 ]; then skip=0; continue; fi
+  case "\$a" in --exclude) skip=1;; --delete-excluded) ;; *) args+=("\$a");; esac
+done
+last=""
+for a in "\${args[@]}"; do last="\$a"; done
+case "\$last" in *:*) rel="\${last#*:}"; [ -z "\${DRIVER_REMOTE_HOME:-}" ] || chmod -R u+w "\$DRIVER_REMOTE_HOME/\${rel#/}" 2>/dev/null || :;; esac
+exec "$PB/rsync" "\${args[@]}"
+EW2B
+chmod +x "$SKPB/rsync"
+cp "$EN/zcode" "$T/zcode-w2b"
+cat > "$EN/zcode" <<'EZW2B'
+#!/usr/bin/env bash
+cd "$1" || exit 2
+mkdir -p "$3"
+cat _ref/skills/good-skill/SKILL.md > "$3/got-skill" 2>/dev/null || echo missing > "$3/got-skill"
+grep -q '只读参考技能已同步' "$2" && echo brief-ok > "$3/got-brief" || echo brief-no > "$3/got-brief"
+echo w2b-report > "$3/stdout.txt"
+EZW2B
+chmod +x "$EN/zcode"; mkdir -p _tmp/factory/skj1; printf '# 任务\n技能：good-skill\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/skj1/brief.md
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$SKPB:$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_REMOTE_SKILLS=good-skill bash "$F" run zcode skj1 _tmp/wt-skl 60 审查 > "$T/skfac.out" 2>&1; sk13=$?
+[ "$sk13" = 0 ] && [ "$(cat _tmp/factory/skj1/out-zcode/got-skill 2>/dev/null)" = '# good skill' ] && [ "$(cat _tmp/factory/skj1/out-zcode/got-brief 2>/dev/null)" = brief-ok ] && grep -q '只读参考技能已同步到工作树参考技能目录 _ref/skills/' _tmp/factory/skj1/brief.run.md && has "$(cat "$T/skfac.out")" '同步只读参考技能'; sk14=$?
+ok "W2-B fac 远程 push 前调用 skill_sync：brief.run.md 尾段追加只读参考技能已同步到 _ref/skills/ 看 SKILL.md 的提示，随 remote.sh ref_ok 校验并带进远程沙箱（假远程读到技能内容）" $sk14
+mkdir -p _tmp/factory/skj2; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > _tmp/factory/skj2/brief.md
+DRIVER_REMOTE_HOME="$DRH" PCLI_ZCODE=yes PATH="$SKPB:$PB:$PATH" FAC_DRIVER_POLL=0.1 FAC_HOST=fh FAC_REMOTE_SKILLS=secret-skill bash "$F" run zcode skj2 _tmp/wt-skl 60 审查 > "$T/skfac2.out" 2>&1; sk15=$?
+[ "$sk15" != 0 ] && [ ! -d "$DRH/fac/work/skj2" ] && [ ! -e "$DRH/fac/out/skj2/pushed" ] && [ ! -e "$WTSK/_ref/skills/secret-skill" ] && has "$(cat "$T/skfac2.out")" '拦截'; sk16=$?
+ok "W2-B 含疑似密钥的技能在 fac 远程 push 前被拦下：退出非 0、不启动远程工人、不写远程 pushed、目录已删" $sk16
+cp "$T/zcode-w2b" "$EN/zcode"; chmod +x "$EN/zcode"
+rm -f "$CF/project-terms"; rm -rf "$T/skhome" "$SP/_tmp/factory/skj1" "$SP/_tmp/factory/skj2"
+chmod -R u+w _tmp/wt-skl/_ref 2>/dev/null || :; git worktree remove --force _tmp/wt-skl 2>/dev/null || :; git branch -qD sklw 2>/dev/null || :

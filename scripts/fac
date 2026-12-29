@@ -2220,6 +2220,17 @@ PYM
   }
   # fac 自己认下的环境失败，原因只写在这个文件里（fac accept 只认它，不按退出码猜：工人契约只说失败退非零，本地工人自己退 75 未必是“没派出去”）
   envfail() { printf '%s\n' "$1" > "$out/envfail"; }
+  # W2-B：远程 push 前按需把本机白名单全局 Skill 脱敏同步到工作树 _ref/skills/（scripts/skill_sync.py；配置见 assets/examples/remote-skills.md）；
+  # 同步到了才在 brief.run.md 尾段加一行提示，remote.sh 的 ref_ok 会再核一遍并随只读参考目录带进沙箱。默认没设 FAC_REMOTE_SKILLS 时零开销
+  remote_skill_sync() {
+    [ -n "${FAC_REMOTE_SKILLS:-}" ] || return 0
+    local so rc
+    so="$(python3 "$HERE/skill_sync.py" sync --root "$ROOT" --wt "$wt" --brief "$b")"; rc=$?
+    [ "$rc" = 0 ] || die "远程只读参考技能同步被拦下（退出 ${rc}），不派工"
+    [ -n "$so" ] || return 0
+    printf '%s\n' "$so" >&2
+    grep -qF '只读参考技能已同步' "$full" 2>/dev/null || printf '\n提示：只读参考技能已同步到工作树参考技能目录 _ref/skills/，看各技能目录的 SKILL.md（已随只读参考目录校验并同步进沙箱）。\n' >> "$full"
+  }
   if [ "$want_image" = 1 ]; then
     if ! start_image_relay; then envfail "没有生图：转发进程没起来，工人没启动"; echo 75 > "$out/rc"; exit 75; fi
   fi
@@ -2288,6 +2299,7 @@ PYM
   [ "$role" = 验收 ] && [ "${FAC_RESUME:-0}" = 0 ] && { safe_rm_rf "$wt/_tmp/evidence" "$$" || :; }
   case "$place_type" in
   host|shared)
+    remote_skill_sync
     c0="$(cost_lines)"; append_cost start; rm -f "$out/rc"
     if [ -f "$CFG/ext/remote.sh" ]; then
       # 旧本机接法：整段同步跑完；主体仍补写 rc/cost。fac 看不到驱动的细节：76（远程丢失）、73（拉回失败）照旧当环境失败，75 不猜（多半是工人自己的退出码）
@@ -2349,6 +2361,7 @@ PYM
   *)
     # 插件场所：插件自带 driver 的直接调它，不走 remote.sh
     [ -n "$place_driver" ] || die "这类场所还没接驱动：${place_type}（没有 $CFG/ext/places/${place_type}/ 插件，或插件里没有 connect、driver）"
+    remote_skill_sync
     c0="$(cost_lines)"; append_cost start; rm -f "$out/rc"
     run_driver_actions "$place_driver"; rc="$drv_rc"; fac_stage="$drv_stage"
     case "$finish_reason" in cutoff|stopped) write_handover "$out" "$finish_reason";; esac
