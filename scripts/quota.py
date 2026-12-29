@@ -2493,6 +2493,52 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     def note_with_fb(note):
         return "{}：{}".format(fallback_note, note) if fallback_note else note
 
+    mode = pick_mode()
+    dyn_on = bool(health_score is not None and health_score.enabled())
+    speeds = {}
+    if dyn_on and role in ("作者", "审查", "验收"):
+        for g in ok:
+            try:
+                speeds[g] = health_score.role_speed_tiebreak(g, role, root=root, now=now, snapshot=snap)
+            except Exception:
+                speeds[g] = {}
+
+    def _speed_median(g):
+        row = speeds.get(g) or {}
+        if not row or row.get("neutral") or row.get("median_s") is None:
+            return None
+        try:
+            return float(row["median_s"])
+        except (TypeError, ValueError):
+            return None
+
+    def _tie_sort(items, primary_key, name_key):
+        if not items or not dyn_on or not speeds:
+            return sorted(items, key=lambda x: (primary_key(x), name_key(x)))
+        base = sorted(items, key=lambda x: (primary_key(x), name_key(x)))
+        out = []
+        i = 0
+        while i < len(base):
+            j = i + 1
+            k = primary_key(base[i])
+            while j < len(base) and primary_key(base[j]) == k:
+                j += 1
+            block = base[i:j]
+            # 锚定高分带：先按健康分降序（同分保留原名次），每轮取剩余最高分 top_s，只把
+            # top_s - score < 8 的归入本轮平手带；带内仅按同角色净耗时中位数（样本>=5）轻权重
+            # 平手排序，带外低分严格排在本带之后，绝不因速度反超高分（避免两两比较器非传递）。
+            tie_diff = float(getattr(health_score, "ROLE_SPEED_TIE_DIFF", 8.0)) if health_score is not None else 8.0
+            anchored = sorted(block, key=lambda x: (-float(scores.get(name_key(x), 100.0)), name_key(x)))
+            while anchored:
+                top_s = float(scores.get(name_key(anchored[0]), 100.0))
+                band = [x for x in anchored if top_s - float(scores.get(name_key(x), 100.0)) < tie_diff]
+                rest = [x for x in anchored if top_s - float(scores.get(name_key(x), 100.0)) >= tie_diff]
+                band.sort(key=lambda x: (0, _speed_median(name_key(x))) if _speed_median(name_key(x)) is not None else (1, 0.0))
+                out.extend(band)
+                anchored = rest
+            i = j
+        return out
+
     counts = recent_counts(root, role)
     free_failed = set()
     if job_thing:
@@ -2502,8 +2548,6 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     def fam_count(g):
         a, b = counts.get(g, (0, 0))
         return a, b
-    mode = pick_mode()
-    dyn_on = bool(health_score is not None and health_score.enabled())
     roles = {}
     if dyn_on and mode == "efficiency" and not fast:
         for g in ok:
@@ -2573,6 +2617,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                     res["health"] = health_rows[target]
                 if roles.get(target):
                     res["role_effectiveness"] = roles[target]
+                if speeds.get(target):
+                    res["role_speed"] = speeds[target]
                 return res
     tiers = {"免费": [], "订阅": [], "按量": []}
     for g in ok:
@@ -2601,11 +2647,11 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         known_rows = [x for x in rows if x["s"]]
         if known_rows:
             # 同家族代表先挑没过警示线的账号：85% 以后那家只做同档降权，别当代表
-            known_rows.sort(key=lambda x: (0 if x["s"]["max_used"] < warn else 1, -x["s"]["score"],
-                                           x["s"]["max_used"], x["a"], x["b"], x["engine"]))
+            known_rows = _tie_sort(known_rows, lambda x: (0 if x["s"]["max_used"] < warn else 1, -x["s"]["score"],
+                                                         x["s"]["max_used"], x["a"], x["b"]), lambda x: x["engine"])
             rep = known_rows[0]
         else:
-            rows.sort(key=lambda x: (x["a"], x["b"], x["engine"]))
+            rows = _tie_sort(rows, lambda x: (x["a"], x["b"]), lambda x: x["engine"])
             rep = rows[0]
         weight = 0.0
         for x in rows:
@@ -2631,7 +2677,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         score_key = -rep["s"]["score"] if rep["s"] else 0.0
         used_key = rep["s"]["max_used"] if rep["s"] else 0.0
         fam_order.append((demote, health_bad, load, load_all, known_rank, score_key, used_key, fa, fb, rep["engine"], rep))
-    fam_order.sort(key=lambda x: x[:-1])
+    fam_order = _tie_sort(fam_order, lambda x: x[:-2], lambda x: x[-1]["engine"])
     tiers["订阅"] = [x[-1]["engine"] for x in fam_order]
     bad_sub_fam = {x[-1]["fam"]: x[1] for x in fam_order}
     bad_pay = bad_in(tiers["按量"])
@@ -2643,8 +2689,12 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
         s = quota_summary(read_quota(g, now), now)
         return 1 if (s and s["max_used"] >= warn) else 0
 
-    tiers["免费"].sort(key=lambda g: (free_key(g)[0], warn_demote(g), 1 if g in bad_free else 0, free_key(g)))
-    tiers["按量"].sort(key=lambda g: (1 if g in bad_pay else 0, warn_demote(g), fam_count(g)[0], fam_count(g)[1], g))
+    tiers["免费"] = _tie_sort(tiers["免费"],
+                             lambda g: (free_key(g)[0], warn_demote(g), 1 if g in bad_free else 0, free_key(g)[:-1]),
+                             lambda g: g)
+    tiers["按量"] = _tie_sort(tiers["按量"],
+                             lambda g: (1 if g in bad_pay else 0, warn_demote(g), fam_count(g)[0], fam_count(g)[1]),
+                             lambda g: g)
     tiers["_eff"] = {}
 
     is_rework = bool(rework) or str(typ or "").strip().startswith("返工") \
@@ -2757,6 +2807,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                 res["health"] = health_rows[g]
             if roles.get(g):
                 res["role_effectiveness"] = roles[g]
+            if speeds.get(g):
+                res["role_speed"] = speeds[g]
             warn_note(g)
             return res
     return {"engine": "", "note": "", "why": note_with_fb(""), "stderr": msg}

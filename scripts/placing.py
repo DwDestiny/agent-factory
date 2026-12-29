@@ -2191,7 +2191,38 @@ def base_context(root, engine, engine_present):
     return {"rules": places_mod.read_rules(), "migrate": places_mod.read_migrate(), "policy": places_mod.read_policy(),
             "denies": project_denies(root), "caps": dyn_caps, "engine": engine, "engine_present": engine_present,
             "batch_floor": os.environ.get("FAC_BATCH_FLOOR", cfg.get("FAC_BATCH_FLOOR", "30")), "now": now,
+            "health_snapshot": snap,
             "origin_kind": origin_kind(origin_url(root)), "relay": places_mod.relay_grant()[0]}   # 锁外算一次（只读本地 git 配置和授权文件）；eval_place 里不跑 git
+
+
+FAULT_AVOID_WHY = "避让故障场所：同一工人在此场所近 6 小时连续非额度故障，且该工人在其他场所正常"
+
+
+def _apply_place_fault_avoid(evs, engine, ctx):
+    """候选场所里按 (engine, host) 单点避让：有别的健康场所可放时剔掉故障机；所有候选都命中时保持原样优雅回退，不堵死。
+    复用 base_context 已建好的健康快照；FAC_DYN_PICK=off 或快照缺失时全中性。"""
+    hs = _health_score_module()
+    snap = (ctx or {}).get("health_snapshot")
+    if hs is None or not isinstance(snap, dict) or not engine:
+        return evs
+    try:
+        ok_evs = [ev for ev in evs if ev.get("ok")]
+        if len(ok_evs) < 2:
+            return evs
+        hits = []
+        for ev in ok_evs:
+            label = target_label(ev)   # 与 fac 落盘 cost.jsonl 的 host 同口径：local / type:name / 场所名
+            info = hs.place_fault_avoid(engine, label, now=(ctx or {}).get("now"), snapshot=snap)
+            if isinstance(info, dict) and info.get("avoid"):
+                hits.append((ev, info))
+        if hits and len(hits) < len(ok_evs):
+            for ev, info in hits:
+                ev["ok"] = False
+                why = info.get("reason") or FAULT_AVOID_WHY
+                ev.setdefault("reasons", []).append("避让故障场所：" + why)
+    except Exception:
+        pass
+    return evs
 
 
 def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_only=False, engine_present=True, fresh=False, extra_leases=None):
@@ -2218,6 +2249,7 @@ def evaluate_all(root, job, engine, role, brief, kind="worker", only="", local_o
         leases = active_leases(read_leases()) + list(extra_leases or [])
         tickets = clean_tickets(read_tickets())
         evs = [eval_place(p, probed.get((p["name"], p["type"]), {}), req, ctx, leases, boxes.get((p["name"], p["type"]), AUTO)) for p in rows]
+    _apply_place_fault_avoid(evs, engine, ctx)
     return req, rows, probed, evs
 
 
@@ -2301,6 +2333,8 @@ def place(root, job, engine, role, brief, register=False, kind="worker", only=""
                 ev["reasons"].append(why)
                 continue
             good.append(ev)
+        _apply_place_fault_avoid(evs, engine, ctx)
+        good = [ev for ev in good if ev.get("ok")]
         if good:
             selected = None
             # 同项目软亲和（scripts/efficiency.py 的热表）：硬约束都过了才进 good。只在真平手附近亲和：同一档、猜的工具缺得一样多、工作区有无一样，
