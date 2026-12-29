@@ -8,7 +8,7 @@ Output: wt/_ref/skills/<技能>/...（软链接解引用拷入，解到隐藏文
         被硬过滤或 scripts/sanitize.py 复扫命中（敏感词/机器名）时删除该技能目录并报错拦截（退出 2）；
         临时副本放 wt/_tmp、扫过才原子移入，半途中断不把 .tmp 带进 _ref；默认未设白名单时不写任何文件、不调用 git/sanitize，退出 0。
 Pos:    scripts/fac 在远程 push 前按需调用；配置与安全边界见 assets/examples/remote-skills.md。
-        纯标准库；脱敏复扫调用 scripts/sanitize.py scan --all --root <skill_dir>。
+        纯标准库；脱敏复扫直接导入同仓 scripts/sanitize.py 做封闭扫描（不读项目 allow 清单、剥除行内 fac-sanitize-ok 标记）。
 """
 import argparse
 import contextlib
@@ -359,18 +359,51 @@ def _write_exclude(wt):
         raise Blocked("info/exclude 写不了：%s" % e)
 
 
-def _sanitize_scan(skill_dir):
-    script = os.path.join(HERE, "sanitize.py")
+def _load_sanitize():
+    """直接导入同仓 scripts/sanitize.py；导入失败按拦截处理（fail-closed）。"""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
     try:
-        p = subprocess.run(
-            [sys.executable or "python3", script, "scan", "--all", "--root", skill_dir],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise Blocked("sanitize 复扫没跑起来：%s" % e)
-    if p.returncode != 0:
-        msg = p.stderr.decode("utf-8", "replace").strip().splitlines()
-        tail = msg[-1] if msg else ("退出 %s" % p.returncode)
-        raise Blocked("sanitize 复扫命中敏感内容（%s）" % tail)
+        import sanitize
+        return sanitize
+    except Exception as e:
+        raise Blocked("sanitize 模块导入失败：%s" % e)
+
+
+def _sanitize_scan(skill_dir):
+    """封闭复扫：不加载项目 .factory/sanitize-allow（allow 集合强制为空），逐行剥除 fac-sanitize-ok 标记后再扫。"""
+    san = _load_sanitize()
+    findings = []
+    for dp, ds, fs in os.walk(skill_dir, followlinks=False):
+        ds[:] = sorted(d for d in ds if not os.path.islink(os.path.join(dp, d)))
+        for fn in sorted(fs):
+            fp = os.path.join(dp, fn)
+            if os.path.islink(fp) or not os.path.isfile(fp):
+                continue
+            rel = os.path.relpath(fp, skill_dir).replace(os.sep, "/")
+            try:
+                with open(fp, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                raise Blocked("sanitize 复扫读不了 %s：%s" % (rel, e))
+            if b"\0" in data[:8192]:
+                continue
+            raw = data.decode("utf-8", "replace")
+            # 剥掉行内豁免标记再交给 sanitize 扫描，绝不因标记放行同一行的真实密钥
+            cleaned = "\n".join(line.replace("fac-sanitize-ok", "") for line in raw.splitlines())
+            san._scan_bytes(rel, cleaned.encode("utf-8"), findings)
+    if findings:
+        seen = set()
+        msgs = []
+        for path, line, kind in findings:
+            key = (path, line, kind)
+            if key in seen:
+                continue
+            seen.add(key)
+            msgs.append("%s:%d: %s" % (path, line, kind))
+            if len(msgs) >= 5:
+                break
+        raise Blocked("sanitize 复扫命中敏感内容（%s）" % "；".join(msgs))
 
 
 def _check_terms_tree(base, terms):
@@ -523,7 +556,7 @@ def sync(root="", wt="", brief="", skills=""):
             try:
                 _write_tree(tmp, files)
                 _sanitize_scan(tmp)
-                _check_terms_tree(tmp, terms)
+                _check_terms_tree(tmp, terms)   # 机器名/主机配置脱敏词（places/hosts、主机名、project-terms）
             except Blocked:
                 raise
             except OSError as e:

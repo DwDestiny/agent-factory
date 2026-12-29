@@ -29,7 +29,7 @@ FAC_REMOTE_SKILLS=ste-writing, expression-rules, development-rules, testing-rule
 - 文件硬过滤（不拷入）：`.*` 隐藏文件/目录、`.env*`、超过 256KB 的文件、任何二进制非文本文件。
 - `references/` 文件含其他仓库专属名/机器名：拦截并删除该技能目录。
 - 软链接：真路径越出技能目录（源技能根也必须在 `~/.claude/skills` 内）、目标位置是软链接，一律拒绝；内部软链接解引用后是隐藏文件/目录或隐藏技能的不拷入，不让 `.env` 换个链接名混过去。
-- 每个技能先拷入工作树 `_tmp/` 下的临时目录，逐个调用 `scripts/sanitize.py scan --all --root <技能目录>` 复扫，并再核机器名/项目专属词（本机 `project-terms`、`places`/`hosts` 登记名与连接，短机器名也算；`$HOME/work` 里带 `.factory` 的仓名、主机名）；扫过才原子移入 `_ref/skills/`，半途中断不把 `.tmp` 带进 `_ref`。命中任意敏感词或机器名立即删除该目录并报错拦截，绝不放行。
+- 每个技能先拷入工作树 `_tmp/` 下的临时目录，直接导入同仓 `scripts/sanitize.py` 做封闭复扫（不读项目 `.factory/sanitize-allow`，逐行剥除 `fac-sanitize-ok` 标记，绝不放行同一行的真实密钥），并再核机器名/主机配置脱敏词（本机 `project-terms`、`places`/`hosts` 登记名与连接，短机器名也算；`$HOME/work` 里带 `.factory` 的仓名、主机名）；扫过才原子移入 `_ref/skills/`，半途中断不把 `.tmp` 带进 `_ref`。命中任意敏感词或机器名立即删除该目录并报错拦截，绝不放行。
 - 同步失败时 `scripts/fac` 在远程 `push` 前中止，不启动工人；成功时在 `brief.run.md` 尾段追加一行提示，告诉工人看 `_ref/skills/<技能>/SKILL.md`。
 
 ## 手动检查

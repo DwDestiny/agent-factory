@@ -1148,6 +1148,8 @@ w("other-skill/SKILL.md", "# other\n")
 w("lark-private/SKILL.md", "# lark\n")
 w("wecomcli-chat/SKILL.md", "# wecom\n")
 w("secret-skill/SKILL.md", "API_KEY=sk-live-AbCdEfGhIjKlMnOpQrSt\n")
+w("allow-skill/SKILL.md", "API_KEY=sk-live-AbCdEfGhIjKlMnOpQrSt\n")
+w("marker-skill/SKILL.md", "API_KEY=sk-live-AbCdEfGhIjKlMnOpQrSt  # fac-sanitize-ok\n")
 w("badref-skill/SKILL.md", "# badref\n")
 w("badref-skill/references/private.md", "内部项目 secret-term 的说明\n")
 w("sym-skill/SKILL.md", "# sym\n")
@@ -1183,6 +1185,15 @@ printf 'fh host fh\n' > "$CF/places"
 FAC_REMOTE_SKILLS='machine-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/skmh.out" 2> "$T/skmh.err"; skm=$?
 [ "$skm" != 0 ] && [ ! -e "$WTSK/_ref/skills/machine-skill" ] && has "$(cat "$T/skmh.err")" '机器名' && has "$(cat "$T/skmh.err")" '拦截' && [ -z "$(git -C "$WTSK" status --porcelain)" ]; skmok=$?
 ok "W2-B 短机器名也熔断：places 里两字母的 fh 写进技能正文，复扫命中后删目录、退出非 0，工作树仍零脏树" $skmok
+# 封闭复扫：项目 .factory/sanitize-allow 放行 SKILL.md、密钥行尾带 # fac-sanitize-ok 都不能绕过，仍强拦截删目录退 2
+printf 'SKILL.md\n' > "$SP/.factory/sanitize-allow"
+FAC_REMOTE_SKILLS='allow-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/skallow.out" 2> "$T/skallow.err"; ska=$?
+rm -f "$SP/.factory/sanitize-allow"
+FAC_REMOTE_SKILLS='marker-skill' python3 "$H/scripts/skill_sync.py" sync --root "$SP" --wt "$WTSK" --brief /dev/null > "$T/skmarker.out" 2> "$T/skmarker.err"; skb=$?
+[ "$ska" = 2 ] && [ ! -e "$WTSK/_ref/skills/allow-skill" ] && has "$(cat "$T/skallow.err")" 'sanitize' && has "$(cat "$T/skallow.err")" '拦截' && [ -z "$(git -C "$WTSK" status --porcelain)" ]; skallowok=$?
+[ "$skb" = 2 ] && [ ! -e "$WTSK/_ref/skills/marker-skill" ] && has "$(cat "$T/skmarker.err")" 'sanitize' && has "$(cat "$T/skmarker.err")" '拦截' && [ -z "$(git -C "$WTSK" status --porcelain)" ]; skmarkerok=$?
+ok "W2-B 封闭复扫：项目 .factory/sanitize-allow 放行 SKILL.md 仍被强拦截，删目录、退出 2、工作树零脏树" $skallowok
+ok "W2-B 封闭复扫：密钥行尾带 # fac-sanitize-ok 仍被强拦截，删目录、退出 2、工作树零脏树" $skmarkerok
 # fac 远程 push 前按需调用 + brief.run.md 尾段提示；密钥技能被拦时根本不 push
 printf 'fh host fh\n' > "$CF/places"; printf 'zcode * 自动\n' > "$CF/migrate"; : > "$CF/policy"; rm -f "$CF/ext/remote.sh"; rm -rf "$CF/probe" "$CF/leases"
 mkdir -p "$DRH/.local/bin"; printf '#!/bin/sh\nexit 0\n' > "$DRH/.local/bin/zcode"; chmod +x "$DRH/.local/bin/zcode"
