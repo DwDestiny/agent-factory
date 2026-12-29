@@ -649,12 +649,26 @@ def step_max_cap():
     return max(STEP_MAX_MIN, min(STEP_MAX_MAX, n))
 
 
-def project_share_cap(weights, root, step_max=None):
-    """项目份额槽位：权重至少一份，每份 step_max 个槽位（缺省权重 1 时就是单拍上限）。"""
+def project_share_cap(weights, root, step_max=None, projects=None):
+    """项目份额槽位：单拍上限按各项目份额权重分给本项目的那一份（floor，至少 1 份）。
+    只有一个项目时就是整个单拍上限；两个等份项目时各 1 份，保持跨项目份额公平。"""
     sm = step_max_cap() if step_max is None else int(step_max)
+    names = set()
+    if projects:
+        for x in projects:
+            n = proj_name(str(x))
+            if n:
+                names.add(n)
+    elif isinstance(weights, dict) and weights:
+        names.update(str(k) for k in weights)
+    names.add(proj_name(str(root)))
+    total = 0.0
+    for n in names:
+        total += weight_of(weights, n)
     w = weight_of(weights, root)
     try:
-        return max(1, int(math.ceil(w * sm)))
+        share = (w / total) if total > 0 else 1.0
+        return max(1, int(math.floor(sm * share + 1e-9)))
     except (TypeError, ValueError, OverflowError):
         return max(1, sm)
 
@@ -673,12 +687,12 @@ def project_running_count(root, info):
         return 0
 
 
-def step_max_for(root, weights, info, paused=False):
+def step_max_for(root, weights, info, paused=False, projects=None):
     """这一步给这个项目最多派几件：暂停 0；否则 min(FAC_DISPATCH_STEP_MAX, max(1, share_cap - running))。"""
     if paused:
         return 0
     sm = step_max_cap()
-    cap = project_share_cap(weights, root, sm)
+    cap = project_share_cap(weights, root, sm, projects=projects)
     running = project_running_count(root, info)
     return max(1, min(sm, max(1, cap - running)))
 
@@ -999,7 +1013,7 @@ def one_round(roots, weights, info, paused, verbose):
                     info[r]["cpu"] = cpu_from_leases(proj_name(r))   # 这轮还没叫到的：它的活可能刚做完，选之前再看一眼账，别拿开头那一眼排
             target = min(choices, key=lambda r: order_key(r, info, weights))
         called.add(target)
-        maxn = step_max_for(target, weights, info, paused)
+        maxn = step_max_for(target, weights, info, paused, projects=cands)
         steps += 1
         if verbose:
             print("步：{}（--max {}{}）".format(proj_name(target), maxn, "，提到最前" if boosted else ""), flush=True)
