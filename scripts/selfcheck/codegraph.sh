@@ -80,21 +80,21 @@ else:
 PY
 mkdir -p "$T/cgbin"; cp "$T/cgbin-codegraph" "$T/cgbin/codegraph"; cp "$T/cgbin-codegraph" "$T/cgbin/spannercg"; chmod +x "$T/cgbin"/*
 cat > "$T/cg_probe.py" <<'PY'
-import ast, json, os, shutil, stat, subprocess, sys, time
+import ast, hashlib, json, os, shutil, stat, subprocess, sys, time
 H, T = sys.argv[1], sys.argv[2]
 S = os.path.join(H, "scripts")
 sys.path.insert(0, S)
 BIN = os.path.join(T, "cgbin")
 os.environ["PATH"] = BIN + os.pathsep + os.environ.get("PATH", "")
 for k in list(os.environ):
-    if k.startswith(("FAC_CODEGRAPH", "FAC_SPANNERCG", "CG_FAKE")): os.environ.pop(k, None)
+    if k.startswith(("FAC_CODEGRAPH", "FAC_SPANNERCG", "FAC_REMOTE_CODEGRAPH", "CG_FAKE")): os.environ.pop(k, None)
 import codegraph, codegraph_brief, impact, impact_chains, placing, places
 import flow
 
 NOBIN = os.path.join(T, "没有这个目录", "nope")   # 设成它就是“这台机器没装”
 def use(**kv):   # 每条用例自己定：开不开、用哪个后端、CLI 在哪
     for k in list(os.environ):
-        if k.startswith(("FAC_CODEGRAPH", "FAC_SPANNERCG", "CG_FAKE")): os.environ.pop(k, None)
+        if k.startswith(("FAC_CODEGRAPH", "FAC_SPANNERCG", "FAC_REMOTE_CODEGRAPH", "CG_FAKE")): os.environ.pop(k, None)
     os.environ.update({k: v for k, v in kv.items() if v is not None})
 def w(root, rel, text):
     p = os.path.join(root, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -347,12 +347,16 @@ def s_hotpath():
 
 def s_keys():
     use()
-    for k in ("FAC_CODEGRAPH", "FAC_CODEGRAPH_AUTO_INIT", "FAC_CODEGRAPH_DEPTH", "FAC_CODEGRAPH_BRIEF"): assert places.key_scope(k) == "project", k
+    for k in ("FAC_CODEGRAPH", "FAC_CODEGRAPH_AUTO_INIT", "FAC_CODEGRAPH_DEPTH", "FAC_CODEGRAPH_BRIEF", "FAC_REMOTE_CODEGRAPH"): assert places.key_scope(k) == "project", k
     for k in ("FAC_CODEGRAPH_BIN", "FAC_CODEGRAPH_TIMEOUT_S", "FAC_CODEGRAPH_INIT_TIMEOUT_S", "FAC_SPANNERCG_BIN", "FAC_SPANNERCG_ENDPOINT"): assert places.key_scope(k) == "machine", k
     cfg = os.path.join(T, "cg-config"); w(T, "cg-config", "FAC_CODEGRAPH=codegraph\nFAC_SPANNERCG_ENDPOINT=https://spanner.invalid\nFAC_CODEGRAPH_BIN=/x/codegraph\nFAC_CODEGRAPH_INIT_TIMEOUT_S=9\n")
     got = dict(places._read_config_kv(cfg, allow=places.project_key))
     assert got == {"FAC_CODEGRAPH": "codegraph"}, got   # 项目 .factory/config 里写机器级的键，读了也不算
-    return "FAC_CODEGRAPH 等 4 个归项目级，FAC_CODEGRAPH_BIN/TIMEOUT_S/INIT_TIMEOUT_S 与 FAC_SPANNERCG_* 归机器级；项目配置里的机器级键不生效"
+    p1 = codegraph.remote_plan(SMALL); p2 = codegraph.remote_plan(BIG)
+    assert p1["enabled"] is False and p2["enabled"] is True and "repo_key" not in p2, (p1, p2)
+    assert codegraph.remote_plan(BIG, env={"FAC_REMOTE_CODEGRAPH": "off"})["enabled"] is False
+    assert not hasattr(codegraph, "remote_repo_key")   # 远端缓存键只由 remote.sh 的 REPO_KEY 算一份，Python 侧不再重复
+    return "FAC_CODEGRAPH 等 5 个归项目级（含 FAC_REMOTE_CODEGRAPH），FAC_CODEGRAPH_BIN/TIMEOUT_S/INIT_TIMEOUT_S 与 FAC_SPANNERCG_* 归机器级；项目配置里的机器级键不生效；远端计划 Tier 1/2 开、Tier 3 与 off 关且不再另算 repo_key"
 
 def s_v167_status():
     use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167")
@@ -561,6 +565,202 @@ def s_configured_bin_abs():
         else: os.environ["FAC_HOME"] = old_home
     return "相对 bin（./evilcg、evilcg、../evilcg）与动态 cwd 写法（/proc/self、/proc/./self、/proc/thread-self、/proc/<pid>/cwd、前导 //、软链接文件与任意中间目录软链接）均拒绝且零执行；绝对路径 bin 正常识别并出 provider=codegraph"
 
+
+def s_probe_remote_codegraph():
+    base = os.path.join(T, "cg-probe-remote"); home = os.path.join(base, "home")
+    fake = os.path.join(base, "bin"); nobin = os.path.join(base, "nobin")
+    for d in (home + "/.local/bin", home + "/.cargo/bin", fake, nobin, base + "/tools"): os.makedirs(d, exist_ok=True)
+    for c in ("uname", "awk", "df", "tr", "head", "wc", "sed", "id", "ls", "sleep", "cat", "date", "sysctl", "vm_stat", "sh", "grep", "nproc"):
+        p = shutil.which(c)
+        if p: os.symlink(p, os.path.join(nobin, c))
+    def mk(path, ver):
+        with open(path, "w", encoding="utf-8") as f: f.write("#!/bin/sh\necho %s\n" % ver)
+        os.chmod(path, 0o755)
+    def run(path):
+        env = os.environ.copy(); env.update(PATH=path, HOME=home, FAC_TOOLS_DIR=os.path.join(base, "tools"))
+        for k in ("FAC_CODEGRAPH", "FAC_CODEGRAPH_BIN"): env.pop(k, None)
+        r = subprocess.run([os.path.join(nobin, "sh"), "-c", places.PROBE_SH], capture_output=True, text=True, env=env, timeout=30)
+        return r, places.parse_probe(r.stdout)
+    mk(os.path.join(fake, "codegraph"), "v1.6.7")
+    r, f = run(fake + ":" + nobin)
+    assert r.returncode == 0 and f and f.get("codegraph") == "ok" and "1.6.7" in f.get("codegraph_ver", ""), (r.returncode, f, r.stderr[-200:])
+    os.unlink(os.path.join(fake, "codegraph"))
+    r, f = run(nobin)
+    assert r.returncode == 0 and f and f.get("codegraph") == "no", (r.returncode, f)
+    mk(os.path.join(home, ".local", "bin", "codegraph"), "codegraph 1.6.7")
+    r, f = run(nobin)
+    assert r.returncode == 0 and f and f.get("codegraph") == "ok" and "1.6.7" in f.get("codegraph_ver", ""), (r.returncode, f)
+    os.unlink(os.path.join(home, ".local", "bin", "codegraph"))
+    mk(os.path.join(home, ".cargo", "bin", "codegraph"), "v9.9.9")
+    r, f = run(nobin)
+    assert r.returncode == 0 and f and f.get("codegraph") == "ok" and "9.9.9" in f.get("codegraph_ver", ""), (r.returncode, f)
+    os.unlink(os.path.join(home, ".cargo", "bin", "codegraph"))
+    tcg = os.path.join(base, "tools", "tool", "bin", "codegraph"); os.makedirs(os.path.dirname(tcg), exist_ok=True); mk(tcg, "v2.0.0")
+    r, f = run(nobin)
+    assert r.returncode == 0 and f and f.get("codegraph") == "ok" and "2.0.0" in f.get("codegraph_ver", ""), (r.returncode, f)
+    return "PROBE_SH 按 PATH、~/.local/bin、~/.cargo/bin、FAC_TOOLS_DIR/*/bin 探到 codegraph=ok 与版本；缺了记 codegraph=no，探测照常成功"
+
+def _ui_shots_hash():
+    root = os.path.join(H, "scripts", "ui"); h = hashlib.sha256(); n = 0
+    skipd = {"__pycache__", ".git", ".pytest_cache", "node_modules", "_tmp"}; skipf = {".DS_Store"}
+    skipsuf = (".pyc", ".pyo", ".swp", ".swo", ".tmp", "~")
+    for dp, dns, fns in os.walk(root):
+        dns[:] = sorted(x for x in dns if x not in skipd)
+        for fn in sorted(fns):
+            if fn in skipf or fn.endswith(skipsuf): continue
+            p = os.path.join(dp, fn)
+            if os.path.islink(p): continue
+            try: st = os.stat(p); data = open(p, "rb").read()
+            except OSError: continue
+            rel = os.path.relpath(p, root).replace(os.sep, "/")
+            h.update(rel.encode("utf-8")); h.update(b"\0"); h.update(oct(st.st_mode & 0o111).encode("ascii")); h.update(b"\0"); h.update(data); h.update(b"\0"); n += 1
+    return h.hexdigest() if n else ""
+
+def s_remote_codegraph():
+    def run_env_extra(path):
+        r = subprocess.run(["bash", "-c", 'unset FAC_EXTRA_PATH; . "$1" >/dev/null 2>&1; printf "%s" "${FAC_EXTRA_PATH:-}"', "env", path],
+                           capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, (r.returncode, r.stderr[-200:])
+        return r.stdout
+    files = {("m%02d.py" % i): "def run():\n    return %d\n" % i for i in range(60)}
+    files[".gitignore"] = "_tmp/\n"
+    root = repo("cg-remote", files)
+    wt = os.path.join(root, "_tmp", "wt"); os.makedirs(os.path.join(root, "_tmp"), exist_ok=True)
+    git(root, "worktree", "add", "-q", "-b", "work", wt)
+    brief = os.path.join(root, "_tmp", "factory", "cgj", "brief.md"); w(root, "_tmp/factory/cgj/brief.md", "# 任务\n")
+    lout = os.path.join(root, "_tmp", "factory", "cgj", "out-zcode"); os.makedirs(lout, exist_ok=True)
+    eng = os.path.join(T, "cg-remote-eng"); w(T, "cg-remote-eng", "#!/bin/sh\nexit 0\n"); os.chmod(eng, 0o755)
+    tbare = os.path.join(T, "cg-remote-bare"); git(T, "init", "-q", "--bare", tbare); git(root, "push", "-q", tbare, "HEAD:refs/heads/work")
+    def setup(tag, parent=None, tools_cg=False):
+        base = os.path.join(parent or T, "cg-remote-" + tag); rr = os.path.join(base, "rr"); rh = os.path.join(rr, "rh")
+        fakebin = os.path.join(base, "bin"); os.makedirs(fakebin); os.makedirs(os.path.join(rh, ".local", "bin"))
+        ssh = os.path.join(fakebin, "ssh")
+        w(fakebin, "ssh", r"""#!/usr/bin/env python3
+import os, sys, subprocess
+args = sys.argv[1:]
+if '-G' in args:
+    print('controlpath none'); sys.exit(0)
+if '-O' in args: sys.exit(0)
+takes = {'-o','-p','-l','-i','-F','-S','-L','-R','-D','-J','-W','-b','-c','-m','-E','-e','-I','-Q','-w'}
+i = 0; host = None
+while i < len(args):
+    a = args[i]
+    if a in takes: i += 2; continue
+    if a.startswith('-'): i += 1; continue
+    host = a; i += 1; break
+cmd = args[i:]
+home = os.path.join(os.environ['RR_HOME'], host)
+os.makedirs(home, exist_ok=True)
+env = dict(os.environ); env['HOME'] = home
+env['PATH'] = ':'.join([os.path.join(home, '.local', 'bin'), os.path.join(home, '.cargo', 'bin'), '/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'])
+if not cmd: sys.exit(0)
+if len(cmd) == 1: r = subprocess.run(['bash', '-c', cmd[0]], cwd=home, env=env)
+else: r = subprocess.run(cmd, cwd=home, env=env)
+sys.exit(r.returncode)
+""")
+        os.chmod(ssh, 0o755)
+        os.makedirs(os.path.join(rh, "fac", "kit", "zcode"), exist_ok=True)
+        shutil.copy(os.path.join(H, "scripts", "engines", "fac-path.sh"), os.path.join(rh, "fac", "kit", "zcode", "fac-path.sh"))
+        zc = os.path.join(rh, ".local", "bin", "zcode"); w(os.path.dirname(zc), os.path.basename(zc), "#!/bin/sh\nexit 0\n"); os.chmod(zc, 0o755)
+        cg = os.path.join(rh, "fac", "tools", "tool", "bin", "codegraph") if tools_cg else os.path.join(rh, ".local", "bin", "codegraph")
+        if tools_cg:
+            w(rh, ".config/factory/config", "FAC_TOOLS_DIR=%s\n" % os.path.join(rh, "fac", "tools"))
+        w(os.path.dirname(cg), "codegraph", r"""#!/usr/bin/env python3
+import os, sys, time
+a = sys.argv[1:]
+mode = os.environ.get("RCG_MODE", "ok")
+with open(os.path.join(os.environ.get("HOME", "/tmp"), "cg-calls.log"), "a", encoding="utf-8") as f: f.write(" ".join(a) + "\n")
+if a[:1] == ["--version"]: print("v1.6.7"); sys.exit(0)
+if mode == "slow": time.sleep(3); sys.exit(0)   # 3 秒仍远大于 0.2 秒超时阈值：正常靠 timeout 截断，缺 timeout 时也不无谓空等 8 秒
+if mode == "syncfail" and a[:1] == ["sync"]: sys.exit(3)
+if mode == "initfail" and a[:1] == ["init"]: sys.exit(3)
+if a[:1] == ["init"]:
+    os.makedirs(".codegraph", exist_ok=True)
+    open(".codegraph/.init-calls", "a", encoding="utf-8").write(" ".join(a) + "\n")
+    open(".codegraph/.calls", "a", encoding="utf-8").write("init\n")
+    open(".codegraph/index.db", "w", encoding="utf-8").write("remote-index\n")
+elif a[:1] == ["sync"]:
+    os.makedirs(".codegraph", exist_ok=True)
+    open(".codegraph/.calls", "a", encoding="utf-8").write("sync\n")
+    open(".codegraph/.sync-cwd", "w", encoding="utf-8").write(os.getcwd())
+    open(".codegraph/index.db", "w", encoding="utf-8").write("remote-index\n")
+else: sys.exit(2)
+""")
+        os.chmod(cg, 0o755)
+        os.makedirs(os.path.join(rh, "fac", "tools", "ui-shots"), exist_ok=True)
+        w(rh, "fac/tools/ui-shots/shots.mjs", "// test\n")
+        w(rh, "fac/tools/.ui-shots.sha", _ui_shots_hash() + "\n")
+        os.makedirs(os.path.join(rh, "fac", "out", "cgj", "o"), exist_ok=True)
+        bare = os.path.join(rh, "fac", "cgremote.git"); os.makedirs(os.path.dirname(bare), exist_ok=True)
+        shutil.copytree(tbare, bare)
+        env = os.environ.copy()
+        for k in list(env):
+            if k.startswith(("FAC_CODEGRAPH", "FAC_SPANNERCG", "FAC_REMOTE_CODEGRAPH", "CG_FAKE")) or k == "FAC_EXTRA_PATH": env.pop(k, None)
+        env["PATH"] = fakebin + os.pathsep + env.get("PATH", "")
+        env.update({"RR_HOME": rr, "FAC_HOST": "rh", "FAC_JOB": "cgj", "FAC_ENGINE": "zcode", "FAC_ROLE": "审查", "FAC_WORKTREE": wt, "FAC_BRIEF": brief, "FAC_OUT": lout, "FAC_TMO": "60", "FAC_BASE": "main", "FAC_PROJECT_ROOT": root, "FAC_PROJECT": "cgremote", "FAC_ENGINE_SCRIPT": eng, "FAC_HOME": os.path.join(base, "fachome")})
+        def run(act, **kw):
+            e = env.copy(); e.update({k: str(v) for k, v in kw.items()})
+            return subprocess.run(["bash", os.path.join(H, "scripts", "drivers", "remote.sh"), act], env=e, capture_output=True, text=True, timeout=60)
+        return rh, run
+    rh, run = setup("ok")
+    p = run("prepare"); assert p.returncode == 0, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    cache = os.path.join(rh, "fac", "codegraph", "cgremote")
+    assert open(os.path.join(cache, ".codegraph", ".init-calls"), encoding="utf-8").read().splitlines() == ["init -y --local-only ."]
+    assert open(os.path.join(cache, ".codegraph", ".calls"), encoding="utf-8").read().splitlines() == ["init", "sync"]
+    assert open(os.path.join(cache, ".codegraph", ".sync-cwd"), encoding="utf-8").read() == cache
+    outdir = os.path.join(rh, "fac", "out", "cgj")
+    assert os.path.isfile(os.path.join(outdir, "codegraph-snapshot", "index.db"))
+    assert open(os.path.join(outdir, "codegraph-bin"), encoding="utf-8").read().strip() == os.path.join(rh, ".local", "bin")
+    assert os.path.join(rh, ".local", "bin") in run_env_extra(os.path.join(outdir, "run.env")).split(":")
+    p = run("start"); assert p.returncode == 0 and "started" in p.stdout, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    rw = os.path.join(rh, "fac", "work", "cgj")
+    assert os.path.isfile(os.path.join(rw, ".codegraph", "index.db"))
+    ex = subprocess.run(["git", "-C", rw, "rev-parse", "--git-path", "info/exclude"], capture_output=True, text=True).stdout.strip()
+    if not os.path.isabs(ex): ex = os.path.join(rw, ex)
+    lines = [x.strip() for x in open(ex, encoding="utf-8").read().splitlines()]
+    assert ".codegraph/" in lines or "/.codegraph/" in lines, lines
+    assert subprocess.run(["git", "-C", rw, "status", "--porcelain"], capture_output=True, text=True).stdout == ""
+    rv = open(os.path.join(outdir, "run.env"), encoding="utf-8").read()
+    extra = run_env_extra(os.path.join(outdir, "run.env"))
+    assert os.path.join(rh, ".local", "bin") in extra.split(":") and "FAC_EXTRA_PATH=" in rv, (extra, rv)
+    p = run("prepare"); assert p.returncode == 0, p.stderr[-200:]
+    assert open(os.path.join(cache, ".codegraph", ".calls"), encoding="utf-8").read().splitlines() == ["init", "sync", "sync"]
+    rh2, run2 = setup("neg")
+    cgp = os.path.join(rh2, ".local", "bin", "codegraph"); cgsrc = open(cgp, encoding="utf-8").read()
+    os.unlink(cgp)
+    p = run2("prepare"); lines = (p.stdout + p.stderr).splitlines()
+    assert p.returncode == 0 and len([x for x in lines if "codegraph" in x]) == 1 and "跳过" in "\n".join(lines), (p.returncode, lines)
+    assert not os.path.isdir(os.path.join(rh2, "fac", "codegraph", "cgremote", ".codegraph"))
+    p = run2("start"); assert p.returncode == 0 and "started" in p.stdout, (p.returncode, p.stdout[-200:], p.stderr[-200:])
+    assert not os.path.isdir(os.path.join(rh2, "fac", "work", "cgj", ".codegraph"))
+    w(os.path.dirname(cgp), "codegraph", cgsrc); os.chmod(cgp, 0o755)
+    p = run2("prepare", FAC_REMOTE_CODEGRAPH="off"); assert p.returncode == 0, p.stderr[-200:]
+    assert not os.path.exists(os.path.join(rh2, "cg-calls.log")) and not os.path.isdir(os.path.join(rh2, "fac", "codegraph", "cgremote", ".codegraph"))
+    p = run2("prepare", RCG_MODE="syncfail"); lines = (p.stdout + p.stderr).splitlines()
+    assert p.returncode == 0 and len([x for x in lines if "codegraph" in x]) == 1 and "sync 失败" in "\n".join(lines) and "跳过" in "\n".join(lines), (p.returncode, lines)
+    assert not os.path.isdir(os.path.join(rh2, "fac", "out", "cgj", "codegraph-snapshot"))
+    p = run2("prepare", RCG_MODE="slow", FAC_CODEGRAPH_INIT_TIMEOUT_S="0.2"); lines = (p.stdout + p.stderr).splitlines()
+    assert p.returncode == 0 and len([x for x in lines if "codegraph" in x]) == 1 and "超时" in "\n".join(lines) and "跳过" in "\n".join(lines), (p.returncode, lines)
+    zh_tmp = os.path.join(T, "中文TMPDIR"); os.makedirs(zh_tmp, exist_ok=True)
+    rhz, runz = setup("zh", parent=zh_tmp)
+    p = runz("prepare", TMPDIR=zh_tmp); assert p.returncode == 0, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    assert os.path.isfile(os.path.join(rhz, "fac", "out", "cgj", "codegraph-snapshot", "index.db"))
+    p = runz("start", TMPDIR=zh_tmp); assert p.returncode == 0 and "started" in p.stdout, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    envz = os.path.join(rhz, "fac", "out", "cgj", "run.env")
+    rawz = open(envz, encoding="utf-8").read()
+    wantz = os.path.join(rhz, ".local", "bin")
+    assert wantz in run_env_extra(envz).split(":"), (wantz, rawz)   # 正：子 shell source 后展开得到中文真实路径
+    assert wantz not in rawz, rawz   # 反：run.env 原文按 %q 转义不含中文原文，旧的字面子串断言在中文路径下必红
+    rh3, run3 = setup("tools", tools_cg=True)
+    p = run3("prepare"); assert p.returncode == 0, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    cache3 = os.path.join(rh3, "fac", "codegraph", "cgremote")
+    assert open(os.path.join(cache3, ".codegraph", ".calls"), encoding="utf-8").read().splitlines() == ["init", "sync"]
+    p = run3("start"); assert p.returncode == 0 and "started" in p.stdout, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    tbin = os.path.join(rh3, "fac", "tools", "tool", "bin")
+    assert tbin in run_env_extra(os.path.join(rh3, "fac", "out", "cgj", "run.env")).split(":"), tbin
+    assert os.path.isfile(os.path.join(rh3, "fac", "work", "cgj", ".codegraph", "index.db"))
+    return "假 SSH/假 codegraph：远端有 CLI 时 prepare 在 ~/fac/codegraph/<REPO_KEY> init+sync（二次增量只 sync），start 把快照放进工作树并写 info/exclude 保持零脏树、bin 进 run.env FAC_EXTRA_PATH；缺 CLI/off/sync 失败/超时各一行诊断且退 0；中文路径 TMPDIR 下 source run.env 正反核对通过；FAC_TOOLS_DIR/tool/bin/codegraph 命中"
+
 CHECKS = [
     ("项目画像分级：小仓/纯 Shell 仓 Tier 3 零落盘，大仓选 Tier 1", s_tier),
     ("FAC_CODEGRAPH=off：五个入口都退 provider=none，零子进程", s_off),
@@ -583,6 +783,8 @@ CHECKS = [
     ("真实 v1.6.7 impact：-f 路径调用与 ID 边还原", s_v167_impact),
     ("真实 v1.6.7 cycles：退 1 保留环，退 2/坏 JSON 降级", s_v167_cycles),
     ("codegraph-configured bin 必须绝对路径：相对路径拒执行、绝对路径正常识别", s_configured_bin_abs),
+    ("远端 PROBE_SH 探 codegraph 与版本（PATH、~/.local/bin、~/.cargo/bin），缺失不报故障", s_probe_remote_codegraph),
+    ("远端 prepare 按需共享建库、start 隔离快照与 FAC_EXTRA_PATH，缺 CLI/off/失败/超时优雅退化", s_remote_codegraph),
 ]
 for label, fn in CHECKS:
     try:
@@ -598,6 +800,11 @@ PY
 t0=$(date +%s)
 python3 "$T/cg_probe.py" "$H" "$T" > "$T/cg_probe.out" 2> "$T/cg_probe.err"; prc=$?
 cgt=$(( $(date +%s) - t0 ))
+# 第 39 片从 13 条探针扩到 23 条（含 4 套假 SSH 远端 prepare/start 与慢超时夹具），2-vCPU CI 并发跑 4 片时实测 19～21 秒；
+# 稳态上限默认 45 秒（CG_SELFCHECK_MAX_S 可覆盖；空、非负整数以外的值退回 45），只拦真正挂死。
+# 负向核对：CG_SELFCHECK_MAX_S=0 或退回 15 秒这类过紧阈值时，下面这条耗时项必红。
+max_s="${CG_SELFCHECK_MAX_S:-45}"
+case "$max_s" in ''|*[!0-9]*) max_s=45;; esac
 if [ "$prc" != 0 ] || [ ! -s "$T/cg_probe.out" ]; then
   perr="$(tail -4 "$T/cg_probe.err" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
   ok "codegraph 探针完整跑完（退出 ${prc}）${perr:+：$perr}" 1
@@ -608,5 +815,5 @@ else
     if [ -n "$pdetail" ]; then ok "${pname}（${pdetail}）" "$prr"; else ok "$pname" "$prr"; fi
   done < "$T/cg_probe.out"
   cgn="$(grep -c . "$T/cg_probe.out")"
-  ok "第 39 片全程离线，${cgn} 条探针共耗时 ${cgt} 秒，不超过 15 秒" $([ "$prc" = 0 ] && [ "$cgn" -gt 0 ] && [ "$cgt" -le 15 ]; echo $?)
+  ok "第 39 片全程离线，${cgn} 条探针共耗时 ${cgt} 秒，不超过 ${max_s} 秒" $([ "$prc" = 0 ] && [ "$cgn" -gt 0 ] && [ "$max_s" -gt 0 ] && [ "$cgt" -le "$max_s" ]; echo $?)
 fi

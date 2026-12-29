@@ -49,7 +49,7 @@ else
 fi
 TMO="${FAC_TMO:-3600}"; BASE="${FAC_BASE:-main}"; ROOT="${FAC_PROJECT_ROOT:-$WT}"; PROJECT="${FAC_PROJECT:-$(basename "$ROOT")}"
 if [ -z "${PROJECT:-}" ]; then [ -n "${ROOT:-}" ] && PROJECT="$(basename "$ROOT")"; fi
-# 共享依赖缓存按项目分目录的 repo-key：只留字母数字 ._-，去掉开头的点/横线，不留下跨目录穿越
+# 共享依赖/codegraph 缓存按项目分目录的 repo-key（唯一真源：依赖缓存和远端 codegraph 都用这一份）：只留字母数字 ._-，去掉开头的点/横线，不留下跨目录穿越
 REPO_KEY="$(printf '%s' "$PROJECT" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-' | sed 's/^[.-]*//')"
 [ -n "$REPO_KEY" ] || REPO_KEY="project"
 BARE="fac/$PROJECT.git"; RW="fac/work/$JOB"; ROUT="fac/out/$JOB"; KIT="fac/kit/$ENG"
@@ -570,6 +570,181 @@ echo \"远程 Node 已选：\${bestver:-?}（\${best}），需要 >= \${need}\" 
   printf '%s\n' "$out" | grep -v '^FACNODEBIN=' >&2 || :
   if [ -z "$best" ]; then echo "远程 Node 主版本选择结果为空" >&2; return 1; fi
   printf '%s' "$best"
+}
+# 远端 codegraph 按需共享建库：Tier 1/2、FAC_REMOTE_CODEGRAPH != off 且远端有 codegraph 时，在 ~/fac/codegraph/<REPO_KEY>
+# 初始化/增量 init -y --local-only . + sync，把快照与 codegraph 所在 bin 放进结果目录；另写一份小脚本
+# codegraph-apply.sh 供 start 克隆后把快照放进工作树、写 info/exclude 和 run.env 的 FAC_EXTRA_PATH（不撑大 start 的远程命令行）。
+# 没装、超时、失败都只打一行非阻断诊断，照常放行（沿用主控机注入的脱敏简报）。
+remote_codegraph_prepare() {
+  local enabled="$1" tmo="$2" head body apply_body apply_b64 script
+  IFS= read -r -d '' apply_body <<'EOA' || :
+set +e
+out="$1"; rw="$2"
+snap="$out/codegraph-snapshot"
+[ -d "$snap" ] && [ ! -L "$snap" ] || exit 0
+[ -f "$out/codegraph-bin" ] && [ ! -L "$out/codegraph-bin" ] || exit 0
+cgbin="$(cat "$out/codegraph-bin" 2>/dev/null || :)"
+[ -n "$cgbin" ] && [ -d "$cgbin" ] || exit 0
+if [ -n "$rw" ] && [ -d "$rw" ] && [ ! -L "$rw" ] && [ ! -L "$rw/.codegraph" ]; then
+  rm -rf "$rw/.codegraph" 2>/dev/null || :
+  if mkdir -p "$rw/.codegraph" 2>/dev/null && cp -R -p "$snap/." "$rw/.codegraph/" >/dev/null 2>&1; then
+    wex="$(git -C "$rw" rev-parse --git-path info/exclude 2>/dev/null)" || wex=""
+    if [ -n "$wex" ]; then
+      case "$wex" in /*) ;; *) wex="$rw/$wex";; esac
+      mkdir -p "$(dirname "$wex")" 2>/dev/null || :
+      [ -f "$wex" ] || : > "$wex" 2>/dev/null || :
+      if [ -f "$wex" ] && ! grep -qxF '.codegraph/' "$wex" 2>/dev/null; then printf '.codegraph/\n' >> "$wex" 2>/dev/null || :; fi
+    fi
+  else
+    rm -rf "$rw/.codegraph" 2>/dev/null || :
+    echo "远程 codegraph：快照复制到工作树失败，跳过远端索引，沿用主控机脱敏图谱简报" >&2
+    exit 0
+  fi
+fi
+envf="$out/run.env"
+if [ -f "$envf" ] && [ ! -L "$envf" ]; then
+  cur="$( ( . "$envf" >/dev/null 2>&1; printf '%s' "${FAC_EXTRA_PATH:-}" ) 2>/dev/null || :)"
+  case ":$cur:" in
+    *":$cgbin:"*) ;;
+    *)
+      new="$cgbin"; [ -z "$cur" ] || new="$cur:$cgbin"
+      ( export LC_ALL=C; printf 'export FAC_EXTRA_PATH=%q\nexport PATH=%q:"$PATH"\n' "$new" "$new" ) >> "$envf" 2>/dev/null || :
+      ;;
+  esac
+elif [ ! -e "$envf" ] && [ ! -L "$envf" ]; then
+  mkdir -p "$out" 2>/dev/null || :
+  ( export LC_ALL=C; printf 'export FAC_EXTRA_PATH=%q\nexport PATH=%q:"$PATH"\n' "$cgbin" "$cgbin" ) > "$envf" 2>/dev/null || :
+fi
+exit 0
+EOA
+  apply_b64="$(printf '%s' "$apply_body" | base64 | tr -d '\n')"
+  head="CG_ENABLED=$(q "$enabled")
+CG_TMO=$(q "$tmo")
+REPO_KEY=$(q "$REPO_KEY")
+KIT=$(q "$KIT")
+RW=$(q "$RW")
+ROUT=$(q "$ROUT")
+BRANCH=$(q "$BRANCH")
+BARE=$(q "$BARE")
+CG_APPLY_B64=$(q "$apply_b64")
+"
+  IFS= read -r -d '' body <<'EOCG' || :
+home="${HOME:-}"
+if [ -z "$home" ] || [ "$home" = / ]; then
+  echo "远程 codegraph：家目录说不清，跳过远端建库，沿用主控机脱敏图谱简报" >&2
+  exit 0
+fi
+outdir="$home/$ROUT"
+snap="$outdir/codegraph-snapshot"
+binf="$outdir/codegraph-bin"
+applyf="$outdir/codegraph-apply.sh"
+rm -rf "$snap" "$binf" "$applyf" 2>/dev/null || :
+[ "$CG_ENABLED" = 1 ] || exit 0
+# 找 codegraph 与 PROBE_SH 同口径：加载 kit 里那份 fac-path.sh，fac_path cli 把 ~/.local/bin 和 FAC_TOOLS_DIR/*/bin 补进 PATH
+if [ -f "$home/$KIT/fac-path.sh" ] && [ ! -L "$home/$KIT/fac-path.sh" ]; then
+  . "$home/$KIT/fac-path.sh" 2>/dev/null || :
+  fac_path cli 2>/dev/null || :
+fi
+cg=""
+if command -v codegraph >/dev/null 2>&1; then cg="$(command -v codegraph)"; fi
+if [ -z "$cg" ] && [ -x "$home/.local/bin/codegraph" ]; then cg="$home/.local/bin/codegraph"; fi
+if [ -z "$cg" ] && [ -x "$home/.cargo/bin/codegraph" ]; then cg="$home/.cargo/bin/codegraph"; fi
+if [ -z "$cg" ]; then
+  echo "远程 codegraph：未检测到 codegraph 可执行文件，跳过远端建库，沿用主控机脱敏图谱简报" >&2
+  exit 0
+fi
+case "$cg" in /*) ;; *) cg="$(cd "$(dirname "$cg")" 2>/dev/null && pwd)/$(basename "$cg")";; esac
+cgbin="$(dirname "$cg")"
+if [ -f "$outdir/node-bin" ] && [ ! -L "$outdir/node-bin" ]; then
+  nb="$(cat "$outdir/node-bin" 2>/dev/null || :)"
+  if [ -n "$nb" ] && [ -d "$nb" ]; then PATH="$nb:$PATH"; export PATH; fi
+fi
+case "$CG_TMO" in ''|*[!0-9.]*|*.*.*|0|0.0|.) CG_TMO=300;; esac
+run_cg() {
+  if command -v timeout >/dev/null 2>&1; then timeout "$CG_TMO" "$@"; return $?; fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import subprocess,sys
+try:
+    r=subprocess.run(sys.argv[2:], timeout=float(sys.argv[1]))
+    sys.exit(r.returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+except OSError:
+    sys.exit(127)' "$CG_TMO" "$@"
+    return $?
+  fi
+  "$@"
+}
+diag() { echo "远程 codegraph：$1，跳过远端索引，沿用主控机脱敏图谱简报" >&2; }
+cachedir="$home/fac/codegraph"
+cache="$cachedir/$REPO_KEY"
+if [ -L "$cachedir" ] || [ -L "$cache" ]; then diag "共享缓存路径是软链接"; exit 0; fi
+mkdir -p "$cachedir" 2>/dev/null || { diag "共享缓存目录建不了"; exit 0; }
+lock="$cachedir/.$REPO_KEY.lock"
+lockok=0
+if command -v flock >/dev/null 2>&1; then
+  if { exec 8>"$lock"; } 2>/dev/null; then flock -w 120 8 2>/dev/null && lockok=1; fi
+elif command -v python3 >/dev/null 2>&1; then
+  if { exec 8>"$lock"; } 2>/dev/null; then
+    python3 -c 'import fcntl,signal,sys
+def give_up(*_): sys.exit(1)
+signal.signal(signal.SIGALRM, give_up); signal.alarm(int(sys.argv[1]))
+fcntl.flock(int(sys.argv[2]), fcntl.LOCK_EX)' 120 8 >/dev/null 2>&1 && lockok=1
+  fi
+fi
+if [ "$lockok" != 1 ]; then diag "等共享缓存锁失败"; exit 0; fi
+bare="$home/$BARE"
+if [ ! -d "$cache/.git" ]; then
+  mkdir -p "$cache" 2>/dev/null || { diag "共享缓存目录建不了"; exit 0; }
+  if ! git init -q "$cache" >/dev/null 2>&1; then diag "共享缓存初始化失败"; exit 0; fi
+fi
+if ! git -C "$cache" fetch -q "$bare" "refs/heads/$BRANCH" >/dev/null 2>&1; then diag "共享缓存拉取失败"; exit 0; fi
+if ! git -C "$cache" checkout -q -f -B "$BRANCH" FETCH_HEAD >/dev/null 2>&1; then diag "共享缓存检出失败"; exit 0; fi
+ex="$(git -C "$cache" rev-parse --git-path info/exclude 2>/dev/null)" || ex=""
+if [ -n "$ex" ]; then
+  case "$ex" in /*) ;; *) ex="$cache/$ex";; esac
+  mkdir -p "$(dirname "$ex")" 2>/dev/null || :
+  [ -f "$ex" ] || : > "$ex" 2>/dev/null || :
+  if [ -f "$ex" ] && ! grep -qxF '.codegraph/' "$ex" 2>/dev/null; then printf '.codegraph/\n' >> "$ex" 2>/dev/null || :; fi
+fi
+if [ ! -d "$cache/.codegraph" ]; then
+  ( cd "$cache" && run_cg "$cg" init -y --local-only . ) >/dev/null 2>&1
+  rc=$?
+  if [ "$rc" != 0 ]; then
+    if [ "$rc" = 124 ]; then diag "建库超时（${CG_TMO} 秒）"; else diag "建库失败（退出 ${rc}）"; fi
+    exit 0
+  fi
+fi
+( cd "$cache" && run_cg "$cg" sync ) >/dev/null 2>&1
+rc=$?
+if [ "$rc" != 0 ]; then
+  if [ "$rc" = 124 ]; then diag "sync 超时（${CG_TMO} 秒）"; else diag "sync 失败（退出 ${rc}）"; fi
+  exit 0
+fi
+tmp="$outdir/.codegraph-snapshot.tmp.$$"
+rm -rf "$tmp" 2>/dev/null || :
+if ! mkdir -p "$tmp" 2>/dev/null || ! cp -R -p "$cache/.codegraph/." "$tmp/" >/dev/null 2>&1; then
+  rm -rf "$tmp" 2>/dev/null || :
+  diag "快照复制失败"
+  exit 0
+fi
+rm -rf "$snap" 2>/dev/null || :
+if ! mv "$tmp" "$snap" >/dev/null 2>&1; then rm -rf "$tmp" 2>/dev/null || :; diag "快照落盘失败"; exit 0; fi
+if ! { printf '%s\n' "$cgbin" > "$binf.tmp.$$" 2>/dev/null && mv -f "$binf.tmp.$$" "$binf" >/dev/null 2>&1; }; then
+  rm -f "$binf.tmp.$$" 2>/dev/null || :; diag "可执行目录记录失败"; exit 0
+fi
+if printf '%s' "$CG_APPLY_B64" | base64 -d > "$applyf.tmp.$$" 2>/dev/null || printf '%s' "$CG_APPLY_B64" | base64 -D > "$applyf.tmp.$$" 2>/dev/null; then
+  mv -f "$applyf.tmp.$$" "$applyf" 2>/dev/null || { rm -f "$applyf.tmp.$$" 2>/dev/null || :; diag "应用脚本写不进结果目录"; exit 0; }
+else
+  rm -f "$applyf.tmp.$$" 2>/dev/null || :
+  diag "应用脚本写不进结果目录"
+  exit 0
+fi
+bash "$applyf" "$outdir" "$home/$RW" >/dev/null 2>&1 || :
+exit 0
+EOCG
+  script="$head$body"
+  rsh "$script" || :
 }
 # 远程侧脚本正文：按 plan（base64，避免引号/换行）查共享缓存、命中建软链接并写 exclude，未命中在锁内构建并写 .ready；全程只降级不失败
 deps_script_body() {   # <plan base64> [noguard] [gate]：嵌进 start 时外层已定义过 TOOLGUARD，传 noguard 不重复印（远程命令行有长度上限）
@@ -2372,6 +2547,16 @@ prepare)
   [ "$prc" = 0 ] || { echo "远程连接失败（退出 ${prc}）：重试 1 次仍失败：$H" >&2; exit 1; }
   ui_shots_sync || exit 1
   remote_deps_apply prepare || exit 1
+  BRANCH="$(wbranch "$(git -C "$WT" rev-parse --abbrev-ref HEAD)")"
+  cg_line="$(python3 "$HERE/../codegraph.py" remote-plan --root "$ROOT" 2>/dev/null | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin); print(("1" if d.get("enabled") else "0"), d.get("timeout_s") or 300)
+except Exception:
+    print("0 300")' 2>/dev/null || printf '0 300')"
+  cg_enabled="${cg_line%% *}"; cg_tmo="${cg_line#* }"
+  case "$cg_enabled" in 0|1) ;; *) cg_enabled=0;; esac
+  case "$cg_tmo" in ''|*[!0-9.]*|*.*.*|0|0.0|.) cg_tmo=300;; esac
+  remote_codegraph_prepare "$cg_enabled" "$cg_tmo" || :
   EP2="${FAC_ENGINE_SCRIPT:-$HERE/../engines/$ENG}"
   grep -q -- '--probe' "$EP2" 2>/dev/null || exit 0   # 启动脚本没实现 --probe 的没什么可探（要构建工具的活选场所时已经不放远程）
   FAC_BOX_KIT="$KIT" FAC_BOX_ENGINE="$ENG" FAC_BOX_ROUT="$ROUT" FAC_NEED_TOOLS="${FAC_NEED_TOOLS:-}" python3 - "$HERE/.." "$H" "$SSHX" <<'PYBOX'
@@ -2533,6 +2718,7 @@ if [ -n "\${FAC_EXTRA_PATH:-}" ]; then (export LC_ALL=C; printf 'export FAC_EXTR
 t="\$HOME/fac/out/\$JOB/tmp"   # 活名用上面写进 run.env 的 JOB 变量，不在双引号里拼转义过的活名：中文会留下一串转义，收尾时对不上目录（2026-12-15）
 if [ "\${#t}" -gt 64 ]; then t="/tmp/fac-\$(id -u)/\$JOB"; mkdir -p "\${t%/*}"; printf '%s\n' "\$t" > "\$out/tmpdir"; fi
 (export LC_ALL=C; printf 'FAC_TMP=%q\n' "\$t") >> "\$out/run.env"
+[ ! -f "\$out/codegraph-apply.sh" ] || bash "\$out/codegraph-apply.sh" "\$out" "\$HOME/\$RW" || :
 nohup bash "\$HOME/\$KIT/runner" "\$out" > "\$out/driver.log" 2>&1 < /dev/null &
 echo \$! > "\$out/worker.pid"
 echo started

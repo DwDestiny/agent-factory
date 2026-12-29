@@ -356,6 +356,20 @@ def profile_project(root, env=None):
                 "doc_files": docs, "shell_doc_ratio": round(ratio, 4), "strong_typed_files": strong, "has_topology": topology,
                 "codegraph_bin": cg, "spannercg_bin": sp, "spannercg_endpoint": endpoint, "spannercg_ready": spanner_ready})
     return out
+def remote_plan(root, project="", env=None):
+    """远端 prepare 的 codegraph 计划：Tier 1/2 且 FAC_REMOTE_CODEGRAPH != off 才按需建远端共享索引。
+    project 保留兼容旧调用；远端共享缓存目录名只由 remote.sh 的 REPO_KEY 算一份，Python 侧不再另算。"""
+    root = os.path.abspath(root)
+    prof = profile_project(root, env)
+    mode = (_setting(root, "FAC_REMOTE_CODEGRAPH", env) or "auto").strip().lower()
+    if mode not in ("auto", "off"): mode = "auto"
+    tier = prof["tier"]
+    enabled = mode != "off" and tier in (1, 2)
+    reason = "FAC_REMOTE_CODEGRAPH=off" if mode == "off" else ("" if enabled else "项目画像 Tier {}，不建远端索引".format(tier))
+    tmo = _positive_float(_machine_cfg("FAC_CODEGRAPH_INIT_TIMEOUT_S", env))
+    if tmo is None: tmo = 300.0
+    return {"enabled": enabled, "tier": tier, "mode": mode, "reason": reason, "timeout_s": tmo}
+
 def _backend(root, env):
     prof = profile_project(root, env)
     provider = prof["provider"]
@@ -622,6 +636,7 @@ def main(argv=None):
     q = bp("affected"); q.add_argument("--wt", required=True); q.add_argument("--base")
     q = bp("impact"); q.add_argument("targets", nargs="+"); q.add_argument("--depth", type=int, default=2); q.add_argument("--repo", action="append", default=[]); q.add_argument("--wt")
     bp("cycles")
+    q = bp("remote-plan"); q.add_argument("--project", default="")
     a = p.parse_args(argv)
     try:
         if a.cmd == "profile": r = profile_project(a.root)
@@ -629,6 +644,7 @@ def main(argv=None):
         elif a.cmd == "ensure-worktree-index": r = ensure_worktree_index(a.root, a.wt, timeout_s=a.timeout_s, auto_init=a.auto_init)
         elif a.cmd == "affected": r = affected(a.root, a.wt, a.base, timeout_s=a.timeout_s)
         elif a.cmd == "impact": r = impact(a.root, a.targets, depth=a.depth, repos=a.repo, wt=a.wt, timeout_s=a.timeout_s)
+        elif a.cmd == "remote-plan": r = remote_plan(a.root, a.project)
         else: r = cycles(a.root, timeout_s=a.timeout_s)
     except Exception as e:
         r = _degraded(time.monotonic(), "codegraph.py 内部异常：{}".format(e))
