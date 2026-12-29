@@ -55,6 +55,8 @@ killsteps; cln; rm -rf _tmp/wt-psus _tmp/factory/psus
 #       （① 作者交活自动排、时限照任务书给的 90 分钟；② 全过只写一条“可以合了”，没有单独的审查/验收 YES；③ NOT_VERIFIED 认成没过，
 #        合并结论“要返工”带问题草稿，不报判不了；④ 同一件第二轮同样的没过照样再写一条事件；⑤ 判不了没结论自动重跑 2 次才叫人）
 #      （负向核对：① 不排检查或写“交活了”，红；② 各道单独写事件，事件数不对，红；③ NOT_VERIFIED 当判不了，红；④ 去重不掉第二轮事件，红）
+# ps2a 测的是关闭自动返工时的手动返工草稿与重复事件路径（默认 FAC_AUTO_REWORK=2 路径由 pump_b.sh 覆盖）
+export FAC_AUTO_REWORK=0
 cln; qjob plone 作者 zcode 0.5 "- 时限：90 分钟。到七成就收尾"; runstep 1; gone; runstep 0
 [ -f .factory/queue/plone-审查/brief.md ] && [ -f .factory/queue/plone-验收/brief.md ] && [ "$(evr plone 交活了)" = 0 ]; a=$?
 [ "$(cat _tmp/factory/plone/out-zcode/tmo)" = 5400 ] && ! grep -q '^时限：30 分钟' _tmp/factory/plone/brief.md; e=$?
@@ -75,6 +77,7 @@ qjob pdes 调研 zcode 0.5 "时限：08 分钟"; runstep 1; reap1 pdes 交活了
 [ "$(python3 -c 'import sys; sys.path.insert(0,sys.argv[1]+"/scripts"); import pump; print([pump.brief_seconds(x)//60 for x in ("时限：大约 90 分钟","- 时限：45 分钟（到七成收尾）","时限：0 分钟","时限：9999 分钟","没写")])' "$H")" = "[90, 45, 30, 180, 30]" ]; g=$?
 [ "$a$b$c$d$e$f$g$h" = 00000000 ]; r=$?; [ $r = 0 ] || { echo "--ps2a 调研=$f 非验收或时限写法=$g a=$a b=$b c=$c d=$d 时限=$e h=$h--"; cat .factory/pump/events.jsonl "$T/step.out"; }
 ok "泵一步·检查归工厂：作者交活自动排检查不叫醒；全过只写一条可以合了；NOT_VERIFIED 认成没过进返工草稿；第二轮同样结果照样再写；没结论自动重跑 2 次才叫人；时限照任务书写的给" $r
+unset FAC_AUTO_REWORK
 
 # ps2b. 干完了、远程那份没收干净（占用标着保留、起它的进程已退）：输出目录有 envfail，不排下游审查/验收/CI，任务书回队挂起待恢复；
 #      只记一次拉回失败事件，不占核；工人没确认停的保留占用照样占着
