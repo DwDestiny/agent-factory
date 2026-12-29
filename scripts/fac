@@ -864,7 +864,7 @@ stash_old() { local o="$1" d f; [ -e "$o/rc" ] || [ -e "$o/stdout.txt" ] || [ -e
 # 项目内 Skill 路径规范：正本在 <根>/.agents/skills/verify-*/；.claude/skills 和 .agent/skills 里补相对软链接，不写 $HOME、不穿过指向外面的软链接
 skill_links() { local r="$1" sk name d l
   [ -n "$r" ] && [ -d "$r" ] && [ ! -L "$r" ] && [ -d "$r/.agents/skills" ] && [ ! -L "$r/.agents" ] && [ ! -L "$r/.agents/skills" ] || return 0
-  for sk in "$r"/.agents/skills/verify-*; do
+  for sk in "$r"/.agents/skills/*; do
     [ -d "$sk" ] && [ ! -L "$sk" ] || continue
     name="${sk##*/}"
     case "$name" in ''|.*|*/*) continue;; esac
@@ -883,7 +883,7 @@ skill_links() { local r="$1" sk name d l
 skill_links_commit() { local r="$1" sk name d l p paths=()
   skill_links "$r" || return 1
   git -C "$r" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
-  for sk in "$r"/.agents/skills/verify-*; do
+  for sk in "$r"/.agents/skills/*; do
     [ -d "$sk" ] && [ ! -L "$sk" ] || continue
     name="${sk##*/}"
     case "$name" in ''|.*|*/*) continue;; esac
@@ -900,6 +900,27 @@ skill_links_commit() { local r="$1" sk name d l p paths=()
   git -C "$r" diff --cached --quiet -- "${paths[@]}" 2>/dev/null && return 0
   git -C "$r" commit -q -m "fix(skills): 补齐 .claude/.agent 验收 skill 相对软链接" -- "${paths[@]}" >/dev/null 2>&1 || return 1
   return 0; }
+skill_links_check() { local r="$1" d sk name l missing=0
+  [ -n "$r" ] && [ -d "$r" ] || return 0
+  [ -d "$r/.agents/skills" ] || return 0
+  for d in .claude .agent; do
+    [ ! -L "$r/$d" ] || continue
+    [ ! -L "$r/$d/skills" ] || continue
+    [ -d "$r/$d/skills" ] || continue
+    for sk in "$r"/.agents/skills/*; do
+      [ -d "$sk" ] && [ ! -L "$sk" ] || continue
+      name="${sk##*/}"
+      case "$name" in ''|.*|*/*) continue;; esac
+      l="$r/$d/skills/$name"
+      # 和 skill_links 同一口径：已存在的真目录/真文件保留不动，不算缺链接
+      if [ -e "$l" ] && [ ! -L "$l" ]; then continue; fi
+      if [ ! -L "$l" ] || [ "$(readlink "$l" 2>/dev/null)" != "../../.agents/skills/$name" ]; then
+        echo "skill_links_check：缺少 $d/skills/$name -> ../../.agents/skills/$name" >&2
+        missing=1
+      fi
+    done
+  done
+  return "$missing"; }
 # 给工人的那份不带任务书头部的“绕过：”行：放行是主会话和泵之间的事，工人照它做没有意义，也不让它拿着当授权。
 # 只摘开头 12 行、空行和标题以前的（和泵认的是同一片头部：scripts/pump.py 的 BYPASS_HEAD_LINES）；正文里转述这一行的照留
 worker_brief() { LC_ALL=C awk 'NR > 12 { print; next } /^[[:space:]]*$/ || /^[[:space:]]*#/ { on = 1 } !on && /^绕过：/ { next } { print }' "$1"; }
@@ -1156,6 +1177,17 @@ uibrief_no_ui() { local j="$1" b
 uigate_off() { local v d
   v="$(printf '%s' "${FAC_UI:-}" | tr '[:upper:]' '[:lower:]')"; case "$v" in no|off|false|0) return 0;; esac
   d="$(printf '%s' "${FAC_UI_DESIGN:-}" | tr '[:upper:]' '[:lower:]')"; case "$d" in off|no|false|0) return 0;; esac; return 1; }
+uigate_accept_strict() { local src="$1" v d base f
+  v="$(printf '%s' "${FAC_UI:-}" | tr '[:upper:]' '[:lower:]')"; case "$v" in no|off|false|0) return 1;; esac
+  d="$(printf '%s' "${FAC_UI_DESIGN:-}" | tr '[:upper:]' '[:lower:]')"; case "$d" in off|no|false|0) return 1;; esac
+  case "$d" in on|yes|true|1|strict) return 0;; esac
+  for base in "$ROOT" "$src"; do
+    [ -n "$base" ] || continue
+    for f in .factory/design .factory/ui.tsv .factory/ui-host.json; do
+      [ -e "$base/$f" ] && return 0
+    done
+  done
+  return 1; }
 uigate_mode() { local m="${FAC_UI_TOKEN_GATE:-}"
   if [ -z "$m" ] && [ -f "$ROOT/.factory/config" ]; then m="$(sed -n 's/^FAC_UI_TOKEN_GATE=//p' "$ROOT/.factory/config" | tail -1 | tr -d '\r\" ')"; fi
   m="$(printf '%s' "${m:-strict}" | tr '[:upper:]' '[:lower:]')"; case "$m" in warn) printf warn;; *) printf strict;; esac; }
@@ -2700,6 +2732,7 @@ fulltest)
   exec python3 "$HERE/fulltest.py" "$@" ;;
 trial)
   # 发版前体验过没过。不写版本就取范围表里“在做”的那一版
+  [ -z "${2:-}" ] || die "fac trial 只收一个版本号：fac trial <版本>"
   scope_require; v="${1:-$(cur_ver)}"; [ -n "$v" ] || die "不知道是哪一版：fac trial <版本>。$(one_doing)"
   trial_check "$v" || exit 1; echo "发版前体验 ${v}：过了" ;;
 repo)
@@ -2720,6 +2753,7 @@ sys.exit(0 if isinstance(d,dict) and d.get("tier")=="small" else 1)' "$FD/start.
   later() { echo "转正式版前要补：$1" >&2; }
   sha="$(git rev-parse HEAD)"; job="${1:-}"; [ -z "$(git status --porcelain)" ] || die "有没提交的东西，发出去的和审过的会不一样"
   "$0" repo || block 体检 "$sha" "体检没过，“必须”的改完再来"
+  skill_links_check "$ROOT" || block 技能软链接 "$sha" "技能软链接不齐"
   rp="$(release_pending)"; [ -z "$rp" ] || { [ -n "$beta" ] && later "发版前条件没兑现"$'\n'"$rp"; } || block 发版条件 "$sha" "这一版的发版前条件还没兑现（references/release.md）："$'\n'"$rp"
   scope_require; tv="$(cur_ver)"
   # 完整测试硬闸：大版本发版前、结束工厂任务前、用户说完整测试都要过（references/acceptance.md、references/release.md）。
@@ -3056,10 +3090,15 @@ EOFTRI
     if [ "$form_status" = ENV ] && [ "$form_valid" = true ]; then env="环境失败"; envwhy="结果表结论 ENV"; fi
   fi
   # 界面硬闸：这次改动涉及界面文件、项目没关界面（FAC_UI=no / FAC_UI_DESIGN=off）时，验收收尾始终核验视觉证据，缺 manifest.json/双宽截图/measure.json 也拦下 VERIFIED 并输出缺项
+  ui_mig=0
   if ! uigate_off && ! uibrief_no_ui "$job" && { uigate_changed "$src" "origin/$BASE...$sha" || uigate_changed "$src" "$BASE...$sha"; }; then
-    ui_v_out="$(python3 "$HERE/ui/gate.py" verify "$ev" 2>&1)"; ui_v_rc=$?
-    if [ "$ui_v_rc" != 0 ] && [ "$v" = VERIFIED ]; then
-      v=INCONCLUSIVE; why="界面硬闸 verify 没过（有卡点、漏宽或报错，逐条见下）："$'\n'"$ui_v_out"
+    if uigate_accept_strict "$src"; then
+      ui_v_out="$(python3 "$HERE/ui/gate.py" verify "$ev" 2>&1)"; ui_v_rc=$?
+      if [ "$ui_v_rc" != 0 ] && [ "$v" = VERIFIED ]; then
+        v=INCONCLUSIVE; why="界面硬闸 verify 没过（有卡点、漏宽或报错，逐条见下）："$'\n'"$ui_v_out"
+      fi
+    else
+      ui_mig=1
     fi
   fi
   # 必走清单机核降级（#157）：存在 must-walk.json 时，VERIFIED 还要过机核，不过就当场降 INCONCLUSIVE
@@ -3074,6 +3113,10 @@ EOFTRI
     if ! mw_out="$(python3 "$HERE/fulltest.py" verify-must-walk "$ev" --must-walk "$mw_file" 2>&1)"; then
       v=INCONCLUSIVE; why="必走清单机核没过（${mw_file}）："$'\n'"$mw_out"
     fi
+  fi
+  # 迁移提示只在最终仍是 VERIFIED 时打印：前面可能不是 VERIFIED，或刚被必走清单等机核降级
+  if [ "$ui_mig" = 1 ] && [ "$v" = VERIFIED ] && ! uigate_off; then
+    echo "迁移提示：老界面仓未接入 .factory/design/（界面硬闸已降级放行）：接入 .factory/design/ 启用严格闸，或设 FAC_UI_DESIGN=off 明确关闭"
   fi
   n="$(find "$ev" -type f -size +0 ! -name verdict ! -name verdict.txt ! -name verdict.md ! -name must-real.txt ! -name load.txt | wc -l | tr -d ' ')"   # load.txt 是 fac 自己记的，不算验收人留的证据；结论文件叫 verdict.txt、verdict.md 的也不算证据份数
   # 限流/额度用完/工人故障：输出目录里有非空的 cooldown、quota-exhausted.txt、engine-fault.txt，验收没出 VERIFIED 且还没记环境失败时，
@@ -3428,7 +3471,8 @@ health)
   # 记录解开软链接必须还在本项目的 _tmp/factory/<活名>/out-<工人>/ 里
   if [ "${1:-}" = --drop ]; then
     tmp_root_ok
-    dj="${2:?写清活名和工人：fac health --drop <活名> <工人>}"; wk="${3:?写清工人：fac health --drop ${2:-} <工人>}"; okjob "$dj"
+    [ -n "${2:-}" ] && [ -n "${3:-}" ] || die "写清活名和工人：fac health --drop <活名> <工人>"
+    dj="$2"; wk="$3"; okjob "$dj"
     case "$wk" in ''|*[!A-Za-z0-9_-]*) die "工人名不对：${wk}。只许字母、数字、下划线、减号";; esac
     # 真路径（同 _self）：文件本身是软链接就逐级解开，目录里的交给 cd 和 pwd -P
     rpath() { local p="$1" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" 2>/dev/null && pwd -P)" || break; r="$(readlink "$p")" || break

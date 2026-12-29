@@ -528,7 +528,7 @@ mkdir -p _tmp/factory/ui1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要
 FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept ui1 enga _tmp/wt-uix 60 > "$T/uio1" 2>&1; a=$?
 [ "$a" = 0 ] && [ "$(cut -f6 _tmp/factory/ui1/accept.tsv 2>/dev/null)" = VERIFIED ] && has "$(cat "$T/uio1")" '== 验收 ui1：VERIFIED' && ! has "$(cat "$T/uio1")" '界面硬闸 verify 没过'; b=$?
 mkdir -p _tmp/factory/ui2; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：界面验收\n## 照样要能用的\n没有收紧\n' > _tmp/factory/ui2/brief.md
-FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept ui2 enga _tmp/wt-uix 60 > "$T/uio2" 2>&1; c=$?
+FAC_UI_DESIGN=on FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept ui2 enga _tmp/wt-uix 60 > "$T/uio2" 2>&1; c=$?
 [ "$(cut -f6 _tmp/factory/ui2/accept.tsv 2>/dev/null)" = INCONCLUSIVE ] && has "$(cat "$T/uio2")" '界面硬闸 verify 没过' && [ "$c" = 1 ]; d=$?
 # 全角空格正例：行首 U+3000 的合法“需要：无界面”按 placing.ui_need 的精确词判为无界面，同样跳过 verify（负向核对：退回 grep 只认 ASCII 空白，这条被 verify 拦成 INCONCLUSIVE，红）
 mkdir -p _tmp/factory/ui3; python3 -c 'import sys; sys.stdout.write("# 验收\n资源：cpu=0.1 mem=0.1。\n\u3000需要：无界面\n## 照样要能用的\n没有收紧\n")' > _tmp/factory/ui3/brief.md
@@ -543,7 +543,7 @@ mkdir -p _tmp/factory/ui4; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要
 sed -n '/^uibrief_no_ui() {/,/^uigate_off()/p' "$H/scripts/fac" | sed '$d' > "$T/uifn.sh"
 ( FD="$PWD/_tmp/factory"; ROOT="$PWD"; HERE="$H/scripts"; . "$T/uifn.sh"; FAC_UI=yes uibrief_no_ui ui4 ); g=$?
 mkdir -p _tmp/factory/ui5; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：界面验收。不是无界面验收\n## 照样要能用的\n没有收紧\n' > _tmp/factory/ui5/brief.md
-FAC_UI=yes FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept ui5 enga _tmp/wt-uix 60 > "$T/uio5" 2>&1; h=$?
+FAC_UI=yes FAC_UI_DESIGN=on FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept ui5 enga _tmp/wt-uix 60 > "$T/uio5" 2>&1; h=$?
 rm -f .factory/config
 [ "$(cut -f6 _tmp/factory/ui5/accept.tsv 2>/dev/null)" = INCONCLUSIVE ] && has "$(cat "$T/uio5")" '界面硬闸 verify 没过' && [ "$h" = 1 ]; i=$?
 git worktree remove --force _tmp/wt-uix 2>/dev/null; git branch -qD factory/uix 2>/dev/null
@@ -552,6 +552,68 @@ if [ "$acc123_had" = 1 ]; then cp "$T/acc123.bak" _tmp/factory/accepts.tsv; else
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 1 ] && [ "$d" = 0 ] && [ "$e" = 0 ] && [ "$f" = 0 ] && [ "$g" != 0 ] && [ "$h" = 1 ] && [ "$i" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--#123 accept ui1=$a/$b ui2=$c/$d ui3=$e/$f ui4_no_ui_rc=$g ui5=$h/$i--"; cat "$T/uio1" "$T/uio2" "$T/uio3" "$T/uio5" 2>/dev/null; }
 ok "#123 fac accept 尊重任务书“需要：无界面”：碰到界面文件也不跑 ui/gate.py verify 误拦（仍判 VERIFIED）；“需要：界面验收”照旧严格因缺 manifest.json 判 INCONCLUSIVE；全角空格开头的“需要：无界面”同样判无界面；FAC_UI=yes 下“需要：无界面验收”等非精确词不误判、照常走 verify（${a}${b}${c}${d}${e}${f}${g}${h}${i}）" $r
+
+# 返工 F2/F3/F5：老界面仓验收非严格路径、ui.tsv/ui-host.json 按严格拦、迁移提示只说真话；fac start 提示同看三件
+cp _tmp/factory/accepts.tsv "$T/acc_uio.bak" 2>/dev/null || :; acc_uio_had=0; [ -f "$T/acc_uio.bak" ] && acc_uio_had=1
+rm -rf .factory/design .factory/ui.tsv .factory/ui-host.json
+uio_mk() { local n="$1"; mk "uio$n" "uio$n" >/dev/null 2>&1; mkdir -p "_tmp/wt-uio$n/desktop/src/views"; echo App > "_tmp/wt-uio$n/desktop/src/views/App.tsx"; git -C "_tmp/wt-uio$n" add -A; git -C "_tmp/wt-uio$n" commit -qm "UI 改动 $n"; }
+uio_brief() { mkdir -p "_tmp/factory/uio$1"; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：界面验收\n## 照样要能用的\n没有收紧\n' > "_tmp/factory/uio$1/brief.md"; }
+uio_mk 1; uio_brief 1
+FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept uio1 enga _tmp/wt-uio1 60 > "$T/uio_old" 2>&1; uio_a=$?
+[ "$uio_a" = 0 ] && [ "$(cut -f6 _tmp/factory/uio1/accept.tsv 2>/dev/null)" = VERIFIED ] && has "$(cat "$T/uio_old")" '迁移提示：老界面仓未接入' && has "$(cat "$T/uio_old")" '界面硬闸已降级放行' && has "$(cat "$T/uio_old")" '接入 .factory/design/ 启用严格闸' && has "$(cat "$T/uio_old")" '设 FAC_UI_DESIGN=off 明确关闭' && ! has "$(cat "$T/uio_old")" '可恢复严格闸' && ! has "$(cat "$T/uio_old")" '界面硬闸 verify 没过'; uio_b=$?
+uio_mk 2; uio_brief 2; : > .factory/ui.tsv
+FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept uio2 enga _tmp/wt-uio2 60 > "$T/uio_tsv" 2>&1; uio_c=$?
+[ "$uio_c" = 1 ] && [ "$(cut -f6 _tmp/factory/uio2/accept.tsv 2>/dev/null)" = INCONCLUSIVE ] && has "$(cat "$T/uio_tsv")" '界面硬闸 verify 没过' && ! has "$(cat "$T/uio_tsv")" '迁移提示'; uio_d=$?
+rm -f .factory/ui.tsv
+uio_mk 3; uio_brief 3; : > .factory/ui-host.json
+FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept uio3 enga _tmp/wt-uio3 60 > "$T/uio_host" 2>&1; uio_e=$?
+[ "$uio_e" = 1 ] && [ "$(cut -f6 _tmp/factory/uio3/accept.tsv 2>/dev/null)" = INCONCLUSIVE ] && has "$(cat "$T/uio_host")" '界面硬闸 verify 没过' && ! has "$(cat "$T/uio_host")" '迁移提示'; uio_f=$?
+rm -f .factory/ui-host.json
+uio_mk 4; uio_brief 4
+FAC_AUTHOR=engb FAKE_VERDICT=NOT_VERIFIED bash "$F" accept uio4 enga _tmp/wt-uio4 60 > "$T/uio_nv" 2>&1; uio_g=$?
+[ "$uio_g" = 1 ] && [ "$(cut -f6 _tmp/factory/uio4/accept.tsv 2>/dev/null)" = NOT_VERIFIED ] && ! has "$(cat "$T/uio_nv")" '界面硬闸已降级放行' && ! has "$(cat "$T/uio_nv")" '迁移提示'; uio_h=$?
+uio_mk 5; uio_brief 5
+printf '{"schema":1,"tier":"L2","maps":[],"assertions":[{"cli_exec":"x"}]}' > _tmp/factory/uio5/must-walk.json
+FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept uio5 enga _tmp/wt-uio5 60 > "$T/uio_mw" 2>&1; uio_i=$?
+[ "$uio_i" = 1 ] && [ "$(cut -f6 _tmp/factory/uio5/accept.tsv 2>/dev/null)" = INCONCLUSIVE ] && has "$(cat "$T/uio_mw")" '必走清单机核没过' && ! has "$(cat "$T/uio_mw")" '界面硬闸已降级放行' && ! has "$(cat "$T/uio_mw")" '迁移提示'; uio_j=$?
+uio_mk 6; uio_brief 6
+FAC_UI=no FAC_AUTHOR=engb FAKE_VERDICT=VERIFIED bash "$F" accept uio6 enga _tmp/wt-uio6 60 > "$T/uio_noui" 2>&1; uio_k=$?
+[ "$uio_k" = 0 ] && [ "$(cut -f6 _tmp/factory/uio6/accept.tsv 2>/dev/null)" = VERIFIED ] && ! has "$(cat "$T/uio_noui")" '迁移提示'; uio_l=$?
+for uio_n in 1 2 3 4 5 6; do git worktree remove --force "_tmp/wt-uio$uio_n" 2>/dev/null; git branch -qD "factory/uio$uio_n" 2>/dev/null; rm -rf "_tmp/factory/uio$uio_n"; done
+if [ "$acc_uio_had" = 1 ]; then cp "$T/acc_uio.bak" _tmp/factory/accepts.tsv; else rm -f _tmp/factory/accepts.tsv; fi
+[ "$uio_a$uio_b$uio_c$uio_d$uio_e$uio_f$uio_g$uio_h$uio_i$uio_j$uio_k$uio_l" = 001010101000 ]; uio_r=$?
+[ "$uio_r" = 0 ] || { echo "--返工 accept 迁移/严格/文案 $uio_a$uio_b$uio_c$uio_d$uio_e$uio_f$uio_g$uio_h$uio_i$uio_j$uio_k$uio_l--"; cat "$T/uio_old" "$T/uio_tsv" "$T/uio_host" "$T/uio_nv" "$T/uio_mw" "$T/uio_noui" 2>/dev/null; }
+ok "返工 F2/F3：老界面仓（无 design/ui.tsv/ui-host.json）验收保留 VERIFIED 并打迁移提示（新文案：界面硬闸已降级放行/启用严格闸/明确关闭）；只有 ui.tsv 或 ui-host.json 按严格闸判 INCONCLUSIVE；非 VERIFIED 或必走清单降级时不打迁移提示；FAC_UI=no 时也不打迁移提示" $uio_r
+# 返工 F2/F5：fac start 迁移提示与 uigate_accept_strict 同看三件（design/ui.tsv/ui-host.json），任一存在就不提示
+SH="$T/sthint"; rm -rf "$SH"; mkdir -p "$SH/site/js" "$SH/.factory"; echo x > "$SH/site/js/app.js"
+sh_out() { env -u FAC_UI -u FAC_UI_DESIGN python3 "$H/scripts/start.py" --root "$SH" --help 2>&1; }
+o1="$(sh_out)"; s1=$?; has "$o1" '迁移提示：老界面仓未接入' && [ "$s1" = 0 ]; sh_a=$?
+: > "$SH/.factory/ui.tsv"; o2="$(sh_out)"; ! has "$o2" '迁移提示'; sh_b=$?
+rm -f "$SH/.factory/ui.tsv"; : > "$SH/.factory/ui-host.json"; o3="$(sh_out)"; ! has "$o3" '迁移提示'; sh_c=$?
+rm -f "$SH/.factory/ui-host.json"; mkdir -p "$SH/.factory/design"; o4="$(sh_out)"; ! has "$o4" '迁移提示'; sh_d=$?
+rmdir "$SH/.factory/design"; o5="$(env -u FAC_UI FAC_UI_DESIGN=on python3 "$H/scripts/start.py" --root "$SH" --help 2>&1)"; ! has "$o5" '迁移提示'; sh_e=$?
+rm -rf "$SH"
+[ "$sh_a$sh_b$sh_c$sh_d$sh_e" = 00000 ]; sh_r=$?
+[ "$sh_r" = 0 ] || { echo "--返工 start 迁移提示 $sh_a$sh_b$sh_c$sh_d$sh_e--"; printf '%s\n' "$o1" "$o2" "$o3" "$o4" "$o5"; }
+ok "返工 F2：fac start 迁移提示只在老界面仓三件（.factory/design、.factory/ui.tsv、.factory/ui-host.json）都没有且未配 FAC_UI_DESIGN 时出现；只有 ui.tsv 或 ui-host.json 也不提示" $sh_r
+# 返工 F1/F2：老界面仓 fac start --json 与 --status --json stdout 必须是合法纯 JSON（迁移提示写 stderr），FAC_UI=no 时两处都不输出迁移提示
+SHJ="$T/stjson"; rm -rf "$SHJ"; mkdir -p "$SHJ/site/js"; echo x > "$SHJ/site/js/app.js"
+env -u FAC_UI -u FAC_UI_DESIGN python3 "$H/scripts/start.py" --root "$SHJ" --json > "$T/sj1.out" 2> "$T/sj1.err"; sj_r1=$?
+python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$T/sj1.out" 2>/dev/null; sj_p1=$?
+[ "$sj_p1" = 0 ] && has "$(cat "$T/sj1.err")" '迁移提示：老界面仓未接入' && has "$(cat "$T/sj1.err")" '界面硬闸已降级放行' && ! has "$(cat "$T/sj1.out")" '迁移提示'; sj_a=$?
+env -u FAC_UI -u FAC_UI_DESIGN python3 "$H/scripts/start.py" --root "$SHJ" --status --json > "$T/sj2.out" 2> "$T/sj2.err"; sj_r2=$?
+python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$T/sj2.out" 2>/dev/null; sj_p2=$?
+[ "$sj_p2" = 0 ] && [ "$sj_r2" = 0 ] && has "$(cat "$T/sj2.err")" '迁移提示：老界面仓未接入' && has "$(cat "$T/sj2.err")" '界面硬闸已降级放行' && ! has "$(cat "$T/sj2.out")" '迁移提示'; sj_b=$?
+env -u FAC_UI_DESIGN FAC_UI=no python3 "$H/scripts/start.py" --root "$SHJ" --json > "$T/sj3.out" 2> "$T/sj3.err"; sj_r3=$?
+python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$T/sj3.out" 2>/dev/null; sj_p3=$?
+[ "$sj_p3" = 0 ] && ! has "$(cat "$T/sj3.err")" '迁移提示' && ! has "$(cat "$T/sj3.out")" '迁移提示'; sj_c=$?
+env -u FAC_UI_DESIGN FAC_UI=no python3 "$H/scripts/start.py" --root "$SHJ" --status --json > "$T/sj4.out" 2> "$T/sj4.err"; sj_r4=$?
+python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$T/sj4.out" 2>/dev/null; sj_p4=$?
+[ "$sj_p4" = 0 ] && [ "$sj_r4" = 0 ] && ! has "$(cat "$T/sj4.err")" '迁移提示' && ! has "$(cat "$T/sj4.out")" '迁移提示'; sj_d=$?
+rm -rf "$SHJ"
+[ "$sj_a$sj_b$sj_c$sj_d" = 0000 ]; sj_r=$?
+[ "$sj_r" = 0 ] || { echo "--返工 start json $sj_a$sj_b$sj_c$sj_d rc=$sj_r1/$sj_r2/$sj_r3/$sj_r4--"; head -5 "$T"/sj1.out "$T"/sj1.err "$T"/sj2.out "$T"/sj2.err "$T"/sj3.out "$T"/sj3.err "$T"/sj4.out "$T"/sj4.err 2>/dev/null; }
+ok "返工 F1/F2：老界面仓 fac start --json 与 fac start --status --json stdout 是合法纯 JSON（json.loads 通过，迁移提示只写 stderr）；FAC_UI=no 时两处都不输出迁移提示" $sj_r
 
 # wtpath "." 与 "./" 回到仓库根（不再错拼成 _tmp/.）：临时仓里在主检出根目录对 "." 做验收并 fac receipt . <活名>，R_CTX 非空且能签收；
 # wt-foo、_tmp/wt-foo、/abs 仍按原样解析（负向核对：wtpath 不认 "."，R_CTX 为空、receipt 签不了，红）
@@ -1209,3 +1271,72 @@ print("fulltest-tier ok")
 PYFTTIER
 r=$?; [ $r = 0 ] || cat "$T/fttier.out"
 ok "#157 fulltest 分级：L1/L2/L3 dry-run 落 must-walk.json（graph 接缝、缺兄弟仓写 must-real）；跳过必走地图强制降级；全走到记 11 列且兼容旧 8 列；gate --tier auto/waterline 检出【无回执直推】、纯文档不误拦、补异族回执核销" $r
+
+# 返工 F1/F5：scripts/release 首次调用 skill_links_check 就核出缺失软链并退出；health --drop 缺参、trial 多余参数文案干净；install.mjs 交互前先展示安装命令
+cd "$T/r" || exit 2
+hbad=""
+for hd in "" "dj"; do
+  if [ -n "$hd" ]; then ho="$(bash "$F" health --drop "$hd" 2>&1)"; else ho="$(bash "$F" health --drop 2>&1)"; fi
+  hr=$?
+  { [ "$hr" = 2 ] && has "$ho" '写清活名和工人：fac health --drop <活名> <工人>' && ! has "$ho" 'scripts/fac:' && ! has "$ho" 'unbound variable' && ! has "$ho" 'parameter'; } || hbad="$hbad [$hd:$hr:$ho]"
+done
+[ -z "$hbad" ]; ok "fac health --drop 缺参：干净提示“写清活名和工人：fac health --drop <活名> <工人>”并退 2，不暴露 bash 行号/未绑定变量 $hbad" $?
+to="$(bash "$F" trial 0.15 extra 2>&1)"; trc=$?
+[ "$trc" = 2 ] && has "$to" 'fac trial 只收一个版本号：fac trial <版本>' && ! has "$to" 'scripts/fac:'; ok "fac trial 多余参数：不静默忽略，明确只收一个版本号并退 2" $?
+RG="$T/relgate"; rm -rf "$RG"; mkdir -p "$RG"; (cd "$H" && tar -c --exclude=.git --exclude=_tmp .) | tar -x -C "$RG"
+rm -f "$RG/.agent/skills/split-factory"
+(cd "$RG" && bash scripts/release > "$T/relgate1" 2>&1); rl1=$?
+[ "$rl1" != 0 ] && has "$(cat "$T/relgate1")" 'skill_links_check：缺少 .agent/skills/split-factory' && has "$(cat "$T/relgate1")" 'skill_links_check 失败'; rl2=$?
+ln -s ../../.agents/skills/split-factory "$RG/.agent/skills/split-factory"
+(cd "$RG" && bash scripts/release > "$T/relgate2" 2>&1); rl3=$?
+[ "$rl3" != 0 ] && ! has "$(cat "$T/relgate2")" 'skill_links_check'; rl4=$?
+[ "$rl2$rl4" = 00 ]; rlr=$?
+[ "$rlr" = 0 ] || { echo "--release 软链硬闸 $rl1/$rl2/$rl3/$rl4--"; cat "$T/relgate1" "$T/relgate2" 2>/dev/null; }
+ok "scripts/release 首次调用 skill_links_check 就核出缺失相对软链并退出（不因嵌套/重复定义放过）；软链齐全时不报 skill_links_check" $rlr
+ICG="$T/instcg"; IB="$T/instcg.git"; rm -rf "$ICG" "$IB" "$T/instcg-home" "$T/instcg-xdg" "$T/instcg-fac" "$T/instcg-cc"
+git init -q --bare "$IB"; git clone -q "$IB" "$ICG" 2>/dev/null
+(cd "$ICG" && echo x > x && git add x && git -c user.name=t -c user.email=t@example.invalid commit -qm x && git tag v9.9.9 && git push -q origin HEAD:main --tags)
+NCG2="$T/nocg2b"; rm -rf "$NCG2"; mkdir -p "$NCG2" "$T/instcg-home" "$T/instcg-xdg" "$T/instcg-fac" "$T/instcg-cc"
+ifs_save="$IFS"; IFS=:
+for d in $PATH; do [ -d "$d" ] || continue; for f in "$d"/*; do [ -f "$f" ] && [ -x "$f" ] || continue; b="${f##*/}"; case "$b" in codegraph|spannercg) continue;; esac; [ -e "$NCG2/$b" ] && continue; ln -s "$f" "$NCG2/$b" 2>/dev/null || :; done; done
+IFS="$ifs_save"
+python3 - "$H/scripts/install.mjs" "$T" "$IB" "$NCG2" "$T/instcg.out" <<'PYCG2B'
+import os, pty, select, subprocess, sys, time
+install, base, repo, nocg, out = sys.argv[1:6]
+m, s = pty.openpty()
+env = dict(os.environ, HOME=os.path.join(base, "instcg-home"), XDG_CONFIG_HOME=os.path.join(base, "instcg-xdg"),
+           FAC_HOME=os.path.join(base, "instcg-fac"), CLAUDE_CONFIG_DIR=os.path.join(base, "instcg-cc"),
+           FACTORY_REPO="file://" + repo, PATH=nocg)
+for k in ("FAC_NONINTERACTIVE", "FAC_INSTALL_CODEGRAPH", "FAC_CODEGRAPH"):
+    env.pop(k, None)
+p = subprocess.Popen(["node", install], stdin=s, stdout=s, stderr=s, cwd=base, env=env, close_fds=True)
+os.close(s)
+os.write(m, b"n\n")
+buf = b""
+deadline = time.time() + 60
+while time.time() < deadline:
+    r, _, _ = select.select([m], [], [], 0.2)
+    if r:
+        try:
+            d = os.read(m, 4096)
+        except OSError:
+            break
+        if not d:
+            break
+        buf += d
+    elif p.poll() is not None:
+        break
+if p.poll() is None:
+    p.kill()
+rc = p.wait()
+os.close(m)
+open(out, "wb").write(buf)
+sys.exit(0 if rc == 0 else 2)
+PYCG2B
+icrc=$?
+iout="$(cat "$T/instcg.out")"
+iline() { printf '%s\n' "$iout" | grep -nF -- "$1" | head -1 | cut -d: -f1; }
+icmd="$(iline '安装 / Install:')"; icurl="$(iline 'curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh')"; ioff="$(iline 'FAC_CODEGRAPH=off')"; iprm="$(iline '是否现在完成本机全局 CodeGraph 配置')"
+[ "$icrc" = 0 ] && [ -n "$icmd" ] && [ -n "$icurl" ] && [ -n "$ioff" ] && [ -n "$iprm" ] && [ "$icmd" -lt "$iprm" ] && [ "$icurl" -lt "$iprm" ] && [ "$ioff" -lt "$iprm" ]; ic_ok=$?
+[ "$ic_ok" = 0 ] || { echo "--install.mjs 交互前命令 icrc=$icrc cmd=$icmd url=$icurl off=$ioff prompt=$iprm--"; head -30 "$T/instcg.out" 2>/dev/null; }
+ok "install.mjs 交互问 [y/N] 前先展示安装命令与来源（安装/Install、官方 curl 命令、FAC_CODEGRAPH=off），再出提示" $ic_ok

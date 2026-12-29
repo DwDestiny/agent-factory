@@ -7,6 +7,15 @@ set -eu
 _root() { local p="$0" d r n=0; while [ -L "$p" ] && [ "$n" -lt 40 ]; do d="$(cd "$(dirname "$p")" && pwd -P)" || break; r="$(readlink "$p")" || break
   case "$r" in /*) p="$r";; *) p="$d/$r";; esac; n=$((n+1)); done; cd "$(dirname "$p")/.." && pwd -P; }
 cd "$(_root)"; die() { echo "$*" >&2; exit 1; }
+if [ -f scripts/fac ]; then
+  _skfn="$(mktemp 2>/dev/null || echo /tmp/skfn.$$)"
+  # 只抽 skill_links_check 一个完整函数（fac 的函数以 `; }` 收尾，不能用 /^}$/，否则会吞到后面、重复输出）
+  awk '/^skill_links_check\(\) \{/{on=1} on{print} on && /; \}[[:space:]]*$/{exit}' scripts/fac > "$_skfn"
+  if ! . "$_skfn"; then rm -f "$_skfn"; die "skill_links_check 定义读不出来"; fi
+  rm -f "$_skfn"
+  command -v skill_links_check >/dev/null 2>&1 || die "scripts/fac 里找不到 skill_links_check"
+  skill_links_check "$PWD" || die "skill_links_check 失败：.claude/skills 或 .agent/skills 下缺少 ../../.agents/skills/<name> 相对软链接"
+fi
 # 正式版发布后收敛 Issue：按本次提交和本版 CHANGELOG 明确写到的已修 Issue，关闭仍开放的；测试版只提醒；FAC_CLOSE_ISSUES=off 跳过。
 # gh 失败只打告警和手工关闭命令，不回滚已发布的 tag/Release。
 close_fixed_issues() {
