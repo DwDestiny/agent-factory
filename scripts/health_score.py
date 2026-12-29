@@ -13,6 +13,12 @@
     恢复稳定后回弹到原 base_cap。
   - 总开关 FAC_DYN_PICK=off：effective_cap、report/CLI 的 effective_cap 都原样等于 base_cap，
     throttled=False，不做收缩也不改排序。
+  - 同角色净耗时平手裁决 role_speed_tiebreak：只看同一角色近 24h 的 rc==0 样本，按
+    max(0, wall_s - queued_s) 取中位数；样本 <5 中性，仅作健康分差 <8 时的同档平手裁决（权重 <=0.10），
+    不进入主健康分，也绝不压过首过率与分角色有效率。
+  - 单点场所避让 place_fault_avoid：同一 (engine, host) 近 6h 连续 >=2 次 env/engine_fault/auth/crash
+    故障且该引擎在其他场所正常时，只标记避让这个场所，不拆分主健康分、不连坐该引擎在其他健康机器的派工；
+    独立 6h 扫描窗，不受 FAC_DYN_WINDOW_S 调短影响；host 兼容 target_label（local / type:name）与裸名。
 """
 import datetime
 import json
@@ -46,6 +52,13 @@ RECOVER_STREAK = 3              # 最近连续成功这么多次且限流率退�
 THROTTLE_DEDUP_S = 120.0        # 同一次限流会同时写 cooldown/、near-limit/、cost.jsonl(fail_kind=quota)：相近时间窗合并成 1 次独立事件
 IGNORE_RC = (75, 129, 130, 143) # 没派出去（75）、用户主动停（129/130/143）：不算真失败
 WEIGHTS = {"throttle": 0.30, "fail": 0.30, "first_pass": 0.25, "quota": 0.15}
+ROLE_SPEED_WINDOW_S = 86400.0    # 同角色净耗时看近 24 小时
+ROLE_SPEED_MIN_SAMPLES = 5       # 少于 5 笔样本保持中性
+ROLE_SPEED_TIE_DIFF = 8.0        # 健康分差 <8 才用速度平手裁决
+ROLE_SPEED_WEIGHT = 0.10         # 速度因子权重上限（只做平手裁决，不压过首过率/分角色有效率）
+PLACE_FAULT_WINDOW_S = 21600.0   # 单点场所避让看近 6 小时
+PLACE_FAULT_KINDS = ("env", "engine_fault", "auth", "crash")
+PLACE_FAULT_MIN_CONSECUTIVE = 2
 OFF_VALUES = ("off", "0", "false", "no", "关", "关掉")
 
 
@@ -250,7 +263,9 @@ def _scan_cost(path, since, now, rows_out, branch_authors):
             continue
         row = {"ts": t, "engine": eng, "role": str(d.get("role") or ""), "rc": _rc(d.get("rc")),
                "br": str(d.get("br") or ""), "job": str(d.get("job") or ""), "fail_kind": str(d.get("fail_kind") or ""),
-               "seq": seq, "round": str(d.get("round") or "")}
+               "seq": seq, "round": str(d.get("round") or ""),
+               "wall_s": _num(d.get("wall_s")), "queued_s": _num(d.get("queued_s")),
+               "host": str(d.get("host") or d.get("place") or "").strip()}
         if row["role"] == "作者":
             keys = []
             if row["br"]:
@@ -461,8 +476,12 @@ def build_snapshot(root=None, now=None, win_s=None):
     since = now - win
     free_win = free_window_s()
     role_since = now - free_win
-    scan_since = min(since, role_since)
+    speed_since = now - ROLE_SPEED_WINDOW_S
+    place_since = now - PLACE_FAULT_WINDOW_S
+    scan_since = min(since, role_since, speed_since, place_since)
     runs = {}
+    speed_rows = {}
+    place_rows = {}
     accepts = []
     branch_authors = {}
     roles = {"author": {}, "judge": {}}
@@ -474,6 +493,10 @@ def build_snapshot(root=None, now=None, win_s=None):
         for row in rows:
             if row["ts"] >= since:
                 runs.setdefault(row["engine"], []).append(row)
+            if row["ts"] >= speed_since:
+                speed_rows.setdefault(row["engine"], []).append(row)
+            if row["ts"] >= place_since:
+                place_rows.setdefault(row["engine"], []).append(row)
             # 作者桶只认作者行的有效尝试；判定桶在 _scan_judge 里按 accepts/reviews/cost 三本账合并（零双计）
             if row["ts"] >= role_since and row["role"] == "作者" and _valid_attempt(row):
                 _bump(roles["author"], row["engine"], row["rc"] == 0)
@@ -504,6 +527,8 @@ def build_snapshot(root=None, now=None, win_s=None):
             pair[0] += 1
     return {"now": now, "since": since, "window_s": win, "roots": _project_roots(root),
             "free_window_s": free_win, "role_since": role_since, "roles": roles,
+            "speed_window_s": ROLE_SPEED_WINDOW_S, "speed_since": speed_since, "speed_rows": speed_rows,
+            "place_window_s": PLACE_FAULT_WINDOW_S, "place_since": place_since, "place_rows": place_rows,
             "runs": runs, "throttle": throttle, "first_pass": first_pass}
 
 
@@ -764,6 +789,131 @@ def role_effectiveness(engine, role, *, root=None, now=None, snapshot=None):
     out["rate"] = round(rate, 3)
     out["neutral"] = False
     out["demote"] = rate < out["min_success"]
+    return out
+
+
+def _median(vals):
+    xs = sorted(float(x) for x in vals)
+    n = len(xs)
+    if not n:
+        return None
+    mid = n // 2
+    if n % 2:
+        return xs[mid]
+    return (xs[mid - 1] + xs[mid]) / 2.0
+
+
+def role_speed_tiebreak(engine, role, *, root=None, now=None, snapshot=None):
+    """同一角色近 24h rc==0 样本的净耗时中位数（max(0, wall_s - queued_s)）。
+    仅作者/审查/验收分角色统计；样本 <5 或 FAC_DYN_PICK=off 时中性；只作健康分差 <8 的同档平手裁决，
+    不进入主健康分，权重上限 ROLE_SPEED_WEIGHT=0.10。返回 {role, n, median_s, neutral, min_samples, window_s, weight, tie_diff}。"""
+    r = str(role or "").strip()
+    out = {"role": r, "n": 0, "median_s": None, "neutral": True,
+           "min_samples": ROLE_SPEED_MIN_SAMPLES, "window_s": ROLE_SPEED_WINDOW_S,
+           "weight": ROLE_SPEED_WEIGHT, "tie_diff": ROLE_SPEED_TIE_DIFF}
+    if r not in ("作者", "审查", "验收") or not engine or not enabled():
+        return out
+    now = time.time() if now is None else float(now)
+    snap = snapshot if isinstance(snapshot, dict) else build_snapshot(root=root, now=now)
+    rows = (snap.get("speed_rows") or {}).get(engine)
+    if rows is None:
+        rows = (snap.get("runs") or {}).get(engine, [])
+    win = snap.get("speed_window_s") or ROLE_SPEED_WINDOW_S
+    since = now - float(win)
+    vals = []
+    for row in rows:
+        if row.get("role") != r or row.get("rc") != 0:
+            continue
+        t = row.get("ts")
+        if t is not None:
+            try:
+                if float(t) < since:
+                    continue
+            except (TypeError, ValueError):
+                continue
+        wall = _num(row.get("wall_s"))
+        if wall is None:
+            continue
+        queued = _num(row.get("queued_s"))
+        if queued is None:
+            queued = 0.0
+        vals.append(max(0.0, wall - queued))
+    out["n"] = len(vals)
+    if vals:
+        out["median_s"] = round(_median(vals), 3)
+    out["neutral"] = len(vals) < ROLE_SPEED_MIN_SAMPLES
+    return out
+
+
+def _norm_host(h):
+    h = str(h or "").strip()
+    return "local" if h in ("本机", "local") else h
+
+
+def _host_aliases(h):
+    """场所 host 的匹配别名：本机/本机名归一 local；插件标签 type:name 同时认裸名 name。
+    既有 SSH 场所的裸名保持不变。"""
+    raw = str(h or "").strip()
+    if not raw:
+        return set()
+    norm = _norm_host(raw)
+    out = {norm}
+    if ":" in norm:
+        name = norm.split(":", 1)[1].strip()
+        if name:
+            out.add(name)
+    return out
+
+
+def place_fault_avoid(engine, host, *, root=None, now=None, snapshot=None):
+    """单点场所避让：同一 (engine, host) 近 6h 连续 >=2 次非额度故障（env/engine_fault/auth/crash），
+    且该引擎在其他场所近 6h 有 rc==0 的正常样本时，返回避让这个场所的标记。
+    只标记 (engine, host) 这一处，不拆分主健康分、不连坐该引擎在其他健康机器的派工；
+    host 兼容 target_label（local / type:name）与裸名；近 6h 用独立 place_rows 扫描窗，不受 FAC_DYN_WINDOW_S 调短影响；
+    FAC_DYN_PICK=off 一律中性不避让。返回 {avoid, engine, host, consecutive, fault_kind, other_ok, neutral, window_s, reason}。"""
+    out = {"avoid": False, "engine": str(engine or ""), "host": str(host or ""),
+           "consecutive": 0, "fault_kind": "", "other_ok": False, "neutral": True,
+           "window_s": PLACE_FAULT_WINDOW_S, "reason": ""}
+    if not engine or not host or not enabled():
+        return out
+    now = time.time() if now is None else float(now)
+    snap = snapshot if isinstance(snapshot, dict) else build_snapshot(root=root, now=now)
+    since = now - PLACE_FAULT_WINDOW_S
+    bucket = snap.get("place_rows") if isinstance(snap.get("place_rows"), dict) else (snap.get("runs") or {})
+    rows = bucket.get(engine, [])
+    eng_rows = []
+    for row in rows:
+        t = row.get("ts")
+        if t is not None:
+            try:
+                if float(t) < since:
+                    continue
+            except (TypeError, ValueError):
+                continue
+        eng_rows.append(row)
+    eng_rows.sort(key=lambda r: (r.get("ts") or 0.0, r.get("seq") or 0))
+    target = _host_aliases(host)
+    same = [r for r in eng_rows if _host_aliases(r.get("host")) & target]
+    streak = 0
+    last_kind = ""
+    for row in same:
+        fk = str(row.get("fail_kind") or "")
+        if fk in PLACE_FAULT_KINDS:
+            streak += 1
+            last_kind = fk
+        else:
+            streak = 0
+            last_kind = ""
+    other_ok = any(bool(_host_aliases(r.get("host"))) and not (_host_aliases(r.get("host")) & target)
+                   and r.get("rc") == 0 for r in eng_rows)
+    out["consecutive"] = streak
+    out["fault_kind"] = last_kind
+    out["other_ok"] = other_ok
+    if streak >= PLACE_FAULT_MIN_CONSECUTIVE and other_ok:
+        out["avoid"] = True
+        out["neutral"] = False
+        out["reason"] = "同一工人在 {} 近 {:.0f} 小时连续 {} 次 {} 故障，且该工人在其他场所正常：避让这处".format(
+            host, PLACE_FAULT_WINDOW_S / 3600.0, streak, last_kind)
     return out
 
 

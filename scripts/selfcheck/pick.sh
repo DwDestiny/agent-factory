@@ -3767,3 +3767,224 @@ has "$fo55" 'first False 1 True' && has "$fo55" 'same False 1 True' \
 rm -rf "$D55"
 [ "$a$b" = 00 ] || { echo "--55 a=$a b=$b--"; echo "$fo55"; }
 ok "其他免费引擎 fac 直接落盘 cooldown：free_day_tripped/select_engine 幂等同步 free-streak 3 列（同 until 不双计、第 2 个 until 达阈值降居健康订阅、老 2 列兼容跨日重数） $a$b" $(( a | b ))
+
+# 56. #188 第二阶段：同角色净耗时平手裁决（role_speed_tiebreak）与 (engine, host) 单点场所故障避让（place_fault_avoid）
+#     - 仅同一角色（作者/审查/验收）近 24h rc==0 样本的 max(0, wall_s - queued_s) 中位数；样本 <5 中性；
+#       同档平手时净耗时快者胜出，但健康分差 >=8 时高分者先、绝不靠速度反超；3 家同档（100/500s、95/100s、91.4/50s）
+#       锚定高分带严格传递，91.4 绝不排到 100 前；FAC_DYN_PICK=off 全中性。
+#     - 同一 (engine, host) 近 6h 连续 >=2 次真实落盘非额度故障（env/engine_fault，兼容 auth/crash）且该引擎在其他场所正常时
+#       只避让这处故障机，不连坐另一台健康机；quota/worker 故障不触发；host 按 target_label 口径（local / type:name）并兼容裸名；
+#       自命名 local 与插件场所经 fac plan / placing.place 真实避让；FAC_DYN_WINDOW_S=3600 时 2 小时前连续故障仍避让；
+#       所有候选均命中时优雅回退不堵死；base_context 复用健康快照。
+#     （负向核对：去掉速度平手排序，tie_pick 变 aslow 红；去掉健康分差 >=8 守卫，health_pick 变 zfast 红；
+#       把 <5 样本也算有效，neutral_pick 变 zfast 红；同档用非传递两两比较，band3 选到 ceng 红；
+#       只用字面 auth/crash，真实 env/engine_fault 的 avoid 红；仍传 ev["name"]，自命名 local/插件 fac plan 避让红；
+#       6h 窗口仍取 runs，window6h 红；FAC_DYN_PICK=off 仍避让，off_place_pick 变 loc1 红；
+#       不按 (engine, host) 避让，place_pick 变 loc1 红；全部命中时直接清空候选，fallback_pick 变 False 红）
+D56="$T/speedplace56"; DH56="$D56/h"; DR56="$D56/r"
+mkdir -p "$DH56/engines" "$DR56/_tmp/factory/jobp" "$DH56/ext/places/zcode"
+for e56 in aslow zfast afew engx aeng beng ceng; do printf '#!/usr/bin/env bash\n# 收费：免费\necho 0 > "$3/rc"\n' > "$DH56/engines/$e56"; done
+chmod +x "$DH56/engines/"*
+printf 'loc1 local -\nbox1 zcode sess-1\n' > "$DH56/places"
+printf 'repo=code-to-zcode\norder.light=1\n' > "$DH56/ext/places/zcode/meta"
+cat > "$DH56/ext/places/zcode/driver" <<'E56D'
+#!/usr/bin/env bash
+case "${1:-}" in
+  probe) echo "FACPROBE1 type=zcode os=linux arch=x86_64 cpu=4 memtot=16 memfree=16 loadfree=4 steal=0 yieldfree=ok net=ok cli.engx=yes" ;;
+esac
+exit 0
+E56D
+chmod +x "$DH56/ext/places/zcode/driver"
+printf 'code-to-zcode=yes\n' > "$DH56/policy"
+printf 'engx zcode 自动\n' > "$DH56/migrate"
+printf '角色：调研\n资源：cpu=0.1 mem=0.1\n时限：2 分钟\n\n# 查\n' > "$DR56/_tmp/factory/jobp/brief.md"
+git -C "$DR56" init -q
+sp56="$(FAC_HOME="$DH56" FAC_ENGINES='aslow zfast' python3 - "$H" "$D56" <<'PY56'
+import json, os, subprocess, sys, time
+H, D = sys.argv[1], sys.argv[2]
+sys.path.insert(0, H + "/scripts")
+import health_score, quota, placing
+root = os.path.join(D, "r"); fd = os.path.join(root, "_tmp", "factory")
+now = time.time()
+iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+def write(rows):
+    with open(os.path.join(fd, "cost.jsonl"), "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+def row(eng, role="作者", rc=0, wall=100, queued=0, t=None, fk="", host="hosta", i=0):
+    d = {"t": iso(now - 5000 + i if t is None else t), "job": "sp%d-%d" % (i, int(t or 0)),
+         "engine": eng, "role": role, "rc": rc, "wall_s": wall, "queued_s": queued, "host": host}
+    if fk: d["fail_kind"] = fk
+    return d
+# 同角色净耗时中位数：queued 要扣掉、负值归零；不同角色分开算；<5 中性
+rows = []
+for i in range(5):
+    rows.append(row("zfast", wall=100, queued=50, i=i))          # net 50
+    rows.append(row("aslow", wall=600, queued=100, i=i))         # net 500
+    rows.append(row("zfast", role="审查", wall=1000, queued=0, i=i))
+    rows.append(row("zfast", role="验收", wall=30, queued=50, i=i))  # net 0
+for i in range(4):
+    rows.append(row("afew", wall=10, queued=0, i=i))
+write(rows)
+sz = health_score.role_speed_tiebreak("zfast", "作者", root=root, now=now)
+sj = health_score.role_speed_tiebreak("zfast", "审查", root=root, now=now)
+sa = health_score.role_speed_tiebreak("zfast", "验收", root=root, now=now)
+sf = health_score.role_speed_tiebreak("afew", "作者", root=root, now=now)
+su = health_score.role_speed_tiebreak("zfast", "调研", root=root, now=now)
+print("speed_author", sz["n"], sz["median_s"], sz["neutral"], sz["weight"] <= 0.10)
+print("speed_judge", sj["n"], sj["median_s"], sj["neutral"])
+print("speed_accept", sa["median_s"], sa["neutral"])
+print("speed_few", sf["n"], sf["neutral"])
+print("speed_unknown", su["n"], su["neutral"])
+# 同档平手：健康分相同、其余排序键相同，净耗时快的 zfast 胜出（按名字原本 aslow 在前）
+os.environ["FAC_ENGINES"] = "aslow zfast"
+print("tie_pick", repr(quota.select_engine(root, "作者").get("engine")))
+# 健康分差 >=8：zfast 快但健康分低 8.6 分，绝不能反超 aslow
+rows2 = []
+for i in range(5): rows2.append(row("zfast", wall=100, queued=50, i=i))
+for i in range(2): rows2.append(row("zfast", rc=1, wall=100, queued=0, fk="worker", i=10 + i))
+for i in range(5): rows2.append(row("aslow", wall=600, queued=100, i=i))
+write(rows2)
+diff = health_score.detail("aslow", root=root, now=now)["score"] - health_score.detail("zfast", root=root, now=now)["score"]
+print("health_diff", diff >= 8.0, repr(quota.select_engine(root, "作者").get("engine")))
+# 样本 <5 中性：zfast 只有 4 笔再快也不触发平手裁决，按原名次 aslow 在前
+rows3 = []
+for i in range(4): rows3.append(row("zfast", wall=10, queued=0, i=i))
+for i in range(5): rows3.append(row("aslow", wall=500, queued=0, i=i))
+write(rows3)
+print("neutral_pick", repr(quota.select_engine(root, "作者").get("engine")))
+# 3 家同档（100/500s、95/100s、91.4/50s）：锚定高分带严格传递，ceng 绝不排在 aeng 前
+rows6 = []
+for i in range(5): rows6.append(row("aeng", wall=500, queued=0, i=i))
+for i in range(5): rows6.append(row("beng", wall=100, queued=0, i=i))
+rows6.append(row("beng", rc=1, wall=5, queued=0, fk="worker", i=20))
+for i in range(5): rows6.append(row("ceng", wall=50, queued=0, i=i))
+for i in range(2): rows6.append(row("ceng", rc=1, wall=5, queued=0, fk="worker", i=30 + i))
+write(rows6)
+os.environ["FAC_ENGINES"] = "aeng beng ceng"
+s6 = [health_score.detail(e, root=root, now=now)["score"] for e in ("aeng", "beng", "ceng")]
+w6 = quota.select_engine(root, "作者").get("engine")
+print("band3", s6[0], s6[1], s6[2], w6 in ("beng", "aeng"), w6)
+os.environ["FAC_ENGINES"] = "aeng ceng"
+print("band3_ac", repr(quota.select_engine(root, "作者").get("engine")))
+# FAC_DYN_PICK=off：速度裁决中性关闭，回原名次 aslow
+rows_off = []
+for i in range(5):
+    rows_off.append(row("aslow", wall=600, queued=100, i=i))
+    rows_off.append(row("zfast", wall=100, queued=50, i=i))
+write(rows_off)
+os.environ["FAC_ENGINES"] = "aslow zfast"
+os.environ["FAC_DYN_PICK"] = "off"
+so = health_score.role_speed_tiebreak("aslow", "作者", root=root, now=now)
+print("off_speed", so["neutral"], so["n"])
+print("off_pick", repr(quota.select_engine(root, "作者").get("engine")))
+os.environ.pop("FAC_DYN_PICK", None)
+# 单点场所避让（真实落盘口径）：engx 在 local 连续 env+engine_fault 故障、zcode:box1 正常 → 只避让 local
+os.environ["FAC_ENGINES"] = "engx"
+rows4 = [
+    row("engx", rc=1, wall=5, queued=0, t=now - 500, fk="env", host="local", i=1),
+    row("engx", rc=1, wall=5, queued=0, t=now - 400, fk="engine_fault", host="local", i=2),
+    row("engx", rc=0, wall=20, queued=0, t=now - 300, host="zcode:box1", i=3),
+]
+write(rows4)
+a1 = health_score.place_fault_avoid("engx", "local", root=root, now=now)
+a2 = health_score.place_fault_avoid("engx", "zcode:box1", root=root, now=now)
+a3 = health_score.place_fault_avoid("engx", "box1", root=root, now=now)
+print("avoid", a1["avoid"], a1["consecutive"], a1["fault_kind"], a1["other_ok"], a2["avoid"], a3["avoid"])
+brief = os.path.join(fd, "jobp", "brief.md")
+r = placing.place(root, "jobp", "engx", "调研", brief, register=False)
+print("place_pick", repr((r.get("selected") or {}).get("name")))
+print("snap_reuse", isinstance(placing.base_context(root, "engx", True).get("health_snapshot"), dict))
+fp1 = subprocess.run(["bash", H + "/fac", "plan", "jobp", "engx", "调研"], cwd=root, capture_output=True, text=True, env=dict(os.environ))
+fo1 = fp1.stdout + fp1.stderr
+print("fac_local_avoid", fp1.returncode == 0, "决定：zcode:box1" in fo1)
+# 插件场所故障（type:name 落盘）：engx 在 zcode:box1 连续故障、local 正常；插件排序在前 → 避让插件选 loc1
+with open(os.path.join(D, "h", "ext", "places", "zcode", "meta"), "w", encoding="utf-8") as f:
+    f.write("repo=code-to-zcode\norder.light=0\n")
+rows4p = [
+    row("engx", rc=1, wall=5, queued=0, t=now - 500, fk="env", host="zcode:box1", i=1),
+    row("engx", rc=1, wall=5, queued=0, t=now - 400, fk="engine_fault", host="zcode:box1", i=2),
+    row("engx", rc=0, wall=20, queued=0, t=now - 300, host="local", i=3),
+]
+write(rows4p)
+ap1 = health_score.place_fault_avoid("engx", "zcode:box1", root=root, now=now)
+ap2 = health_score.place_fault_avoid("engx", "box1", root=root, now=now)
+print("avoid_plugin", ap1["avoid"], ap2["avoid"], ap1["consecutive"], ap1["fault_kind"])
+rp = placing.place(root, "jobp", "engx", "调研", brief, register=False)
+print("plugin_place_pick", repr((rp.get("selected") or {}).get("name")))
+fp2 = subprocess.run(["bash", H + "/fac", "plan", "jobp", "engx", "调研"], cwd=root, capture_output=True, text=True, env=dict(os.environ))
+fo2 = fp2.stdout + fp2.stderr
+print("fac_plugin_avoid", fp2.returncode == 0, "决定：local" in fo2)
+# 既有 SSH 场所裸名照旧：h1 连续故障、h2 正常 → 只避让 h1
+rows_ssh = [
+    row("engx", rc=1, wall=5, queued=0, t=now - 500, fk="env", host="h1", i=1),
+    row("engx", rc=1, wall=5, queued=0, t=now - 400, fk="engine_fault", host="h1", i=2),
+    row("engx", rc=0, wall=20, queued=0, t=now - 300, host="h2", i=3),
+]
+write(rows_ssh)
+print("ssh_avoid", health_score.place_fault_avoid("engx", "h1", root=root, now=now)["avoid"],
+      health_score.place_fault_avoid("engx", "h2", root=root, now=now)["avoid"])
+# 额度/普通失败不是非额度场所故障，不触发避让
+rows4b = [
+    row("engx", rc=1, wall=5, queued=0, t=now - 500, fk="quota", host="local", i=1),
+    row("engx", rc=1, wall=5, queued=0, t=now - 400, fk="quota", host="local", i=2),
+    row("engx", rc=0, wall=20, queued=0, t=now - 300, host="zcode:box1", i=3),
+]
+write(rows4b)
+print("quota_not_avoid", health_score.place_fault_avoid("engx", "local", root=root, now=now)["avoid"])
+rows4w = [
+    row("engx", rc=1, wall=5, queued=0, t=now - 500, fk="worker", host="local", i=1),
+    row("engx", rc=1, wall=5, queued=0, t=now - 400, fk="worker", host="local", i=2),
+    row("engx", rc=0, wall=20, queued=0, t=now - 300, host="zcode:box1", i=3),
+]
+write(rows4w)
+print("worker_not_avoid", health_score.place_fault_avoid("engx", "local", root=root, now=now)["avoid"])
+# 独立 6h 窗口：FAC_DYN_WINDOW_S=3600 时 2 小时前连续故障仍避让
+rows6h = [
+    row("engx", rc=1, wall=5, queued=0, t=now - 7200, fk="env", host="local", i=1),
+    row("engx", rc=1, wall=5, queued=0, t=now - 7000, fk="engine_fault", host="local", i=2),
+    row("engx", rc=0, wall=20, queued=0, t=now - 6900, host="zcode:box1", i=3),
+]
+write(rows6h)
+os.environ["FAC_DYN_WINDOW_S"] = "3600"
+snap6 = health_score.build_snapshot(root=root, now=now)
+a6 = health_score.place_fault_avoid("engx", "local", root=root, now=now)
+print("window6h", len(snap6["runs"].get("engx", [])), len(snap6["place_rows"].get("engx", [])), a6["avoid"], a6["consecutive"])
+os.environ.pop("FAC_DYN_WINDOW_S", None)
+# FAC_DYN_PICK=off：场所避让也中性关闭，回默认排序（插件 box1 在前）
+write(rows4p)
+os.environ["FAC_DYN_PICK"] = "off"
+print("off_avoid", health_score.place_fault_avoid("engx", "zcode:box1", root=root, now=now)["avoid"])
+r_off = placing.place(root, "jobp", "engx", "调研", brief, register=False)
+print("off_place_pick", repr((r_off.get("selected") or {}).get("name")))
+os.environ.pop("FAC_DYN_PICK", None)
+# 所有候选均命中避让：仍照常选一处，优雅回退不堵死
+rows5 = [
+    row("engx", rc=1, wall=5, queued=0, t=now - 500, fk="env", host="local", i=1),
+    row("engx", rc=1, wall=5, queued=0, t=now - 400, fk="env", host="local", i=2),
+    row("engx", rc=1, wall=5, queued=0, t=now - 450, fk="engine_fault", host="zcode:box1", i=3),
+    row("engx", rc=1, wall=5, queued=0, t=now - 350, fk="engine_fault", host="zcode:box1", i=4),
+    row("engx", rc=0, wall=20, queued=0, t=now - 300, host="h3", i=5),
+]
+write(rows5)
+print("all_avoid", health_score.place_fault_avoid("engx", "local", root=root, now=now)["avoid"],
+      health_score.place_fault_avoid("engx", "zcode:box1", root=root, now=now)["avoid"])
+r_all = placing.place(root, "jobp", "engx", "调研", brief, register=False)
+print("fallback_pick", bool((r_all.get("selected") or {}).get("name")))
+PY56
+)"; a=$?
+has "$sp56" 'speed_author 5 50.0 False True' && has "$sp56" 'speed_judge 5 1000.0 False' \
+  && has "$sp56" 'speed_accept 0.0 False' && has "$sp56" 'speed_few 4 True' && has "$sp56" 'speed_unknown 0 True' \
+  && has "$sp56" "tie_pick 'zfast'" && has "$sp56" "health_diff True 'aslow'" \
+  && has "$sp56" "neutral_pick 'aslow'" && has "$sp56" 'off_speed True 0' && has "$sp56" "off_pick 'aslow'" \
+  && has "$sp56" 'band3 100.0 95.0 91.4 True' && has "$sp56" "band3_ac 'aeng'" \
+  && has "$sp56" 'avoid True 2 engine_fault True False False' && has "$sp56" "place_pick 'box1'" && has "$sp56" 'snap_reuse True' \
+  && has "$sp56" 'fac_local_avoid True True' \
+  && has "$sp56" 'avoid_plugin True True 2 engine_fault' && has "$sp56" "plugin_place_pick 'loc1'" \
+  && has "$sp56" 'fac_plugin_avoid True True' && has "$sp56" 'ssh_avoid True False' \
+  && has "$sp56" 'quota_not_avoid False' && has "$sp56" 'worker_not_avoid False' \
+  && has "$sp56" 'window6h 0 3 True 2' && has "$sp56" 'off_avoid False' && has "$sp56" "off_place_pick 'box1'" \
+  && has "$sp56" 'all_avoid True True' && has "$sp56" 'fallback_pick True'; b=$?
+rm -rf "$D56"
+[ "$a$b" = 00 ] || { echo "--56 a=$a b=$b--"; echo "$sp56"; }
+ok "#188 第二阶段：同角色净耗时平手裁决（扣 queued、按角色分开、<5 中性、健康分差 >=8 不反超、3 家锚定高分带严格传递）与 (engine, host) 单点场所避让（真实 env/engine_fault、quota/worker 不触发、自命名 local/插件按 target_label 避让、SSH 裸名兼容、6h 窗口独立于 FAC_DYN_WINDOW_S、全部命中优雅回退、base_context 复用快照、FAC_DYN_PICK=off 两项全关）" $(( a | b ))
