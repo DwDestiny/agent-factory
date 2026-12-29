@@ -2024,6 +2024,116 @@ fi
 [ "$r" = 0 ] || { echo "--v16 f1=$v16f1ok(cfg=$v16cfgr/$v16cfg1 nest=$v16nestr/$v16nest1 rej=$v16rej/$v16rej1 ok=$v16okr/$v16ok1) f2=$v16f2ok($v16f2r/$v16f2pr/$v16f2a) nu=${v16nu_skip}/$v16nuok(ws=$v16nuws rev=$v16nurev wsline=[$v16nuwsl] revline=[$v16nurevl])--"; for f in v16cfge v16neste v16refrej v16refok v16f2e v16nuse v16nureve; do echo "[$f]"; cat "$T/$f" 2>/dev/null | cat -v; done; }
 ok "v015 返工收口：参考目录 git 仓 .git/config 带口令 URL 时 sanitize --all 退 2（顶层/嵌套仓都扫且不回显口令）、remote.sh ref_ok 拒推且 ref_stage rsync --exclude .git --delete-excluded 后远程无 .git；scan 显式不存在路径退 2 报“扫描路径不存在”且存在路径照常扫；非 UTF-8 文件名工作区与 --rev HEAD 报错路径一致为 bad\xff.py 无 U+FFFD" $r
 
+# ── #225 远端递归子目录 lockfile 与 Node 主版本探测/切换/不满足快退（全假 node 替身、离线）──
+NDP="$T/ndplan"; mkdir -p "$NDP/shell" "$NDP/web" "$NDP/apps/x" "$NDP/deep/one/two" "$NDP/node_modules/x"
+printf '{"workspaces":["apps/*"]}\n' > "$NDP/package.json"
+printf '{"lockfileVersion":3,"n":1}\n' > "$NDP/package-lock.json"
+printf '{"lockfileVersion":3,"n":2}\n' > "$NDP/shell/package-lock.json"
+printf 'lock\n' > "$NDP/web/pnpm-lock.yaml"; printf 'lock\n' > "$NDP/apps/x/yarn.lock"
+printf 'lock\n' > "$NDP/deep/one/two/package-lock.json"; printf 'lock\n' > "$NDP/node_modules/x/package-lock.json"
+printf 'requests==1\n' > "$NDP/shell/requirements.txt"
+python3 - "$H/scripts" "$NDP" <<'PYND'
+import sys; sys.path.insert(0, sys.argv[1]); import remote_deps
+rows = remote_deps.plan(sys.argv[2])
+assert rows and rows[0]["rel_dir"] == "." and rows[0]["slot"] == "00__root__package-lock.json", rows
+slots = [r["slot"] for r in rows]; assert len(slots) == len(set(slots)), slots
+rels = {(r["rel_dir"], r["lock_name"]) for r in rows}
+assert ("shell","package-lock.json") in rels and ("web","pnpm-lock.yaml") in rels and ("apps/x","yarn.lock") in rels and ("shell","requirements.txt") in rels, rels
+assert not any("deep/one/two" in r["rel"] or "node_modules" in r["rel"] for r in rows), rows
+for r in rows:
+    assert ".." not in r["rel"].split("/") and not r["rel"].startswith("/") and r["rel_dir"] in (".", "shell", "web", "apps/x"), r
+assert any("__shell__package-lock.json" in s for s in slots), slots
+PYND
+nd_p1=$?
+NDN="$T/ndnode"; mkdir -p "$NDN/shell"; printf '{"engines":{"node":">=96"}}\n' > "$NDN/package.json"
+printf '{"engines":{"node":"^98.0.0"}}\n' > "$NDN/shell/package.json"; printf '{"lockfileVersion":3}\n' > "$NDN/shell/package-lock.json"
+printf '90.11.0\n' > "$NDN/.nvmrc"
+python3 - "$H/scripts" "$NDN" "$T/ndnone" <<'PYNDM'
+import os, sys; sys.path.insert(0, sys.argv[1]); import remote_deps
+w = sys.argv[2]
+assert remote_deps.required_node_major(w, {"FAC_NODE_MIN":"98"}) == 98
+assert remote_deps.required_node_major(w, {}) == 90
+os.remove(w + "/.nvmrc")
+assert remote_deps.required_node_major(w, {}) == 98
+for spec in ("98", "98.x", "^98.0.0", ">=98"): assert remote_deps.spec_minimum_major(spec) == 98, spec
+os.makedirs(sys.argv[3], exist_ok=True)
+assert remote_deps.required_node_major(sys.argv[3], {}) is None
+PYNDM
+nd_p2=$?
+
+# Node 主版本探测：假 node v94 在 PATH(.local/bin)、v96 在 fnm、v98 在 nvm -> prepare 选 v98 写 FAC_EXTRA_PATH；
+# 多目录缓存命中后 shell/node_modules 软链到共享缓存、exclude 写 /shell/node_modules、git status 干净；start 工人 PATH 拿到 v98
+ND="$RR/ndproj"; mkdir -p "$ND/shell"; git init -q -b main "$ND"; git -C "$ND" config user.name t; git -C "$ND" config user.email t@e
+echo base > "$ND/base.txt"; printf '{"name":"nd","engines":{"node":">=98"}}\n' > "$ND/package.json"
+printf '{"lockfileVersion":3,"fixture":"nd-root"}\n' > "$ND/package-lock.json"
+printf '{"name":"shell"}\n' > "$ND/shell/package.json"; printf '{"lockfileVersion":3,"fixture":"nd-shell"}\n' > "$ND/shell/package-lock.json"
+printf '_tmp/\n' > "$ND/.gitignore"; git -C "$ND" add -A; git -C "$ND" commit -qm nd
+NDWT="$ND/_tmp/wt-nd"; git -C "$ND" worktree add -q -b ndw "$NDWT"
+mkdir -p "$ND/_tmp/factory/ndj/out-zcode"; printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$ND/_tmp/factory/ndj/brief.md"
+NDBARE="$RRH/rh/fac/ndproj.git"
+ND_ENV() { local act="$1"; shift; env PATH="$RR/bin:$PATH" RR_HOME="$RRH" RR_SSH_LOG="$RR/ssh.log" FAC_HOST=rh FAC_JOB=ndj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$NDWT" FAC_BRIEF="$ND/_tmp/factory/ndj/brief.md" FAC_OUT="$ND/_tmp/factory/ndj/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$ND" FAC_PROJECT=ndproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+mkdir -p "$RRH/rh/.local/bin" "$RRH/rh/.nvm/versions/node/v98.2.0/bin" "$RRH/rh/.fnm/node-versions/v96.0.0/installation/bin"
+printf '#!/bin/sh\necho v94.19.5\n' > "$RRH/rh/.local/bin/node"; chmod +x "$RRH/rh/.local/bin/node"
+printf '#!/bin/sh\necho v96.1.0\n' > "$RRH/rh/.fnm/node-versions/v96.0.0/installation/bin/node"; chmod +x "$RRH/rh/.fnm/node-versions/v96.0.0/installation/bin/node"
+printf '#!/bin/sh\necho v98.2.0\n' > "$RRH/rh/.nvm/versions/node/v98.2.0/bin/node"; chmod +x "$RRH/rh/.nvm/versions/node/v98.2.0/bin/node"
+printf '#!/bin/sh\nexit 0\n' > "$RRH/rh/.local/bin/zcode"; chmod +x "$RRH/rh/.local/bin/zcode"
+ND_ENV push > "$T/ndpush" 2>&1; nd_push=$?
+NDDEPS="$RRH/rh/fac/tools/deps/ndproj"
+NDH="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$NDWT/package-lock.json")"
+NDSH="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$NDWT/shell/package-lock.json")"
+mkdir -p "$NDDEPS/node-$NDH/node_modules/pkg" "$NDDEPS/node-$NDSH/node_modules/pkg"
+printf 'root-cache\n' > "$NDDEPS/node-$NDH/node_modules/pkg/marker"; printf '%s\n' "$NDH" > "$NDDEPS/node-$NDH/.ready"
+printf 'shell-cache\n' > "$NDDEPS/node-$NDSH/node_modules/pkg/marker"; printf '%s\n' "$NDSH" > "$NDDEPS/node-$NDSH/.ready"
+rm -rf "$RRH/rh/fac/work/ndj"; git clone -q "$NDBARE" "$RRH/rh/fac/work/ndj" -b ndw 2>/dev/null
+ND_ENV prepare FAC_REMOTE_DEPS_INSTALL=off > "$T/ndprep" 2>&1; nd_prep=$?
+NDRW="$RRH/rh/fac/work/ndj"
+NDEX="$(git -C "$NDRW" rev-parse --git-path info/exclude 2>/dev/null)"; case "$NDEX" in /*) ;; '') ;; *) NDEX="$NDRW/$NDEX";; esac
+[ "$nd_prep" = 0 ] && [ "$(cat "$RRH/rh/fac/out/ndj/node-bin" 2>/dev/null)" = "$RRH/rh/.nvm/versions/node/v98.2.0/bin" ] && [ -L "$NDRW/shell/node_modules" ] && [ "$(readlink "$NDRW/shell/node_modules")" = "$NDDEPS/node-$NDSH/node_modules" ] && [ -L "$NDRW/node_modules" ] && [ "$(readlink "$NDRW/node_modules")" = "$NDDEPS/node-$NDH/node_modules" ]; nd_a=$?
+grep -qxF 'node_modules' "$NDEX" 2>/dev/null && grep -qxF '/shell/node_modules' "$NDEX" 2>/dev/null && [ -z "$(git -C "$NDRW" status --porcelain --untracked-files=all 2>/dev/null)" ] && ls "$RRH/rh/fac/out/ndj/deps-manifest" 2>/dev/null | grep -q '__shell__package-lock.json' && [ -f "$RRH/rh/fac/out/ndj/deps-manifest/package-lock.json" ]; nd_b=$?
+mkdir -p "$RRH/rh/fac/kit/zcode"
+cat > "$RRH/rh/fac/kit/zcode/engine" <<'EENG'
+#!/usr/bin/env bash
+{ printf 'node=%s\n' "$(node --version 2>/dev/null)"; printf 'extra=%s\n' "${FAC_EXTRA_PATH:-}"; printf 'path=%s\n' "$PATH"; } > "$3/nd_node.txt"
+exit 0
+EENG
+chmod +x "$RRH/rh/fac/kit/zcode/engine"
+ND_ENV start > "$T/ndstart" 2>&1; nd_start=$?
+for nd_i in $(seq 1 100); do [ -f "$RRH/rh/fac/out/ndj/rc" ] && break; sleep 0.1; done
+NDOUT="$RRH/rh/fac/out/ndj/o/nd_node.txt"
+[ "$nd_start" = 0 ] && grep -q "FAC_EXTRA_PATH=.*v98.2.0/bin" "$RRH/rh/fac/out/ndj/run.env" && grep -qx 'node=v98.2.0' "$NDOUT" 2>/dev/null && grep -qx "extra=$RRH/rh/.nvm/versions/node/v98.2.0/bin" "$NDOUT" 2>/dev/null && grep -q "$RRH/rh/.nvm/versions/node/v98.2.0/bin" "$NDOUT" 2>/dev/null; nd_c=$?
+# 负向：整机没有满足 >=99 的 Node -> prepare 立刻退非 0，报清原因
+ND_ENV prepare FAC_NODE_MIN=99 FAC_REMOTE_DEPS_INSTALL=off > "$T/ndnomatch" 2>&1; nd_nm=$?
+[ "$nd_nm" != 0 ] && has "$(cat "$T/ndnomatch")" '没有满足 Node' && has "$(cat "$T/ndnomatch")" '99' && has "$(cat "$T/ndnomatch")" '提前退出'; nd_d=$?
+# 负向：子目录 lockfile 变了、离线且没有对应缓存 -> prepare 立刻退非 0，不降级空跑
+printf '{"lockfileVersion":3,"fixture":"nd-shell-new"}\n' > "$NDWT/shell/package-lock.json"; git -C "$NDWT" add shell/package-lock.json; git -C "$NDWT" commit -qm nd-shell-new
+ND_ENV prepare FAC_REMOTE_DEPS_INSTALL=off > "$T/ndmiss" 2>&1; nd_ms=$?
+[ "$nd_ms" != 0 ] && has "$(cat "$T/ndmiss")" '缺少必填子目录依赖缓存' && has "$(cat "$T/ndmiss")" 'shell'; nd_e=$?
+[ "$nd_p1$nd_p2$nd_a$nd_b$nd_c$nd_d$nd_e" = 0000000 ]; nd_r=$?
+[ "$nd_r" = 0 ] || { echo "--nd p=$nd_p1/$nd_p2 push=$nd_push prep=$nd_prep a=$nd_a b=$nd_b start=$nd_start c=$nd_c nm=$nd_nm/$nd_d ms=$nd_ms/$nd_e--"; tail -8 "$T/ndpush" "$T/ndprep" "$T/ndstart" "$T/ndnomatch" "$T/ndmiss" 2>/dev/null; cat "$NDOUT" 2>/dev/null; cat "$NDEX" 2>/dev/null | tail -5; }
+ok "#225 多子目录 lockfile + Node 主版本：plan 递归识别根/workspace/两级子目录并跳过深层与 node_modules；required_node_major 按 FAC_NODE_MIN→.nvmrc→engines.node 取最低主版本；prepare 选最高满足版本写入 FAC_EXTRA_PATH，shell/node_modules 软链共享缓存并写 /shell/node_modules 到 info/exclude、git status 干净，start 工人 PATH 用上 v98；无匹配 Node 或离线缺子目录缓存 prepare 立刻退非 0" $nd_r
+
+# PROBE_SH 记录 node_ver；缺 node 时记空且不报错（假 node/curl，离线）
+NDPB="$T/ndprobebin"; NDNB="$T/ndnobin"; mkdir -p "$NDPB" "$NDNB" "$T/ndhome" "$T/ndtools"
+printf '#!/bin/sh\necho v24.3.0\n' > "$NDPB/node"; printf '#!/bin/sh\necho 000\n' > "$NDPB/curl"; chmod +x "$NDPB/node" "$NDPB/curl"
+for nd_cmd in uname awk df tr head wc sed id ls sleep cat date sysctl vm_stat sh; do nd_path="$(command -v "$nd_cmd" 2>/dev/null || :)"; [ -n "$nd_path" ] && ln -sf "$nd_path" "$NDNB/$nd_cmd"; done
+python3 - "$H/scripts" "$NDPB" "$NDNB" "$T/ndhome" "$T/ndtools" <<'PYNDP'
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1]); import places
+assert places.key_class("FAC_NODE_MIN") == "project", places.key_class("FAC_NODE_MIN")
+fake, nobin, home, tools = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+sh = os.path.join(nobin, "sh")
+def run(path):
+    env = os.environ.copy(); env.update(PATH=path, HOME=home, FAC_TOOLS_DIR=tools)
+    r = subprocess.run([sh, "-c", places.PROBE_SH], capture_output=True, text=True, env=env, timeout=30)
+    return r, places.parse_probe(r.stdout)
+r, f = run(fake + ":/usr/bin:/bin")
+assert r.returncode == 0 and f and f.get("node_ver") == "v24.3.0", (r.returncode, f, r.stdout[-200:], r.stderr)
+r2, f2 = run(nobin)
+assert r2.returncode == 0 and f2 and f2.get("node_ver") == "", (r2.returncode, f2, r2.stdout[-200:], r2.stderr)
+PYNDP
+nd_probe=$?
+ok "#225 PROBE_SH 记录 node_ver（假 node 输出 v24.3.0）；PATH 里没有 node 时 node_ver 为空且探测照常成功不报错" $nd_probe
+
 # 自检临时目录里有只读缓存目录：收尾前补回写权限，方便自检自己的临时目录清理（生产共享缓存仍是只读）
 if [ -d "$DEFAULT_TOOLS" ]; then chmod -R u+w "$DEFAULT_TOOLS" 2>/dev/null || :; fi
 if [ -d "$RRH/rh/custom-tools" ]; then chmod -R u+w "$RRH/rh/custom-tools" 2>/dev/null || :; fi
