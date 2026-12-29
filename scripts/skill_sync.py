@@ -91,7 +91,7 @@ def name_reason(name):
 
 
 def brief_skills(text):
-    """任务书显式点名的技能：行首“技能：”等键的值，外加正文里出现的白名单技能名。"""
+    """任务书显式点名的技能：只解析任务书头部行首键（“技能：/远程技能：/参考技能：/skills/skill：”，可带列表符号）；正文里出现的白名单技能名由 _select 另算。"""
     keys = []
     for raw in (text or "").splitlines():
         line = raw.strip()
@@ -210,7 +210,7 @@ def _skip_reason(rel, data, repo_terms, machine_terms):
 
 
 def _read_skill(src, repo_terms, machine_terms):
-    """遍历技能目录，返回 ([(rel, data, executable)], [跳过说明])；逃逸软链/引用专属名抛 Blocked。"""
+    """遍历技能目录，返回 ([(rel, data, executable)], [跳过说明])；逃逸软链抛 Blocked，references 含机器名也抛 Blocked。"""
     files, skipped = [], []
     real_src = os.path.realpath(src)
     seen_dirs = set()
