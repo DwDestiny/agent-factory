@@ -594,7 +594,11 @@ def s_probe_remote_codegraph():
     mk(os.path.join(home, ".cargo", "bin", "codegraph"), "v9.9.9")
     r, f = run(nobin)
     assert r.returncode == 0 and f and f.get("codegraph") == "ok" and "9.9.9" in f.get("codegraph_ver", ""), (r.returncode, f)
-    return "PROBE_SH 按 PATH、~/.local/bin、~/.cargo/bin 探到 codegraph=ok 与版本；缺了记 codegraph=no，探测照常成功"
+    os.unlink(os.path.join(home, ".cargo", "bin", "codegraph"))
+    tcg = os.path.join(base, "tools", "tool", "bin", "codegraph"); os.makedirs(os.path.dirname(tcg), exist_ok=True); mk(tcg, "v2.0.0")
+    r, f = run(nobin)
+    assert r.returncode == 0 and f and f.get("codegraph") == "ok" and "2.0.0" in f.get("codegraph_ver", ""), (r.returncode, f)
+    return "PROBE_SH 按 PATH、~/.local/bin、~/.cargo/bin、FAC_TOOLS_DIR/*/bin 探到 codegraph=ok 与版本；缺了记 codegraph=no，探测照常成功"
 
 def _ui_shots_hash():
     root = os.path.join(H, "scripts", "ui"); h = hashlib.sha256(); n = 0
@@ -627,7 +631,7 @@ def s_remote_codegraph():
     lout = os.path.join(root, "_tmp", "factory", "cgj", "out-zcode"); os.makedirs(lout, exist_ok=True)
     eng = os.path.join(T, "cg-remote-eng"); w(T, "cg-remote-eng", "#!/bin/sh\nexit 0\n"); os.chmod(eng, 0o755)
     tbare = os.path.join(T, "cg-remote-bare"); git(T, "init", "-q", "--bare", tbare); git(root, "push", "-q", tbare, "HEAD:refs/heads/work")
-    def setup(tag, parent=None):
+    def setup(tag, parent=None, tools_cg=False):
         base = os.path.join(parent or T, "cg-remote-" + tag); rr = os.path.join(base, "rr"); rh = os.path.join(rr, "rh")
         fakebin = os.path.join(base, "bin"); os.makedirs(fakebin); os.makedirs(os.path.join(rh, ".local", "bin"))
         ssh = os.path.join(fakebin, "ssh")
@@ -658,7 +662,9 @@ sys.exit(r.returncode)
         os.makedirs(os.path.join(rh, "fac", "kit", "zcode"), exist_ok=True)
         shutil.copy(os.path.join(H, "scripts", "engines", "fac-path.sh"), os.path.join(rh, "fac", "kit", "zcode", "fac-path.sh"))
         zc = os.path.join(rh, ".local", "bin", "zcode"); w(os.path.dirname(zc), os.path.basename(zc), "#!/bin/sh\nexit 0\n"); os.chmod(zc, 0o755)
-        cg = os.path.join(rh, ".local", "bin", "codegraph")
+        cg = os.path.join(rh, "fac", "tools", "tool", "bin", "codegraph") if tools_cg else os.path.join(rh, ".local", "bin", "codegraph")
+        if tools_cg:
+            w(rh, ".config/factory/config", "FAC_TOOLS_DIR=%s\n" % os.path.join(rh, "fac", "tools"))
         w(os.path.dirname(cg), "codegraph", r"""#!/usr/bin/env python3
 import os, sys, time
 a = sys.argv[1:]
@@ -745,7 +751,15 @@ else: sys.exit(2)
     wantz = os.path.join(rhz, ".local", "bin")
     assert wantz in run_env_extra(envz).split(":"), (wantz, rawz)   # 正：子 shell source 后展开得到中文真实路径
     assert wantz not in rawz, rawz   # 反：run.env 原文按 %q 转义不含中文原文，旧的字面子串断言在中文路径下必红
-    return "假 SSH/假 codegraph：远端有 CLI 时 prepare 在 ~/fac/codegraph/<REPO_KEY> init+sync（二次增量只 sync），start 把快照放进工作树并写 info/exclude 保持零脏树、bin 进 run.env FAC_EXTRA_PATH；缺 CLI/off/sync 失败/超时各一行诊断且退 0；中文路径 TMPDIR 下 source run.env 正反核对通过"
+    rh3, run3 = setup("tools", tools_cg=True)
+    p = run3("prepare"); assert p.returncode == 0, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    cache3 = os.path.join(rh3, "fac", "codegraph", "cgremote")
+    assert open(os.path.join(cache3, ".codegraph", ".calls"), encoding="utf-8").read().splitlines() == ["init", "sync"]
+    p = run3("start"); assert p.returncode == 0 and "started" in p.stdout, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    tbin = os.path.join(rh3, "fac", "tools", "tool", "bin")
+    assert tbin in run_env_extra(os.path.join(rh3, "fac", "out", "cgj", "run.env")).split(":"), tbin
+    assert os.path.isfile(os.path.join(rh3, "fac", "work", "cgj", ".codegraph", "index.db"))
+    return "假 SSH/假 codegraph：远端有 CLI 时 prepare 在 ~/fac/codegraph/<REPO_KEY> init+sync（二次增量只 sync），start 把快照放进工作树并写 info/exclude 保持零脏树、bin 进 run.env FAC_EXTRA_PATH；缺 CLI/off/sync 失败/超时各一行诊断且退 0；中文路径 TMPDIR 下 source run.env 正反核对通过；FAC_TOOLS_DIR/tool/bin/codegraph 命中"
 
 CHECKS = [
     ("项目画像分级：小仓/纯 Shell 仓 Tier 3 零落盘，大仓选 Tier 1", s_tier),

@@ -621,6 +621,7 @@ EOA
   head="CG_ENABLED=$(q "$enabled")
 CG_TMO=$(q "$tmo")
 REPO_KEY=$(q "$REPO_KEY")
+KIT=$(q "$KIT")
 RW=$(q "$RW")
 ROUT=$(q "$ROUT")
 BRANCH=$(q "$BRANCH")
@@ -639,6 +640,11 @@ binf="$outdir/codegraph-bin"
 applyf="$outdir/codegraph-apply.sh"
 rm -rf "$snap" "$binf" "$applyf" 2>/dev/null || :
 [ "$CG_ENABLED" = 1 ] || exit 0
+# 找 codegraph 与 PROBE_SH 同口径：加载 kit 里那份 fac-path.sh，fac_path cli 把 ~/.local/bin 和 FAC_TOOLS_DIR/*/bin 补进 PATH
+if [ -f "$home/$KIT/fac-path.sh" ] && [ ! -L "$home/$KIT/fac-path.sh" ]; then
+  . "$home/$KIT/fac-path.sh" 2>/dev/null || :
+  fac_path cli 2>/dev/null || :
+fi
 cg=""
 if command -v codegraph >/dev/null 2>&1; then cg="$(command -v codegraph)"; fi
 if [ -z "$cg" ] && [ -x "$home/.local/bin/codegraph" ]; then cg="$home/.local/bin/codegraph"; fi

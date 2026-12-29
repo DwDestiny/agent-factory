@@ -7,7 +7,7 @@
 | 项目画像选档 × `python3 scripts/codegraph.py profile --root <仓库>`：受支持源码不足 50 个或 Shell/文档占比超 0.8 是 Tier 3；`.factory/topology.json` 在或强类型文件满 1500 是 Tier 2；其余 Tier 1 | 本文件覆盖 |
 | 三级降级 × `FAC_CODEGRAPH=auto/codegraph/spannercg/off`：Tier 2 先 `spannercg`（要同时有 `FAC_SPANNERCG_BIN` 与 `FAC_SPANNERCG_ENDPOINT`），缺了降 `codegraph`，再缺用内置基线；`off` 零子进程 | 本文件覆盖 |
 | worktree 索引隔离 × `ensure_worktree_index`：主仓 `.codegraph/` 隔离复制到 worktree，`.codegraph/` 写进 `info/exclude`，工作树保持干净 | 本文件覆盖 |
-| 远程打工机按需共享建库 × `scripts/drivers/remote.sh prepare` + `places.py` `PROBE_SH`：探测记录 `codegraph=ok` 与版本（PATH、`~/.local/bin`、`~/.cargo/bin`）；Tier 1/2 且 `FAC_REMOTE_CODEGRAPH != off` 时在远端 `~/fac/codegraph/<REPO_KEY>` 初始化/增量 `init -y --local-only .` + `sync`，start 复制快照到工作树并写 `info/exclude`、把 codegraph 所在 bin 写进 `run.env` 的 `FAC_EXTRA_PATH`；缺 CLI/sync 失败或超时只打一行非阻断诊断照常派工；off 直接跳过不建库 | 本文件覆盖 |
+| 远程打工机按需共享建库 × `scripts/drivers/remote.sh prepare` + `places.py` `PROBE_SH`：探测记录 `codegraph=ok` 与版本（PATH、`~/.local/bin`、`~/.cargo/bin`、`FAC_TOOLS_DIR/*/bin`）；Tier 1/2 且 `FAC_REMOTE_CODEGRAPH != off` 时在远端 `~/fac/codegraph/<REPO_KEY>` 初始化/增量 `init -y --local-only .` + `sync`，start 复制快照到工作树并写 `info/exclude`、把 codegraph 所在 bin 写进 `run.env` 的 `FAC_EXTRA_PATH`；缺 CLI/sync 失败或超时只打一行非阻断诊断照常派工；off 直接跳过不建库 | 本文件覆盖 |
 | `fac repo --graph` / `--graph-status` / `--graph-init` × 循环依赖和静态扫描归一化去重后并集 | `--graph`、`--graph-status` 本文件覆盖；`--graph-init` 见 `repo-arch.md` |
 | `fac split --graph` × 并行任务间的 1 跳跨地盘调用边给符号耦合预警；没探成的原因写在 `graph.degraded_reason` | 本文件覆盖 |
 | `impact` / `impact_chains` × 图谱给的测试只增不减；改到未覆盖语言回退全量；图谱信号只升不降（L1→L2、跨仓→L3） | 本文件覆盖，链路口径见 `impact-autocheck.md` |
@@ -43,7 +43,7 @@ grep -q '共耗时' "$VF_EV/codegraph.out" && ! grep -q '^  没过' "$VF_EV/code
 - `symbol_coupling_warnings` 回空列表不等于“无耦合”，要先看 `symbol_coupling_probe(...)["graph"]["degraded_reason"]` 是不是空串。
 - Tier 2 的 `spannercg` 要二进制和端点都有才算配通；只给端点不算。
 - 画像里 Tier 3、两个后端都缺时，原因写在 `hint`，到 `status()` 的信封里才挪进 `degraded_reason`。
-- 远端 prepare 只在项目画像 Tier 1/2、`FAC_REMOTE_CODEGRAPH != off` 且远端 PATH/`~/.local/bin`/`~/.cargo/bin` 找得到 `codegraph` 时建 `~/fac/codegraph/<REPO_KEY>` 共享缓存；远端没装、sync 失败或超时会打一行诊断并退 0，照常派工，沿用主控机注入尾段的脱敏简报；`off` 时直接跳过远端建库（不调用 codegraph）；start 只在快照复制成功时把 codegraph 所在 bin 写进 `run.env` 的 `FAC_EXTRA_PATH`。
+- 远端 prepare 只在项目画像 Tier 1/2、`FAC_REMOTE_CODEGRAPH != off` 且远端 PATH/`~/.local/bin`/`~/.cargo/bin`/`FAC_TOOLS_DIR/*/bin`（prepare 与 `PROBE_SH` 同口径加载 `fac-path.sh`）找得到 `codegraph` 时建 `~/fac/codegraph/<REPO_KEY>` 共享缓存；远端没装、sync 失败或超时会打一行诊断并退 0，照常派工，沿用主控机注入尾段的脱敏简报；`off` 时直接跳过远端建库（不调用 codegraph）；start 只在快照复制成功时把 codegraph 所在 bin 写进 `run.env` 的 `FAC_EXTRA_PATH`。
 - Tier 2 降级 `provider="codegraph"` 时 `ensure_worktree_index(..., auto_init=True)` 与 `fac repo --graph-init` 成功初始化建库；`FAC_CODEGRAPH_TIMEOUT_S` 只保护日常查询，首次建库与紧随首次建库后的首轮 `sync` 用独立 `FAC_CODEGRAPH_INIT_TIMEOUT_S`（环境变量优先，其次本机 `~/.config/factory/config`，不读项目配置，默认 300s）；`FAC_CODEGRAPH_AUTO_INIT=off` 时 `auto_init=True` 仍拦截，显式 `--graph-init`（`force_init=True`）放行。
 - 简报里“两词”的条目（如 `import os`）会被按“路径 符号名”解析照实渲染；它不是密钥，但别把简报当成“绝无源码片段”的证明。
 - 图谱只扩面：`impact.py` 的清单不会比关掉图谱时短，`impact_chains.py` 的档只会升不会降。
