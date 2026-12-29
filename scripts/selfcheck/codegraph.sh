@@ -613,6 +613,11 @@ def _ui_shots_hash():
     return h.hexdigest() if n else ""
 
 def s_remote_codegraph():
+    def run_env_extra(path):
+        r = subprocess.run(["bash", "-c", 'unset FAC_EXTRA_PATH; . "$1" >/dev/null 2>&1; printf "%s" "${FAC_EXTRA_PATH:-}"', "env", path],
+                           capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, (r.returncode, r.stderr[-200:])
+        return r.stdout
     files = {("m%02d.py" % i): "def run():\n    return %d\n" % i for i in range(60)}
     files[".gitignore"] = "_tmp/\n"
     root = repo("cg-remote", files)
@@ -622,8 +627,8 @@ def s_remote_codegraph():
     lout = os.path.join(root, "_tmp", "factory", "cgj", "out-zcode"); os.makedirs(lout, exist_ok=True)
     eng = os.path.join(T, "cg-remote-eng"); w(T, "cg-remote-eng", "#!/bin/sh\nexit 0\n"); os.chmod(eng, 0o755)
     tbare = os.path.join(T, "cg-remote-bare"); git(T, "init", "-q", "--bare", tbare); git(root, "push", "-q", tbare, "HEAD:refs/heads/work")
-    def setup(tag):
-        base = os.path.join(T, "cg-remote-" + tag); rr = os.path.join(base, "rr"); rh = os.path.join(rr, "rh")
+    def setup(tag, parent=None):
+        base = os.path.join(parent or T, "cg-remote-" + tag); rr = os.path.join(base, "rr"); rh = os.path.join(rr, "rh")
         fakebin = os.path.join(base, "bin"); os.makedirs(fakebin); os.makedirs(os.path.join(rh, ".local", "bin"))
         ssh = os.path.join(fakebin, "ssh")
         w(fakebin, "ssh", r"""#!/usr/bin/env python3
@@ -700,7 +705,7 @@ else: sys.exit(2)
     outdir = os.path.join(rh, "fac", "out", "cgj")
     assert os.path.isfile(os.path.join(outdir, "codegraph-snapshot", "index.db"))
     assert open(os.path.join(outdir, "codegraph-bin"), encoding="utf-8").read().strip() == os.path.join(rh, ".local", "bin")
-    assert os.path.join(rh, ".local", "bin") in open(os.path.join(outdir, "run.env"), encoding="utf-8").read()
+    assert os.path.join(rh, ".local", "bin") in run_env_extra(os.path.join(outdir, "run.env")).split(":")
     p = run("start"); assert p.returncode == 0 and "started" in p.stdout, (p.returncode, p.stdout[-300:], p.stderr[-300:])
     rw = os.path.join(rh, "fac", "work", "cgj")
     assert os.path.isfile(os.path.join(rw, ".codegraph", "index.db"))
@@ -710,7 +715,8 @@ else: sys.exit(2)
     assert ".codegraph/" in lines or "/.codegraph/" in lines, lines
     assert subprocess.run(["git", "-C", rw, "status", "--porcelain"], capture_output=True, text=True).stdout == ""
     rv = open(os.path.join(outdir, "run.env"), encoding="utf-8").read()
-    assert os.path.join(rh, ".local", "bin") in rv and "FAC_EXTRA_PATH=" in rv, rv
+    extra = run_env_extra(os.path.join(outdir, "run.env"))
+    assert os.path.join(rh, ".local", "bin") in extra.split(":") and "FAC_EXTRA_PATH=" in rv, (extra, rv)
     p = run("prepare"); assert p.returncode == 0, p.stderr[-200:]
     assert open(os.path.join(cache, ".codegraph", ".calls"), encoding="utf-8").read().splitlines() == ["init", "sync", "sync"]
     rh2, run2 = setup("neg")
@@ -729,7 +735,17 @@ else: sys.exit(2)
     assert not os.path.isdir(os.path.join(rh2, "fac", "out", "cgj", "codegraph-snapshot"))
     p = run2("prepare", RCG_MODE="slow", FAC_CODEGRAPH_INIT_TIMEOUT_S="0.2"); lines = (p.stdout + p.stderr).splitlines()
     assert p.returncode == 0 and len([x for x in lines if "codegraph" in x]) == 1 and "超时" in "\n".join(lines) and "跳过" in "\n".join(lines), (p.returncode, lines)
-    return "假 SSH/假 codegraph：远端有 CLI 时 prepare 在 ~/fac/codegraph/<repo_key> init+sync（二次增量只 sync），start 把快照放进工作树并写 info/exclude 保持零脏树、bin 进 run.env FAC_EXTRA_PATH；缺 CLI/off/sync 失败/超时各一行诊断且退 0"
+    zh_tmp = os.path.join(T, "中文TMPDIR"); os.makedirs(zh_tmp, exist_ok=True)
+    rhz, runz = setup("zh", parent=zh_tmp)
+    p = runz("prepare", TMPDIR=zh_tmp); assert p.returncode == 0, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    assert os.path.isfile(os.path.join(rhz, "fac", "out", "cgj", "codegraph-snapshot", "index.db"))
+    p = runz("start", TMPDIR=zh_tmp); assert p.returncode == 0 and "started" in p.stdout, (p.returncode, p.stdout[-300:], p.stderr[-300:])
+    envz = os.path.join(rhz, "fac", "out", "cgj", "run.env")
+    rawz = open(envz, encoding="utf-8").read()
+    wantz = os.path.join(rhz, ".local", "bin")
+    assert wantz in run_env_extra(envz).split(":"), (wantz, rawz)   # 正：子 shell source 后展开得到中文真实路径
+    assert wantz not in rawz, rawz   # 反：run.env 原文按 %q 转义不含中文原文，旧的字面子串断言在中文路径下必红
+    return "假 SSH/假 codegraph：远端有 CLI 时 prepare 在 ~/fac/codegraph/<repo_key> init+sync（二次增量只 sync），start 把快照放进工作树并写 info/exclude 保持零脏树、bin 进 run.env FAC_EXTRA_PATH；缺 CLI/off/sync 失败/超时各一行诊断且退 0；中文路径 TMPDIR 下 source run.env 正反核对通过"
 
 CHECKS = [
     ("项目画像分级：小仓/纯 Shell 仓 Tier 3 零落盘，大仓选 Tier 1", s_tier),
