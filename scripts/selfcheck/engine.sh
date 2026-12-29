@@ -174,11 +174,11 @@ tail -1 "$T/oclog" | grep -q -- '--print-logs'; d=$?
 [ "$a" = 75 ] && grep -q '免费额度用完' "$T/ocoutf1/cooldown" && grep -q '免费额度用完' "$T/ocoutf1/quota-exhausted.txt" && [ "$b" = 0 ] && [ "$(cat "$T/ocoutf2/stdout.txt")" = "还是做完了" ] && [ "$c" = 1 ] && grep -q '^上游故障' "$T/ocoutf3/engine-fault.txt" && [ "$d" = 0 ]; ok "opencode 免费额度用完不干等：认出来退 75、写冷却；又有动静的不收；一直没一个字的算上游故障（${a} ${b} ${c} ${d}）" $?
 
 # 2d2. 免费额度无明确恢复时刻：阶梯计数按工人/机器存在共用配置目录的 free-streak/（不是每件活自己的 outdir，
-#      也不放 cooldown/——那里的文件名就是工人名），同 UTC 日跨不同活连续耗尽按 1h、3h、6h；任意一件正常退出 0 清零；上游给了恢复时刻照上游
-#      （负向核对：streak 写回 outdir，第 2 件不同活仍是 1h、共用文件没有，红；成功不清零，第 4 件不是 1h，红；显式恢复时刻被阶梯盖住，最后一条红）
+#      也不放 cooldown/——那里的文件名就是工人名），同 UTC 日跨不同活连续耗尽按 1h、3h、6h；任意一件正常退出 0 不清零（保留当日累计，另写 opencode.ok 首试通过标记）；上游给了恢复时刻照上游
+#      （负向核对：streak 写回 outdir，第 2 件不同活仍是 1h、共用文件没有，红；成功清零，第 4 件误回 1h，红；显式恢复时刻被阶梯盖住，最后一条红）
 LADDER_STREAK="$HOME/.config/factory/free-streak/opencode"
 LEGACY_STREAK="$HOME/.config/factory/cooldown/opencode.free-streak"
-rm -f "$LADDER_STREAK" "$LEGACY_STREAK"
+rm -f "$LADDER_STREAK" "$LEGACY_STREAK" "$HOME/.config/factory/free-streak/opencode.ok"
 LA="$T/ladder/jobA/out-opencode"; LB="$T/ladder/jobB/out-opencode"; LC="$T/ladder/jobC/out-opencode"
 LD="$T/ladder/jobD/out-opencode"; LE="$T/ladder/jobE/out-opencode"; LF="$T/ladder/jobF/out-opencode"
 nowl1="$(date +%s)"
@@ -188,7 +188,8 @@ python3 - "$LADDER_STREAK" "$LA" <<'PYLAD1' >/dev/null 2>&1
 import os, sys
 p, out = sys.argv[1], sys.argv[2]
 parts = open(p, encoding="utf-8").read().split()
-assert len(parts) == 2 and parts[1] == "1", parts
+until = open(out + "/cooldown", encoding="utf-8").read().split()[0]
+assert len(parts) == 3 and parts[1] == "1" and parts[2] == until, parts
 assert not os.path.exists(out + "/opencode.free-streak")
 PYLAD1
 ladloc=$?
@@ -208,14 +209,22 @@ for i, (sec, text) in enumerate(want, 1):
     assert nums[i-1] + sec - 120 <= t <= nums[i-1] + sec + 180, (i, nums[i-1], t, sec)
     assert text in row[1], row
 streak = open(sys.argv[5], encoding="utf-8").read().split()
-assert len(streak) == 2 and streak[1] == "3", streak
+assert len(streak) == 3 and streak[1] == "3", streak
+assert streak[2] == open(root + "/ladder3.cooldown", encoding="utf-8").read().split()[0], streak
 for job in ("jobA", "jobB", "jobC"):
     assert not os.path.exists(root + "/ladder/%s/out-opencode/opencode.free-streak" % job)
 assert not os.path.exists(sys.argv[6]), "阶梯计数还在 cooldown/ 里：那里的文件名就是工人名"
 PYLAD
 lad123=$?
 FAKE_OC_MODE=normal "$OC" "$T/owt" "$T/obrief.md" "$LD" 20 >/dev/null 2>&1; lrcok=$?
-[ ! -e "$LADDER_STREAK" ] && [ ! -e "$LD/opencode.free-streak" ]; lclear=$?
+python3 - "$LADDER_STREAK" "$LD" "$HOME/.config/factory/free-streak/opencode.ok" <<'PYLADOK' >/dev/null 2>&1
+import os, sys
+parts = open(sys.argv[1], encoding="utf-8").read().split()
+assert len(parts) == 3 and parts[1] == "3", parts
+assert os.path.isfile(sys.argv[3]), sys.argv[3]
+assert not os.path.exists(sys.argv[2] + "/opencode.free-streak")
+PYLADOK
+lclear=$?
 nowl4="$(date +%s)"
 FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_wait "$OC" "$T/owt" "$T/obrief.md" "$LE" 12 >/dev/null 2>&1; lrc4=$?
 cp "$LE/cooldown" "$T/ladder4.cooldown"
@@ -223,10 +232,10 @@ python3 - "$T" "$nowl4" "$LADDER_STREAK" <<'PYLAD4' >/dev/null 2>&1
 import sys
 row = open(sys.argv[1] + "/ladder4.cooldown", encoding="utf-8").read().split(None, 1)
 t = int(row[0]); now = int(sys.argv[2])
-assert now + 3600 - 120 <= t <= now + 3600 + 180, (now, t)
-assert "UTC 当日第 1 次，1 小时后重试" in row[1], row
+assert now + 21600 - 120 <= t <= now + 21600 + 180, (now, t)
+assert "UTC 当日第 4 次，6 小时后重试" in row[1], row
 parts = open(sys.argv[3], encoding="utf-8").read().split()
-assert len(parts) == 2 and parts[1] == "1", parts
+assert len(parts) == 3 and parts[1] == "4" and parts[2] == str(t), parts
 PYLAD4
 lad4=$?
 # 跨 UTC 日：昨天（UTC）已经记到第 3 次，今天再耗尽从 1 小时重新数，冷却原因写明按 UTC 当日计
@@ -249,7 +258,7 @@ assert now + 3600 - 120 <= t <= now + 3600 + 180, (now, t)
 assert "UTC 当日第 1 次，1 小时后重试" in row[1], row
 parts = open(sys.argv[3], encoding="utf-8").read().split()
 d = datetime.datetime.fromtimestamp(time.time(), datetime.timezone.utc).date()   # 跑的这一下正好跨 UTC 零点也算对
-assert len(parts) == 2 and parts[1] == "1" and parts[0] in (str(d), str(d - datetime.timedelta(days=1))), parts
+assert len(parts) == 3 and parts[1] == "1" and parts[0] in (str(d), str(d - datetime.timedelta(days=1))) and parts[2] == str(t), parts
 PYLADH
 ladh=$?
 nowr="$(date +%s)"
@@ -270,12 +279,12 @@ FAC_FREE_STREAK_FILE="$CUSTOM_STREAK" FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=fre
 python3 - "$CUSTOM_STREAK" "$LADDER_STREAK" "$LG" <<'PYLADG' >/dev/null 2>&1
 import os, sys
 parts = open(sys.argv[1], encoding="utf-8").read().split()
-assert len(parts) == 2 and parts[1] == "1", parts
+assert len(parts) == 3 and parts[1] == "1" and parts[2] == open(sys.argv[3] + "/cooldown", encoding="utf-8").read().split()[0], parts
 assert not os.path.exists(sys.argv[2]), sys.argv[2]
 assert not os.path.exists(sys.argv[3] + "/opencode.free-streak")
 PYLADG
 ladg=$?
-[ "$lrc1$lrc2$lrc3" = 757575 ] && [ "$ladloc$lad123" = 00 ] && [ "$lrcok" = 0 ] && [ "$lclear" = 0 ] && [ "$lrc4" = 75 ] && [ "$lad4" = 0 ] && [ "$lrcr" = 75 ] && [ "$ladr" = 0 ] && [ "$lrch" = 75 ] && [ "$ladh" = 0 ] && [ "$lrcg" = 75 ] && [ "$ladg" = 0 ]; ok "opencode 免费耗尽阶梯退避：按机器共用配置（free-streak/，不在 cooldown/）跨不同 outdir 累计同日 1h→3h→6h，原因写 UTC 当日第几次和退避；跨 UTC 日从 1h 重新数；任一件跑通清零回 1h；FAC_FREE_STREAK_FILE 优先；显式恢复时刻优先（码=${lrc1}${lrc2}${lrc3}${lrcok}${lrc4}${lrcr}${lrch}${lrcg} 判=${ladloc}${lad123}${lad4}${ladr}${ladh}${ladg} 清=${lclear}）" $?
+[ "$lrc1$lrc2$lrc3" = 757575 ] && [ "$ladloc$lad123" = 00 ] && [ "$lrcok" = 0 ] && [ "$lclear" = 0 ] && [ "$lrc4" = 75 ] && [ "$lad4" = 0 ] && [ "$lrcr" = 75 ] && [ "$ladr" = 0 ] && [ "$lrch" = 75 ] && [ "$ladh" = 0 ] && [ "$lrcg" = 75 ] && [ "$ladg" = 0 ]; ok "opencode 免费耗尽阶梯退避：按机器共用配置（free-streak/，不在 cooldown/）跨不同 outdir 累计同日 1h→3h→6h，原因写 UTC 当日第几次和退避；跨 UTC 日从 1h 重新数；任一件跑通不清零累计（第 4 次仍是 6h）并写 opencode.ok；FAC_FREE_STREAK_FILE 优先；显式恢复时刻优先（码=${lrc1}${lrc2}${lrc3}${lrcok}${lrc4}${lrcr}${lrch}${lrcg} 判=${ladloc}${lad123}${lad4}${ladr}${ladh}${ladg} 清=${lclear}）" $?
 
 # 2e. 上游明说工人毛病：404 model_not_found 写“下架”，502 写“上游故障”，401 写“登录失效”到 engine-fault.txt；普通的 error 事件不写
 #     （负向核对：classify_engine_fault 少认一类，对应文件没有或种类错，红；普通 boom 也写，红）
@@ -426,6 +435,35 @@ assert c["enabled_providers"] == ["opencode"], c
 PYCFG2
 d=$?
 [ "$a" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; ok "opencode 配置锁死选定模型（model/small_model/压缩/起标题/provider 只放行一个）；FAC_OPENCODE_MODEL 和 opencode-ember 小脚本照它换模型（配=$a 包装=$b 文=$c 模型=${d}）" $?
+
+# 3b. 包装引擎按 FAC_ENGINE 分账：FAC_ENGINE=opencode-ember 写自己的 free-streak/opencode-ember（3 列计数带本轮 until）与 opencode-ember.ok，
+#     不污染 opencode / opencode.ok；非法 FAC_ENGINE（../evil）退回 opencode，不写到 free-streak 外面。
+#     （负向核对：写死 opencode 时 wrapper 的 streak/ok 落到 opencode，红；不校验 .. 时写到 free-streak 外面，红）
+WCFG="$T/wrapcfg"; WCFG2="$T/wrapcfg2"
+rm -rf "$WCFG" "$WCFG2"; mkdir -p "$T/wrapout1" "$T/wrapout2" "$T/wrapout3"
+FAC_HOME="$WCFG" FAC_ENGINE=opencode-ember FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_wait "$EN/opencode-ember" "$T/owt" "$T/obrief.md" "$T/wrapout1" 12 >/dev/null 2>&1; w1=$?
+FAC_HOME="$WCFG" FAC_ENGINE=opencode-ember FAKE_OC_MODE=normal "$EN/opencode-ember" "$T/owt" "$T/obrief.md" "$T/wrapout2" 20 >/dev/null 2>&1; w2=$?
+FAC_HOME="$WCFG2" FAC_ENGINE=../evil FAC_OPENCODE_FREE_GRACE=1 FAKE_OC_MODE=free_wait "$EN/opencode-ember" "$T/owt" "$T/obrief.md" "$T/wrapout3" 12 >/dev/null 2>&1; w3=$?
+python3 - "$H" "$WCFG" "$T/wrapout1" "$WCFG2" <<'PYWRAP' >/dev/null 2>&1
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import quota
+home, out1, home2 = sys.argv[2:5]
+def parts(p): return open(p, encoding="utf-8").read().split()
+s = parts(os.path.join(home, "free-streak", "opencode-ember"))
+until = open(os.path.join(out1, "cooldown"), encoding="utf-8").read().split()[0]
+assert len(s) == 3 and s[1] == "1" and s[2] == until, s
+assert os.path.isfile(os.path.join(home, "free-streak", "opencode-ember.ok"))
+assert not os.path.exists(os.path.join(home, "free-streak", "opencode"))
+assert not os.path.exists(os.path.join(home, "free-streak", "opencode.ok"))
+os.environ["FAC_HOME"] = home; os.environ["FAC_COST_OPENCODE_EMBER"] = "免费"
+assert quota._free_day_count("opencode-ember", time.time()) == 1
+s2 = parts(os.path.join(home2, "free-streak", "opencode"))
+assert len(s2) == 3 and s2[1] == "1", s2
+assert not os.path.exists(os.path.join(home2, "free-streak", "evil"))
+assert not os.path.exists(os.path.join(home2, "evil"))
+PYWRAP
+w4=$?
+[ "$w1$w2$w3" = "75075" ] && [ "$w4" = 0 ]; ok "opencode 包装引擎按 FAC_ENGINE 分账：opencode-ember 写独立 free-streak/opencode-ember（带 until）与 opencode-ember.ok，不污染 opencode；非法 FAC_ENGINE 退回 opencode（码=${w1}${w2}${w3} 判=${w4}）" $?
 
 # 4. 短限流 429：等一会儿用 -s <sessionID> 接着跑；撞过限流留下 ratelimit.txt；还不行写 cooldown 和 quota-exhausted.txt，非 0 退出
 #    （负向核对：483 不重试、不带 -s、不写 ratelimit.txt、不写 cooldown/quota-exhausted、有恢复时刻不用而写一小时，下面各条红）

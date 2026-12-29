@@ -34,19 +34,36 @@ QUOTA = os.path.join(outdir, "quota-exhausted.txt")
 ENGINE_FAULT = os.path.join(outdir, "engine-fault.txt")
 
 
-def free_streak_path():
-    """全机共用的免费额度阶梯计数：优先 FAC_FREE_STREAK_FILE，其次 FAC_HOME / XDG 配置目录下的 free-streak/。
-    不放 cooldown/：那里的文件名就是工人名，放进去会被当成一台叫 opencode.free-streak 的工人。"""
-    explicit = os.environ.get("FAC_FREE_STREAK_FILE", "").strip()
-    if explicit:
-        return explicit
+def engine_name():
+    """当前工人名：FAC_ENGINE 的安全 basename（排除路径分隔符与 ..），没写或非法退回 opencode。"""
+    raw = (os.environ.get("FAC_ENGINE") or "").strip()
+    if not raw or ".." in raw or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", raw):
+        return "opencode"
+    return raw
+
+
+ENGINE_NAME = engine_name()
+
+
+def free_base_dir():
     home = os.environ.get("FAC_HOME", "").strip()
     if not home:
         home = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"), "factory")
-    return os.path.join(home, "free-streak", "opencode")
+    return home
+
+
+def free_streak_path():
+    """全机共用的免费额度阶梯计数：优先 FAC_FREE_STREAK_FILE，其次 FAC_HOME / XDG 配置目录下的 free-streak/<eng>。
+    不放 cooldown/：那里的文件名就是工人名，放进去会被当成一台叫 opencode.free-streak 的工人。
+    包装引擎（如 opencode-ember）按 FAC_ENGINE 各记各的，不和 opencode 串台。"""
+    explicit = os.environ.get("FAC_FREE_STREAK_FILE", "").strip()
+    if explicit:
+        return explicit
+    return os.path.join(free_base_dir(), "free-streak", ENGINE_NAME)
 
 
 FREE_STREAK = free_streak_path()
+FREE_STREAK_OK = os.path.join(free_base_dir(), "free-streak", ENGINE_NAME + ".ok")
 
 try:
     exit_grace = float(os.environ.get("FAC_OPENCODE_EXIT_GRACE", "60"))
@@ -205,27 +222,28 @@ def unlock_free_streak(lf):
 
 
 def bump_free_streak(now):
+    """累加当日阶梯计数并记下本轮冷却的 until（第 3 列），quota 同步时认同一 until 不双计。"""
     lf = lock_free_streak()
     try:
         day, n = free_streak_today(now)
         n += 1
+        delay = free_backoff_seconds(n)
+        until = int(now + delay)
         try:
-            write_text_atomic(FREE_STREAK, "%s %d\n" % (day, n))
+            write_text_atomic(FREE_STREAK, "%s %d %d\n" % (day, n, until))
         except OSError:
             pass
-        return n
+        return n, delay, until
     finally:
         unlock_free_streak(lf)
 
 
-def clear_free_streak():
-    lf = lock_free_streak()
+def mark_free_streak_ok(now):
+    """跑通只记首试通过标记，不清当日累计限流计数（quota 用它判断当天是否已用坏）。"""
     try:
-        os.remove(FREE_STREAK)
+        write_text_atomic(FREE_STREAK_OK, str(now) + "\n")
     except OSError:
         pass
-    finally:
-        unlock_free_streak(lf)
 
 
 def read_text_file(path):
@@ -886,9 +904,7 @@ if exhausted:
     recover = parse_recovery(last_rl_events, last_rl_stderr, now)
     if recover is None:
         if free_out:
-            streak = bump_free_streak(now)
-            delay = free_backoff_seconds(streak)
-            recover = int(now + delay)
+            streak, delay, recover = bump_free_streak(now)
             why = "免费额度用完（按机器算，UTC 当日第 {} 次，{}后重试）".format(streak, backoff_text(delay))
         else:
             recover = int(now + 3600)
@@ -934,5 +950,5 @@ if not last_text.strip():
 write_text(STDOUT, last_text if last_text.endswith("\n") else last_text + "\n")
 raw_f.close()
 write_usage()
-clear_free_streak()
+mark_free_streak_ok(now_epoch())
 sys.exit(0)
