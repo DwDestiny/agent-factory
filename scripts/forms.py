@@ -970,6 +970,13 @@ def prose_status(v):
 
 STATUS_VERDICTS = {"PASS": "YES", "FAIL": "NO", "BLOCKED": "判不了", "ENV": "判不了"}
 PROSE_WORD_VERDICTS = {"VERIFIED": "YES", "NOT_VERIFIED": "NO", "INCONCLUSIVE": "判不了"}
+PROSE_CONCLUSION_WORDS = ("NOT_VERIFIED", "INCONCLUSIVE", "VERIFIED", "PASS", "FAIL", "BLOCKED", "ENV", "YES", "NO", "判不了")
+VERDICT_MAP = {}
+VERDICT_MAP.update(STATUS_VERDICTS)
+VERDICT_MAP.update(PROSE_WORD_VERDICTS)
+for _w in ("YES", "NO", "判不了"):
+    VERDICT_MAP[_w] = _w
+PROSE_CONCLUSION_RE = re.compile(r"^(" + "|".join(sorted(PROSE_CONCLUSION_WORDS, key=len, reverse=True)) + r")(?=$|[\s*#`_（(。，；,.!！:：—-])")
 PROSE_WORD_RE = re.compile(r"^[ \t]*(?:(?:verdict|VERDICT|结论)[ \t]*[：:][ \t]*)?(NOT_VERIFIED|INCONCLUSIVE|VERIFIED)(?![A-Za-z0-9_])")
 
 
@@ -1006,15 +1013,16 @@ def prose_conclusion(path):
     verdict = ""
     if last is not None:
         s = last.strip()
-        for ch in "*#` \t":
-            s = s.replace(ch, "")
-        s = s.rstrip("。").strip()
         m = re.search(r"结论[：:](.+)$", s)
-        val = m.group(1).strip() if m else ""
-        if val in ("YES", "NO", "判不了"):
-            words, verdict = val, val
-        elif val in PROSE_WORD_VERDICTS:
-            words, verdict = val, PROSE_WORD_VERDICTS[val]
+        val = m.group(1) if m else ""
+        val = val.lstrip()
+        while val and val[0] in " \t*#_`":
+            val = val[1:]
+        val = val.strip()
+        mm = PROSE_CONCLUSION_RE.match(val)
+        if mm:
+            w = mm.group(1)
+            words, verdict = val, VERDICT_MAP.get(w, "判不了")
         elif val:
             words, verdict = val, "判不了"
     found = prose_words(text)
@@ -1108,6 +1116,26 @@ def stale_shared_result(raw, job, step, round_id):
     if raw.get("job") == job and raw.get("step") == step:
         return False
     return raw.get("round") != round_id
+
+
+def _unlaunched_error(out_dir, worker_rc):
+    """工人没派出去时的强制错误；返回错误文案或 None。"""
+    if not out_dir:
+        out_dir = ""
+    if worker_rc == 75:
+        return "工人没派出去（排队超时，worker_rc=75）"
+    not_sent = os.path.join(out_dir, "not-sent") if out_dir else ""
+    if not_sent and os.path.exists(not_sent):
+        return "工人没派出去（%s 存在）" % not_sent
+    envfail = os.path.join(out_dir, "envfail") if out_dir else ""
+    if envfail and os.path.isfile(envfail):
+        try:
+            text = read_text(envfail)
+        except OSError:
+            text = ""
+        if "没派出去" in text or "排队超时" in text:
+            return "工人没派出去（envfail：%s）" % ("没派出去" if "没派出去" in text else "排队超时")
+    return None
 
 
 def collect_result(ns):
@@ -1207,7 +1235,22 @@ def collect_result(ns):
             status = "BLOCKED"
             why = "工人输出为空（0B），未产生有效交付" if blank_stdout else "工人没交结果表；代码和报告照这一版照旧收"
             notes = ""
+    out_dir = os.path.dirname(os.path.abspath(ns.out))
+    if not (source == "form" and not errors):
+        ue = _unlaunched_error(out_dir, ns.worker_rc)
+        if ue:
+            source = "none"
+            machine, items, findings = {}, [], []
+            status = "BLOCKED"
+            commit = ""
+            files = []
+            why = ue
+            notes = ""
+            if not any(isinstance(e, str) and ("没派出去" in e or "排队超时" in e) for e in errors):
+                errors.append(ue)
     valid = not errors
+    if source == "none":
+        valid = False
     if not valid:
         status = "BLOCKED"
     out = {"v": RESULT_V, "job": ns.job, "step": ns.step, "round": ns.round, "commit": commit,
@@ -1335,6 +1378,15 @@ def cmd_mark_prose(args):
     # 工人填的表、验收收活时定的判定都不动；只有按报告现认出来的可以跟着报告改
     if res.get("source") == "form":
         return 0
+    errs = res.get("errors") if isinstance(res.get("errors"), list) else []
+    if any(isinstance(e, str) and ("没派出去" in e or "排队超时" in e) for e in errs):
+        res["source"] = "none"
+        res["valid"] = False
+        res["status"] = "BLOCKED"
+        res["commit"] = ""
+        res["files"] = []
+        atomic_write(path, canonical(res) + "\n")
+        return 0
     stdout = os.path.join(os.path.dirname(os.path.abspath(path)), "stdout.txt")
     if os.path.isfile(stdout) and blank_stdout_file(stdout):
         res["source"] = "none"
@@ -1355,6 +1407,7 @@ def cmd_mark_prose(args):
     res["source"] = "prose"
     res["status"] = prose_status(verdict)
     res["why"] = "旧散文报告兜底；这一版把判定抄进结果表"
+    res["valid"] = not (isinstance(res.get("errors"), list) and res.get("errors"))
     atomic_write(path, canonical(res) + "\n")
     return 0
 
