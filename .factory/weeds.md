@@ -152,6 +152,11 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·规矩：按 6 项逐项 commit（完成一项立即提交）；收活前用 `git log <base>..HEAD --oneline` 与任务书编号项核对，提交数不足提示/阻断 | v015-wt-audit（zcode）2026-12-26：任务书 6 个编号改动只 1 个产品提交 f63992f（raw 命令31 `git add scripts/fac scripts/placing.py && git commit`，提交说明覆盖全部 6 项），全部攒到最后；全轮仅 f63992f/bf562b6/7a0df61 三提交，违反常设规则“任务书有多条要改的：每做完一条就提交一次” | 无 | 待拔根 |
+| 过程差评·要求：避免：relay 遇长额度 429 立即落冷却并停派/停重试；驱动发现未提交改动或未交 form 时提示或代收；任务书要求每条改完即 commit、尽早 form submit | v015-ga-polish（pi-beam）2026-12-28：证据：result r1-753ef4e3 source=none valid=false status=BLOCKED why=工人输出为空（0B），worker_rc=1，elapsed 511s；raw.ndjson 有 4 次 agent_start、20 次工具调用，已跑 A1 与 text/gates_hard/pump 节，末次 429 model_daily_limit；无 commit、无 form submit | 无 | 待拔根 |
+| 过程差评·规矩：避免：429 中断时自动保存 WIP 并写 result 标记待续/提示提交；任务书要求小步 commit 与尽早交 form，或在启动日志明示长额度不足先交半成品 | v015-ga-polish（pi-beam）2026-12-28：证据：零正式提交、未 form submit，改动仅由泵自动 WIP 69dfdd4f 留存；最终由 pi2 收口 4c8bab5b（同树 857a50a8）；无禁用命令 | 无 | 待拔根 |
+| 过程差评·要求：避免：relay 遇长额度 429 立即落冷却并停派/停重试；同账号免费引擎并发互斥；驱动检测未提交改动或未交 form 时提示或代收；任务书要求每条改完即 commit、尽早 form submit | v015-cg-global-onboard（pi-beam）2026-12-28：证据：result r1-563f28b2 source=none valid=false status=BLOCKED why=工人输出为空（0B），worker_rc=1，elapsed 585s；raw.ndjson 有 4 次 agent_start、29 次工具调用，已改 5 文件与文档并跑 install/cli_health 等，末次 429 model_daily_limit；无 commit、无 form submit | 无 | 待拔根 |
+| 过程差评·规矩：避免：同 v015-ga-polish，429 中断应保留 WIP 并提示续交；同一免费日额度账号并发两件导致同时耗尽，派前需查额度/限并发 | v015-cg-global-onboard（pi-beam）2026-12-28：证据：零正式提交、未 form submit，仅泵自动 WIP 10705ccc；pi2 后收口 3d2244d3 及 f6acfa73/0307c8be/15687418；无禁用命令 | 无 | 待拔根 |
 | 过程差评·要求：收活闸：任务书有 A 判据则 result.json 必须 source=form 且 items 非空，否则按未交卷退回；驱动收尾前打一行“还差 form submit” | v015b3-sandbox-materials（pi-beam）2026-12-27：out-pi-beam/result.json 为驱动兜底：source=none status=BLOCKED valid=true items=[] why="工人没交结果表；代码和报告照这一版照旧收"；raw.ndjson 70 次工具调用 0 次 form check/form submit，stdout 只写裸退出码 A1=0/A2=0/A3=0 无机器记录（任务书“结果表”段明确要求 form check/submit）；代码 14a62a5d 审查 YES 带 2 [低] | 无 | 待拔根 |
 | 过程差评·规矩：驱动每条改完检查 git status 有未提交改动就提示提交；任务书给每条判据写 form check 命令，收活时核 result.json 来源 | v015b3-sandbox-materials（pi-beam）2026-12-27：任务书 3 条要做只 1 个提交 14a62a5d（“每做完一条就提交一次”未做）；未调 form check/form submit（同要求项），结果表由驱动兜底；其余无禁用命令（sed/grep/git commit/selfcheck） | 无 | 待拔根 |
 | 过程差评·效率：到七成时限（30min 书约21min）先 form check/submit 再续修；r2 承接的2项改完就交表，别再起 r3 重复复核；同一批审查意见一次改齐 | v015-cg-core（devin）2026-12-25：整件活4轮共191步、05:47→08:03约2h16：r1 65步15.5min过；r2 32步跑满30min被 cutoff、stdout 0B/result 空（old/1225-070059 handover 记 cutoff，06:58已交2个commit却未交表）；r3 41步15.5min只复核已存在commit、无新源码；r4 53步19min收6项（old/*/trajectory.json 时间戳与 stdout） | 无 | 待拔根 |
@@ -836,3 +841,24 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 1. **新提 `新101` 与当场去向**：
    - **`新101`（巡检 `security_burst` 误扫测试日志与 TSV 作业名）**：`scripts/patrol.py` `_security_burst_count` 通配 `"gate"` 把 `gate-*.log` 扫入安全拦截，且对 `blocked.tsv` 整行匹配关键字，已由 PR `#223`（`301a1527`）拔根（实盘 61/27/4 → 0）；后续园丁 PR 补 `dloop.sh` 分来源计数断言。
    - **老类收口与即刻合批**：`新97`/`新100`（PR `#222`）、`新98`/`新10`/`新13`（PR `#221`）均已合入；`新21`（发版说明与代码对齐阻断）已拦截旧版 `v015b3-release-docs`，待本批三件（真实 `codegraph v1.6.7` 契约修复 `v015b3-cg-real-cli`、消除静默降级安装确认 `v015b3-cg-onboarding`、`solo-trial` 未落地自锁与跨项目修复 `v015b3-solo-trial-fix`）原子合批后再变基重跑 `v015b3-release-docs` 并推进 `v0.15.0-beta.3` 发版。
+
+
+## 第四十六次巡园 2026-12-28（garden-sweep-1228-1110，opencode）
+
+窗口自 `890692f5` 至 `8ad4e8b2`；近 3 天收工 360 件，其中 `rc=0` 322 件。
+
+1. **新提 `新102` 与当场去向**：
+   - **`新102`（402 `wallet_required` 误归 24h 免费日额度）**：排入 `0.16` Wave 1（`W1-B`）。
+   - **`新21`（`.agent` 双软链）**：`.agent` 双软链已补齐，并排入 `0.16` Wave 1（`W1-G`）接入 `ready`/`release` 硬闸。
+   - **功能地图同步**：`health-score.md`、`codegraph.md` 随 PR `#237` 同步。
+   - **老类去向**：`新83`+`新1`（`W1-A`）与 `新10`（`W1-H`）排入 `0.16` Wave 1。
+
+
+## 第四十七次巡园 2026-12-29（garden-sweep-1229-0335，pi2）
+
+窗口自 `2026-12-28 11:20:51` 起 5 提交（`aeb56084..5b04e1d6`，外加刚合入的 `c2a178e2` `engines.sh` 过期时间修复）；近 3 天收工 366 件（`rc=0` 324 件，主桶 `37,236/38,000 B`、`plan` 桶 `14,784/16,000 B`，保留占用 0）；3 件 9 行过程打分（`v014-b4-fac-polish-验收`、`v014-b5-ui-elegance` 全过；`v015-wt-audit` 规矩不过，由 `fac swept` 自动入账）。
+
+1. **新提与归入去向（无 `0.15` 阻断）**：
+   - **`新102`/`新103`（`fac start` 子 worktree 前置拒绝与副作用顺序、`fac trial` 多余参数、`fac health --drop` 缺参、`FAC_CROSS_FAMILY` 非法值提示、UDS `ycp/shutdown` 与 HTTP 口径说明）**：UDS 说明与 `codegraph.md`/`health-score.md` 随 PR `#237` 合入 `0.15.0`；代码收口与 `新83`（`source=prose` 中途话 `valid=false`）、`quota.py` F1、`codegraph` `/proc/self/cwd` 均已落入 `0.16` Wave 1（`W1-A`/`W1-C`/`W1-F`/`W1-G`）。
+   - **安全与发版扫源补充**：`codegraph-configured` 相对 `bin:` 风险已由 `5b04e1d6` 根治；`sanitize.py` 默认扫描 `.git/config` 口径、`codegraph init` 失败回滚 marker 与 `release` 反引号扫源细化转入 `0.16` 跟进。
+
