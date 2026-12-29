@@ -80,6 +80,9 @@ STARVE_S = 1800.0    # 一件活等位超过多少秒，它的项目提到最前
 ALIVE_S = 300.0      # 最后一轮超过这么多秒没动，算调度室没在跑
 EVENTS_OLD_S = 7200  # 没读的叫醒最老超过这么多秒，fac health 标【要处理】
 PROJ_MAX = 20         # 一轮里一个项目最多派几件，到了就让别的项目先走，下一轮接着派
+STEP_MAX = 3          # 单拍（一步）最多派几件；FAC_DISPATCH_STEP_MAX 可改，钳位 1..8
+STEP_MAX_MIN = 1
+STEP_MAX_MAX = 8
 ROUND_MAX = 300      # 一轮最多叫几步（兜底防死循环；FAC_DISPATCH_ROUND_MAX 可改）
 RUNNING_SAMPLE_S = 60.0   # 在跑件数采样：每一轮都看，最多每分钟落一行
 RUNNING_KEEP_S = 8 * 86400   # running.tsv 只留 8 天
@@ -634,6 +637,66 @@ def weight_of(weights, root):
     return w if w > 0 else 1.0
 
 
+def step_max_cap():
+    """单拍上限：FAC_DISPATCH_STEP_MAX（缺省 3），钳位 1..8；写坏的按缺省。"""
+    raw = os.environ.get("FAC_DISPATCH_STEP_MAX")
+    if raw is None or not str(raw).strip():
+        return STEP_MAX
+    try:
+        n = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return STEP_MAX
+    return max(STEP_MAX_MIN, min(STEP_MAX_MAX, n))
+
+
+def project_share_cap(weights, root, step_max=None, projects=None):
+    """项目份额槽位：单拍上限按各项目份额权重分给本项目的那一份（floor，至少 1 份）。
+    只有一个项目时就是整个单拍上限；两个等份项目时各 1 份，保持跨项目份额公平。"""
+    sm = step_max_cap() if step_max is None else int(step_max)
+    names = set()
+    if projects:
+        for x in projects:
+            n = proj_name(str(x))
+            if n:
+                names.add(n)
+    elif isinstance(weights, dict) and weights:
+        names.update(str(k) for k in weights)
+    names.add(proj_name(str(root)))
+    total = 0.0
+    for n in names:
+        total += weight_of(weights, n)
+    w = weight_of(weights, root)
+    try:
+        share = (w / total) if total > 0 else 1.0
+        return max(1, int(math.floor(sm * share + 1e-9)))
+    except (TypeError, ValueError, OverflowError):
+        return max(1, sm)
+
+
+def project_running_count(root, info):
+    """项目现在算在跑的件数：优先用 --step 回的数，没叫过就看占用账和泵 inflight。"""
+    d = info.get(root) if isinstance(info, dict) else None
+    if isinstance(d, dict) and d.get("inflight") is not None:
+        try:
+            return max(0, int(d.get("inflight") or 0))
+        except (TypeError, ValueError):
+            pass
+    try:
+        return len(active_project_leases(proj_name(root))) + len(inflight_jobs(root))
+    except Exception:
+        return 0
+
+
+def step_max_for(root, weights, info, paused=False, projects=None):
+    """这一步给这个项目最多派几件：暂停 0；否则 min(FAC_DISPATCH_STEP_MAX, max(1, share_cap - running))。"""
+    if paused:
+        return 0
+    sm = step_max_cap()
+    cap = project_share_cap(weights, root, sm, projects=projects)
+    running = project_running_count(root, info)
+    return max(1, min(sm, max(1, cap - running)))
+
+
 def order_key(root, info, weights):
     """份额排序键：在用的核数除以权重，小的先派一件；派完重算。平手让最久没派的先来（只按项目名的话，名字靠前的会连占两个位子），再平手按项目名。"""
     cpu = (info.get(root) or {}).get("cpu")
@@ -950,7 +1013,7 @@ def one_round(roots, weights, info, paused, verbose):
                     info[r]["cpu"] = cpu_from_leases(proj_name(r))   # 这轮还没叫到的：它的活可能刚做完，选之前再看一眼账，别拿开头那一眼排
             target = min(choices, key=lambda r: order_key(r, info, weights))
         called.add(target)
-        maxn = 0 if paused else 1
+        maxn = step_max_for(target, weights, info, paused, projects=cands)
         steps += 1
         if verbose:
             print("步：{}（--max {}{}）".format(proj_name(target), maxn, "，提到最前" if boosted else ""), flush=True)
@@ -1011,7 +1074,7 @@ def lock_dispatch():
     return fd
 
 
-WATCHED_FILES = ("dispatch.py", "placing.py", "places.py", "pump.py", "enginefault.py", "quota.py", "wakes.py", "flow.py", "pump_rework.py", "start.py", "forms.py", "fac", "patrol.py", "issue_report.py", "adopt.py")   # 换版本盯这几个的修改时间
+WATCHED_FILES = ("dispatch.py", "placing.py", "places.py", "pump.py", "enginefault.py", "quota.py", "wakes.py", "flow.py", "pump_rework.py", "health_score.py", "start.py", "forms.py", "fac", "patrol.py", "issue_report.py", "adopt.py")   # 换版本盯这几个的修改时间
 
 
 def self_sig():

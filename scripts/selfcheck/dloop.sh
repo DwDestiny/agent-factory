@@ -76,7 +76,7 @@ run_disp() {   # 前台起调度室（后台跑着），轮间隔调小、签名
 }
 stop_disp() { [ -n "${DPID:-}" ] && kill "$DPID" 2>/dev/null; wait "$DPID" 2>/dev/null; DPID=""; return 0; }
 waitfor() { local i; for i in $(seq 1 "${2:-150}"); do eval "$1" && return 0; sleep 0.1; done; return 1; }   # 默认最多 15 秒
-launched_n() { [ -f "$T/steplog" ] || { echo 0; return; }; awk -v p="$1" '$1==p && $3=="launched=1" {c++} END{print c+0}' "$T/steplog"; }
+launched_n() { [ -f "$T/steplog" ] || { echo 0; return; }; awk -v p="$1" '$1==p {x=$3; sub(/^launched=/,"",x); c+=x} END{print c+0}' "$T/steplog"; }
 mark_done() { python3 -c 'import fcntl,json,sys,time; p=sys.argv[1]; lk=open(p+".lock","w"); fcntl.flock(lk, fcntl.LOCK_EX); r=json.load(open(p)); r["jobs"][sys.argv[2]]["done_after"]=time.time()-1; json.dump(r, open(p,"w"))' "$T/reg.json" "$1"; }
 write_pause() {   # $1=pid；写一行“pid 启动时间 原因”的暂停标记
   local ps0; ps0="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import placing; print(placing.process_start(int(sys.argv[2])))' "$H/scripts" "$1")"
@@ -859,7 +859,7 @@ stop_disp
 [ "$r1" = 0 ] && [ "$r2" != 0 ] && [ ! -s "$pa/.factory/pump/events.jsonl" ]; ok "输出：一步吐 2MB 照样认出末尾的 JSON，不记出错" $?
 
 # --- 暂停标记：活着的进程写的才管用；只收结果（--max 0）不派新活；死进程的标记不算
-# 负向：不看标记 → max=1 照派，红；不看进程死活 → 死进程的标记也拦，红
+# 负向：不看标记 → 非 0 max 照派，红；不看进程死活 → 死进程的标记也拦，红
 reset_disp
 mkdir -p "$pa"; qj "$pa" a1; qj "$pa" a2
 python3 "$DPY" --root "$pa" join >/dev/null
@@ -3236,3 +3236,65 @@ rm -rf _tmp/factory/t127acc _tmp/wt-t127acc
 this_r=$r_t127_3
 [ "$r_t127_3" = 0 ] || { echo "--127 accept pos=$r_ac_pos/$r_ac_pos2 pref=$r_ac_pref/$r_ac_pref2 neg=$r_ac_neg/$r_ac_neg2 alt=$r_ac_alt/$r_ac_alt2 eng=$t127_eng--"; cat "$T/t127_acc_pos.out" "$T/t127_acc_pref.out" "$T/t127_acc_neg.out" "$T/t127_acc_alt.out" 2>/dev/null | tail -30; }
 ok "Wave3A #127 fac accept：strict 下非作者家族挂 trial 锁时计入 allrest（与 pump 同口径、不落 exit 75）；prefer 下直接放行同家验收并记同家验收；无 trial 且有健康他家仍严格拒同家验收；alt 同家换档跳过挂 trial 的引擎（${r_ac_pos}/${r_ac_pref}/${r_ac_neg}/${r_ac_alt}/${t127_eng:-无}）" "$this_r"
+
+# --- 单拍多发：FAC_DISPATCH_STEP_MAX（默认 3，钳位 1..8）与项目剩余份额槽位 max(1, share_cap - running) 取 min；
+#     默认一项目排 4 件时第一步 --max 3 同时派 3 件（不再每拍只能派 1 件）；health_score.py 纳入热重载 WATCHED_FILES
+#     （负向：step_max_for 写死 1 / 不钳位 / 不看 running / WATCHED_FILES 漏 health_score.py，各断言红）
+smax_out="$(python3 - "$H/scripts" <<'PYSM' 2>&1
+import os, sys
+sys.path.insert(0, sys.argv[1]); import dispatch
+os.environ.pop("FAC_DISPATCH_STEP_MAX", None)
+assert dispatch.step_max_cap() == 3, dispatch.step_max_cap()
+os.environ["FAC_DISPATCH_STEP_MAX"] = "0"; assert dispatch.step_max_cap() == 1, dispatch.step_max_cap()
+os.environ["FAC_DISPATCH_STEP_MAX"] = "99"; assert dispatch.step_max_cap() == 8, dispatch.step_max_cap()
+os.environ["FAC_DISPATCH_STEP_MAX"] = "2"; assert dispatch.step_max_cap() == 2, dispatch.step_max_cap()
+os.environ["FAC_DISPATCH_STEP_MAX"] = "abc"; assert dispatch.step_max_cap() == 3, dispatch.step_max_cap()
+os.environ.pop("FAC_DISPATCH_STEP_MAX", None)
+# 单项目默认权重 1：share_cap=3；running 0/1/2/3 -> 3/2/1/1
+assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 0}}) == 3
+assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 1}}) == 2
+assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 2}}) == 1
+assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 5}}) == 1
+# 两项目等份：单拍 3 个槽位各分 1；权重 2:1 时 pb 分 2、pa 分 1
+assert dispatch.project_share_cap({}, "/x/pa", 3, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.project_share_cap({"pb": 2}, "/x/pb", 3, projects=["/x/pa", "/x/pb"]) == 2
+assert dispatch.project_share_cap({"pb": 2}, "/x/pa", 3, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.step_max_for("/x/pb", {"pb": 2}, {"/x/pb": {"inflight": 0}}, projects=["/x/pa", "/x/pb"]) == 2
+assert dispatch.step_max_for("/x/pb", {"pb": 2}, {"/x/pb": {"inflight": 1}}, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.step_max_for("/x/pa", {"pb": 2}, {"/x/pa": {"inflight": 0}}, projects=["/x/pa", "/x/pb"]) == 1
+# 暂停仍为 0
+assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 0}}, True) == 0
+assert "health_score.py" in dispatch.WATCHED_FILES, dispatch.WATCHED_FILES
+print("SMAXOK")
+PYSM
+)"; smax_rc=$?
+case "$smax_out" in *SMAXOK*) smax_ok=0;; (*) smax_ok=1;; esac
+[ "$smax_rc$smax_ok" = 00 ] || { echo "--单拍多发·helper--"; printf '%s\n' "$smax_out" | tail -20; }
+ok "单拍多发：FAC_DISPATCH_STEP_MAX 默认 3、钳位 1..8、坏值回默认；份额槽位按份额权重分单拍槽位 max(1, share_cap - running) 与单拍上限取 min；暂停 0；health_score.py 纳入热重载" $(( smax_rc | smax_ok ))
+
+reset_disp
+mkdir -p "$pa"; qj "$pa" a1; qj "$pa" a2; qj "$pa" a3; qj "$pa" a4
+python3 "$DPY" --root "$pa" join >/dev/null
+unset FAC_DISPATCH_STEP_MAX
+CAP=4 run_disp
+waitfor '[ -s "$T/steplog" ] && [ "$(awk "\$1==\"pa\" && \$3==\"launched=3\"" "$T/steplog" | wc -l | tr -d " ")" -ge 1 ]' 300; r1=$?
+stop_disp
+[ "$r1" = 0 ] && awk '$1=="pa" {print $2}' "$T/steplog" | head -1 | grep -qx 'max=3'; r2=$?
+[ "$r1$r2" = 00 ] || { echo "--单拍多发 实跑--"; head -10 "$T/steplog" 2>/dev/null; head -20 "$T/disp.out" 2>/dev/null; }
+ok "单拍多发：默认缺省时一个项目排队 4 件，一步就 --max 3 同时派出 3 件（不再每拍 1 件）" $r2
+
+# --- 长串行依赖链提示：长度 >= 3 的线性 依赖： 链打印 Wave 0 纯契约先行件并行引导与示例路径（非链不误报）
+rm -rf "$T/longchain" "$T/chain2"; mkdir -p "$T/longchain/a" "$T/longchain/b" "$T/longchain/c" "$T/longchain/d" "$T/chain2/a" "$T/chain2/b"
+printf '角色：作者\n类型：主活\n地盘：lc/a/**\n预估：20 分 100 行\n# a\n' > "$T/longchain/a/brief.md"
+printf '角色：作者\n类型：主活\n地盘：lc/b/**\n依赖：a\n预估：20 分 100 行\n# b\n' > "$T/longchain/b/brief.md"
+printf '角色：作者\n类型：主活\n地盘：lc/c/**\n依赖：b\n预估：20 分 100 行\n# c\n' > "$T/longchain/c/brief.md"
+printf '角色：作者\n类型：主活\n地盘：lc/d/**\n依赖：c\n预估：20 分 100 行\n# d\n' > "$T/longchain/d/brief.md"
+printf '角色：作者\n类型：主活\n地盘：lc2/a/**\n预估：20 分 100 行\n# a\n' > "$T/chain2/a/brief.md"
+printf '角色：作者\n类型：主活\n地盘：lc2/b/**\n依赖：a\n预估：20 分 100 行\n# b\n' > "$T/chain2/b/brief.md"
+lc_out="$(bash "$F" split --graph --dir "$T/longchain" 2>&1)"; lc_rc=$?
+lc_json="$(bash "$F" split --graph --json --dir "$T/longchain" 2>&1)"; lcj_rc=$?
+c2_out="$(bash "$F" split --graph --dir "$T/chain2" 2>&1)"; c2_rc=$?
+has "$lc_out" 'Wave 0' && has "$lc_out" '纯契约先行' && has "$lc_out" 'a -> b -> c -> d' && has "$lc_out" 'assets/examples/split-parallel-contracts.md' && ! has "$c2_out" 'Wave 0' && [ "$lc_rc" = 0 ] && [ "$lcj_rc" = 0 ] && [ "$c2_rc" = 0 ]; r1=$?
+printf '%s\n' "$lc_json" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); sys.exit(0 if any(c==["a","b","c","d"] for c in (d.get("linear_chains") or [])) else 1)'; r2=$?
+[ "$r1$r2" = 00 ] || { echo "--长串行链-- rc=$lc_rc/$lcj_rc/$c2_rc"; printf '%s\n' "$lc_out" | tail -25; }
+ok "长串行链：>=3 件线性 依赖： 链在 fac split --graph 打 Wave 0 纯契约先行件引导与示例路径，JSON 带 linear_chains；2 件短链不误报" $(( r1 | r2 ))

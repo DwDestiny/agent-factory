@@ -17,7 +17,7 @@ Pos:    调度改造第 9 步。场所决定只调 placing.place()，不自己�
         NO、判不了、第 3 轮不过、该合一批、队列空了只通知。任何一件的错不中止整轮。
         检查这一段全归工厂（用户 2026-12-16）：作者交活，泵自己排审查、验收（改了界面加走查）、CI，任务书由作者任务书的判据、功能地图碰到的行、
         改动文件生成，主控事先写好的优先；各道结果只认 out 目录的 result.json（读法在 forms.py）。偶发的没出结论自动重跑最多 2 次，不叫醒、不算一轮；
-        几道都有结果只叫一次（“可以合了”，或“要返工”加一份返工任务书草稿，不自动返工；.factory/config 写 FAC_AUTO_REWORK=on/1/true 的照旧自动）；
+        几道都有结果只叫一次（“可以合了”，或“要返工”加一份返工任务书草稿；FAC_AUTO_REWORK 缺省 2 轮护栏自动返工，0/off/false 关闭）；
         一道判了阻断问题，其余没开工的不再开工。“队列空了”并进那一次的末尾，不单独叫。
         叫醒账的判断只有一处：scripts/wakes.py（记下说的是哪件事的哪个状态，读时按现在真实状态判过没过期；
         同一件活只留最新一条，同一句没读只更新次数和最后时间；主控超过 30 分钟没读就只暂存，读了再按当时状态生成）。
@@ -3526,9 +3526,14 @@ def _measure_and_record_diff(root, st, thing, job, wt, role="作者", skip_zero=
                                        round_no=round_no, max_lines=max_lines, max_files=max_files)
 
 
+def _auto_rework_rounds(raw):
+    """FAC_AUTO_REWORK 解析：缺省 2 轮；0/off/false 关，1 允许 1 轮，2/on/true 允许 2 轮，>2 钳位 2，非法告警退回 2。"""
+    return pump_rework.auto_rework_rounds(raw)
+
+
 def _auto_rework_enabled(raw):
-    """FAC_AUTO_REWORK 的开关：on/1/true 开（自动返工 1 轮），off/0/false/空和别的写法关。"""
-    return str(raw or "").strip().lower() in ("on", "1", "true")
+    """FAC_AUTO_REWORK 的开关（兼容旧调用）：能自动返工（>=1 轮）为真，0/off/false 为假；缺省 2 轮为真。"""
+    return _auto_rework_rounds(raw) > 0
 
 
 def _auto_rework_raw(root):
@@ -3541,7 +3546,7 @@ def _auto_rework_raw(root):
 
 def _auto_rework_is_round(mark, cur_hash):
     """本次作者提交是不是自动返工派出的那轮：只认任务书指纹和 st.auto_rework 里那份完全一致。
-    指纹读不到时保守按是那轮（绝不第二次自动返工）；指纹不同就是主控改过/新派的，名额可以重新给。"""
+    指纹读不到时保守按是那轮（按 max_rounds 护栏限额）；指纹不同就是主控改过/新派的，名额可以重新给。"""
     if not isinstance(mark, dict):
         return bool(mark)
     want = str(mark.get("hash") or "")
@@ -3594,10 +3599,18 @@ def plan_checks(root, st, thing, job, outcome, wt, diff_row=None, author_brief_h
             pass
     round_no = accept_round_no(st, thing)
     prev_failed = prev_failed_items(old_plan)
-    auto_round = _auto_rework_is_round((st.get("auto_rework") or {}).get(thing), author_brief_hash)
+    mark = (st.get("auto_rework") or {}).get(thing)
+    auto_round = _auto_rework_is_round(mark, author_brief_hash)
+    auto_max = _auto_rework_rounds(auto_cfg)
+    mark_round = 0
+    if auto_round and isinstance(mark, dict):
+        try:
+            mark_round = int(mark.get("round") or 0)
+        except (TypeError, ValueError):
+            mark_round = 0
     plan = {"steps": {}, "author_job": job, "author_out": outcome.get("out", ""), "author": author, "files": files[:200], "ui": ui, "said": False, "planned": time.time(),
-            "auto": _auto_rework_enabled(auto_cfg) and not auto_round,
-            "auto_round": auto_round, "auto_cfg": auto_cfg,   # auto_cfg：排检查时生效的原值，自动入队那行日志照它说
+            "auto": auto_max > 0 and (not auto_round or mark_round < auto_max),
+            "auto_round": auto_round, "auto_cfg": auto_cfg, "auto_max_rounds": auto_max,   # auto_cfg：排检查时生效的原值，自动入队那行日志照它说
             "accept_round": round_no}
     st.setdefault("checks", {})[thing] = plan
     row = diff_row
@@ -3831,7 +3844,11 @@ def write_rework(root, st, thing, plan):
             lines.append("{}：{}".format(key, val))
     lines += ["资源：" + (head_value(brief, "资源") or "cpu=0.5 mem=1"), "时限：" + (head_value(brief, "时限") or "60 分钟"), "",
               "# 返工：{}（第 {} 轮没过）".format(thing, n),
-             "上一轮审查、验收、CI 里有没过的，几道的问题去重合成这一份。只修下面列的，别的不动；修完照下面的判据自己先过一遍，再交活。", "", "## 没过的问题"]
+             "上一轮审查、验收、CI 里有没过的，几道的问题去重合成这一份。只修下面列的，别的不动；修完照下面的判据自己先过一遍，再交活。", "",
+             "## 自动返工护栏（锁死原地盘与禁删测试断言）",
+             "- 锁死原地盘：只能改原任务书 地盘： 列出的范围（原地盘：{}），不得新增地盘或越界改别的文件。".format(head_value(brief, "地盘") or "按原任务书，没写地盘就不得扩出新目录"),
+             "- 禁止删除或弱化测试断言：不许删测试、skip、改断言期望来凑过；修不动就停下交给主控 AI。",
+             "- 交卷后照跑全套跨家审查+验收+CI，不跳步。", "", "## 没过的问题"]
     seen = {}
     for step in CHECK_STEPS:
         x = (plan.get("steps") or {}).get(step) or {}
@@ -3927,7 +3944,7 @@ def idle_tail(root, st, thing):
 
 def conclude(root, st, thing, step_mode):
     """几道都有结果后只叫一次。全过：“可以合了”，改了什么、各道结果、证据在哪、还挂着什么条件、要敲的一条命令。
-    有没过的：“要返工”，几道的问题去重合成一份写好的返工任务书草稿，不自动返工（.factory/config 写 FAC_AUTO_REWORK=on/1/true 的照旧自动）。
+    有没过的：“要返工”，几道的问题去重合成一份写好的返工任务书草稿；FAC_AUTO_REWORK（缺省 2）且五道硬护栏全过时自动入队，任一护栏不过升级叫醒主控 AI。
     某一道判了阻断问题：其余还没开工的不再开工，直接出结论；在跑的等它跑完。BLOCKED 马上叫人。
     被 --drop 取消的步绝不等于通过；验收缺/非 PASS，或要求走查但走查非 PASS，绝不写 ready.tsv。"""
     plan = (st.get("checks") or {}).get(thing)
@@ -4028,14 +4045,33 @@ def conclude(root, st, thing, step_mode):
     rounds = st.setdefault("rounds", {})
     rounds[thing] = rounds.get(thing, 0) + 1
     text, draft = write_rework(root, st, thing, plan)
-    if plan.get("auto") and rounds[thing] < 3:
-        st.setdefault("auto_rework", {})[thing] = {"hash": brief_hash(text), "round": rounds[thing]}
+    max_rounds = _auto_rework_rounds(plan.get("auto_cfg") if "auto_cfg" in plan else _auto_rework_raw(root))
+    auto_ok, auto_why = False, ""
+    cur_sig = pump_rework.fail_signature(plan=plan)
+    # 手动派出的判件（ensure_plan 补的 auto=False 且不是自动返工轮）照旧只通知主控，不走自动返工
+    auto_eligible = plan.get("auto") is True or plan.get("auto_round") is True or "auto" not in plan
+    if max_rounds > 0 and auto_eligible:
+        prev_sig = pump_rework.stored_last_fail_sig(st, thing)
+        brief_path = os.path.join(root, "_tmp", "factory", plan.get("author_job") or thing, "brief.md")
+        auto_ok, auto_why = pump_rework.check_auto_rework(
+            root=root, st=st, thing=thing, plan=plan, max_rounds=max_rounds,
+            rounds=max(0, rounds[thing] - 1), last_fail_sig=prev_sig, fail_sig=cur_sig,
+            brief_text=read_text(brief_path), files=plan.get("files"), audit=True)
+        if cur_sig:
+            st.setdefault("last_fail_sig", {})[thing] = cur_sig
+    if auto_ok:
+        st.setdefault("auto_rework", {})[thing] = {"hash": brief_hash(text), "round": rounds[thing], "sig": cur_sig, "max_rounds": max_rounds}
         enqueue(root, thing, text)
-        # 照排检查时生效的原值说（on、1、true 各写各的）；旧检查表没记原值的现查一次，查不到（配置已经关了）只说已开启
-        shown = str(plan.get("auto_cfg") or _auto_rework_raw(root) or "").strip()
-        print("收：{} 要返工（{}），FAC_AUTO_REWORK{}：返工任务书已自动入队（第 {} 轮），不叫醒".format(
-            thing, results, "=" + shown if shown else " 已开启", rounds[thing]), flush=True)
+        # 照排检查时生效的原值说（on、1、true 各写各的）；缺省没写就照实际轮数说 2
+        shown = str(plan.get("auto_cfg") or _auto_rework_raw(root) or "").strip() or str(max_rounds)
+        print("收：{} 要返工（{}），FAC_AUTO_REWORK{}：返工任务书已自动入队（第 {} 轮），不叫醒（五道护栏通过）".format(
+            thing, results, "=" + shown, rounds[thing]), flush=True)
         save_state(root, st)
+        return True
+    if max_rounds > 0 and auto_eligible:
+        extra = "{} 第 {} 轮还没过。".format(thing, rounds[thing]) if rounds[thing] >= 3 else ""
+        emit(root, st, "要返工", "【主控技术决策·不甩给用户】{}{} 要返工（{}）。自动返工已停止：{}。几道的问题已去重合成一份返工任务书草稿：{}，请主控 AI 定技术方案/拆分/换层后再放进队列（cp {} .factory/queue/{}/brief.md），不要把技术报错或返工单转给用户。证据在：{}{}".format(
+            extra, thing, results, auto_why, os.path.relpath(draft, root), os.path.relpath(draft, root), thing, evid_all, tail), job=thing, level="notify", step_mode=step_mode)
         return True
     extra = "{} 第 3 轮还没过。先审任务书和方案（完成条件够不够、病因对不对、该不该拆），再决定怎么派。".format(thing) if rounds[thing] >= 3 else ""
     emit(root, st, "要返工", "{}{} 要返工（{}）。几道的问题已去重合成一份返工任务书草稿：{}，看完改两笔放进队列：cp {} .factory/queue/{}/brief.md，再起泵；不自动返工。证据在：{}{}".format(
@@ -5916,7 +5952,7 @@ def finalize_one(root, st, job, children, step_mode=False):
                          job, diff_row["files"], diff_row["lines"], diff_row["max_files"], diff_row["max_lines"]),
                      job=job, level="suspend", step_mode=step_mode)
                 return
-        # 新一份作者成果：上一轮的 YES 和待合并行都不能带进这一轮；自动返工那轮交上来的，照旧不再自动第二次
+        # 新一份作者成果：上一轮的 YES 和待合并行都不能带进这一轮；自动返工轮次与护栏由 plan_checks/conclude 管
         author_fw = form_wake_for(outcome)
         author_note = ("；" + author_fw["conflict"]) if author_fw and author_fw.get("conflict") else ""
         now = time.time()
