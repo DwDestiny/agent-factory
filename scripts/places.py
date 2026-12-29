@@ -292,6 +292,7 @@ for c in chrome google-chrome chromium chromium-browser; do
 done
 kv chrome "$chrome"
 kv tools "$(fac_tools_enc "$FAC_TOOLS_DIR")"   # 远程那边的工具目录按它自己的值算出来的有效值：沙箱缓存的键要比它
+kv node_ver "$(command -v node >/dev/null 2>&1 && node --version 2>/dev/null | head -n 1 | tr -d '\r\n ' || true)"   # 缺 node 记空，不报错
 '''.lstrip() + tool_checks_sh() + r'''kv claude "$(have claude)"
 for w in devin zcode agy codex pi dsh opencode; do kv "cli.$w" "$(have $w)"; done
 [ -d "$HOME/fac/ws" ] && kv ws "$(ls "$HOME/fac/ws" 2>/dev/null | wc -l | tr -d ' ')" || kv ws 0
@@ -2181,7 +2182,8 @@ PROJECT_KEYS = ("FAC_BASE", "FAC_FORGE", "FAC_CHECK", "FAC_CI_WORKFLOW", "FAC_CI
                 "FAC_DIFF_SIZE_GATE", "FAC_MAX_DIFF_LINES", "FAC_MAX_DIFF_FILES",
                 "FAC_MAX_REVIEWS", "FAC_PUBLIC", "FAC_SCOPE", "FAC_UI", "FAC_UI_TOKEN_GATE", "FAC_UI_DESIGN", "FAC_BUILD_TOOLS", "FAC_PR_FOOTER", "FAC_BACKUP_REMOTE",
                 "FAC_PLACE_DENY", "FAC_HOST", "FAC_LOCAL_RUN", "FAC_NO_QUEUE", "FAC_SAMPLES", "FAC_CLOUD",
-                "FAC_CODEGRAPH", "FAC_CODEGRAPH_AUTO_INIT", "FAC_CODEGRAPH_DEPTH", "FAC_CODEGRAPH_BRIEF", "FAC_CROSS_FAMILY")
+                "FAC_CODEGRAPH", "FAC_CODEGRAPH_AUTO_INIT", "FAC_CODEGRAPH_DEPTH", "FAC_CODEGRAPH_BRIEF", "FAC_CROSS_FAMILY",
+                "FAC_NODE_MIN")
 MACHINE_KEYS = ("FAC_HOME", "FAC_RO_ALLOW", "FAC_RO_PATHS", "FAC_MATERIAL", "FAC_NO_MATERIAL_CHECK", "FAC_RELAY_REPO", "FAC_RELAY_TIMEOUT", "FAC_TOOLS_DIR", "FAC_ENGINES", "FAC_PREFER", "FAC_AVOID", "FAC_LEAD", "FAC_LEAD_NOTIFY_CMD", "FAC_LEAD_NOTIFY_COOLDOWN_S", "FAC_LEAD_NOTIFY_TIMEOUT_S", "FAC_CAP_", "FAC_COST_", "FAC_QUOTA_",   # FAC_CAP_<工人>：账号并发；FAC_COST_<家>：收费方式；FAC_QUOTA_*：额度查询
                  "FAC_PICK_MODE", "FAC_FREE_", "FAC_DYN_", "FAC_LONG_COOLDOWN_", "FAC_CROSS_FAMILY_FALLBACK",   # 选人模式、免费池有效率与体量门槛、动态健康窗口/回收、长冷却、泵跨家回退运行态：机器级，项目 .factory/config 写了不算
                 "FAC_AFFINITY_TTL", "FAC_AFFINITY_MAX_SKEW_CPU", "FAC_STARTING_CPU_S", "FAC_STARTING_MEM_S",   # 软亲和与起步预留窗：机器级，项目 .factory/config 写了不算
