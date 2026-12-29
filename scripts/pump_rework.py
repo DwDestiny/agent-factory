@@ -4,10 +4,12 @@ scripts/pump.py 的 finalize_one 只调这里的入口，别处不改。情况�
 退回旧做法（环境变量，缺省都走新的）：FAC_AUTO_REWORK=off（NO 照旧通知主控）、FAC_AUTO_ACCEPT=off（不自动生成验收）、
 FAC_AUTO_REVIEW=off（风险件也不自动生成审查）、FAC_NOVERDICT_RETRY=off（没结论照旧算没过记一轮）。
 Pos: 调度改造“泵接返工”。只做机械的事：抄报告里的“[级别] 文件:行 …”各行，不判断对错。"""
+import fnmatch
 import hashlib
 import json
 import os
 import re
+import sys
 import time
 
 ROLES = ("验收", "审查")
@@ -16,6 +18,326 @@ FAIL = ("NO", "NOT_VERIFIED")   # 没过；其余不是 YES 的都算“没交�
 REWORK_MARK = "<!-- 以下原任务书 -->"
 PROBLEM_RE = re.compile(r"^\s*(?:[-*]\s*)?\[[^\]\[]{1,10}\]\s*\S")
 MAX_LINES = 60
+DEFAULT_AUTO_REWORK = 2       # FAC_AUTO_REWORK 缺省：默认开启 2 轮护栏自动返工（0 关闭，1 一轮，2 两轮）
+MAX_AUTO_REWORK = 2
+SENSITIVE_RE = re.compile(
+    r"契约|接口协议|接口|\.factory/goal\.md|goal\.md|schema|扩地盘|地盘越界|越界|扩范围|"
+    r"外部凭据|凭据|密钥|私钥|api[ _-]?key|secret|credential|\btoken\b|"
+    r"安全权限|权限|授权|安全|permission|security|\bacl\b", re.I)
+TEST_DELETE_RE = re.compile(
+    r"(删|删除|去掉|弱化|清掉).{0,10}(测试|断言)|(测试|断言).{0,10}(删|去掉|弱化|清掉)|"
+    r"(delete|remove|drop|skip).{0,16}(test|assert)|pytest\.skip|unittest\.skip|\bxit\(", re.I)
+
+
+def auto_rework_rounds(raw=None):
+    """FAC_AUTO_REWORK 解析成 0/1/2 轮：0/off/false 关，1 允许 1 轮，2/on/true 允许 2 轮；
+    缺省/空默认 2；>2 钳位 2；非法值告警并退回默认 2。"""
+    if raw is None:
+        raw = os.environ.get("FAC_AUTO_REWORK", "")
+    s = str(raw if raw is not None else "").strip().lower()
+    if s == "":
+        return DEFAULT_AUTO_REWORK
+    if s in ("0", "off", "false", "no"):
+        return 0
+    if s == "1":
+        return 1
+    if s in ("2", "on", "true", "yes"):
+        return MAX_AUTO_REWORK
+    try:
+        n = int(s)
+    except (TypeError, ValueError):
+        print("警告：FAC_AUTO_REWORK={!r} 认不出，退回默认 {} 轮（支持 0|1|2、off/false、on/true）".format(raw, DEFAULT_AUTO_REWORK), file=sys.stderr)
+        return DEFAULT_AUTO_REWORK
+    if n == 0:
+        return 0
+    if n == 1:
+        return 1
+    if n >= 2:
+        return MAX_AUTO_REWORK   # >2 钳位 2
+    print("警告：FAC_AUTO_REWORK={!r} 认不出，退回默认 {} 轮（支持 0|1|2、off/false、on/true）".format(raw, DEFAULT_AUTO_REWORK), file=sys.stderr)
+    return DEFAULT_AUTO_REWORK
+
+
+def config_auto_rework_raw(root):
+    """FAC_AUTO_REWORK 实际生效的原值：命令行优先，没带或空再读项目 .factory/config。"""
+    raw = os.environ.get("FAC_AUTO_REWORK")
+    if raw is None or str(raw).strip() == "":
+        raw = ""
+        try:
+            with open(os.path.join(root or "", ".factory", "config"), encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    if k.strip() == "FAC_AUTO_REWORK":
+                        raw = v.strip()
+                        break
+        except OSError:
+            raw = ""
+    return str(raw or "").strip()
+
+
+def _as_list(x):
+    if x is None:
+        return []
+    if isinstance(x, (str, dict)):
+        return [x]
+    try:
+        return list(x)
+    except TypeError:
+        return [x]
+
+
+def _finding_text(rows):
+    out = []
+    for x in _as_list(rows):
+        if isinstance(x, dict):
+            out.append(" ".join(str(x.get(k) or "") for k in ("severity", "where", "what", "expect", "category")))
+        elif x:
+            out.append(str(x))
+    return "\n".join(x for x in out if x.strip())
+
+
+def _plan_rows(plan):
+    """从检查表抽出失败行、状态、改动文件与地盘。"""
+    rows, statuses, files, territory = [], [], [], []
+    if not isinstance(plan, dict):
+        return rows, statuses, files, territory
+    steps = plan.get("steps") if isinstance(plan.get("steps"), dict) else {}
+    for _name, x in steps.items():
+        if not isinstance(x, dict):
+            continue
+        st = str(x.get("status") or "")
+        if st:
+            statuses.append(st)
+        if st in ("FAIL", "BLOCKED", "ENV") or x.get("block"):
+            for f in x.get("findings") or []:
+                if isinstance(f, dict):
+                    rows.append(" ".join(str(f.get(k) or "") for k in ("severity", "where", "what", "expect")))
+                elif f:
+                    rows.append(str(f))
+            for pr in x.get("problems") or []:
+                if pr:
+                    rows.append(str(pr))
+            if x.get("why"):
+                rows.append(str(x.get("why")))
+    files = [str(f) for f in (plan.get("files") or []) if str(f).strip()]
+    territory = [str(t) for t in (plan.get("territory") or []) if str(t).strip()]
+    return rows, statuses, files, territory
+
+
+def _norm_sig_line(s):
+    s = re.sub(r"\s+", " ", str(s or "")).strip().lower()
+    s = re.sub(r"第\s*\d+\s*轮", "第N轮", s)
+    return s
+
+
+def fail_signature(plan=None, findings=None, problems=None, statuses=None):
+    """失败指纹：只看失败的问题/断言/状态，归一空白大小写，用来发现同错连犯两轮。"""
+    rows, pstatuses, _files, _terr = _plan_rows(plan)
+    if findings is not None:
+        rows = _as_list(findings) + _as_list(problems)
+    elif problems is not None:
+        rows = _as_list(problems)
+    if statuses is not None:
+        pstatuses = _as_list(statuses)
+    bits = []
+    for x in rows:
+        if isinstance(x, dict):
+            bits.append(_norm_sig_line(" ".join(str(x.get(k) or "") for k in ("severity", "where", "what", "expect"))))
+        else:
+            bits.append(_norm_sig_line(x))
+    for x in pstatuses:
+        bits.append(_norm_sig_line(x))
+    bits = sorted({b for b in bits if b})
+    if not bits:
+        return ""
+    return hashlib.sha256("\n".join(bits).encode("utf-8", "replace")).hexdigest()[:24]
+
+
+fail_sig = fail_signature
+
+
+def stored_last_fail_sig(st, thing=""):
+    """从状态里取上轮失败指纹：支持 {活名: 指纹} 字典和老的单串写法。"""
+    if not isinstance(st, dict):
+        return ""
+    v = st.get("last_fail_sig")
+    if isinstance(v, dict):
+        return str(v.get(thing) or "")
+    if isinstance(v, str):
+        return v
+    rw = (st.get("auto_rework") or {}).get(thing)
+    if isinstance(rw, dict):
+        return str(rw.get("sig") or "")
+    return ""
+
+
+def _read_brief_territory(brief_text):
+    out = []
+    for line in (brief_text or "").splitlines()[:80]:
+        m = re.match(r"^\s*地盘\s*[：:]\s*(.*)$", line)
+        if m:
+            out += [x for x in re.split(r"[,\s，、]+", m.group(1).strip()) if x]
+            break
+    return out
+
+
+def _in_territory(path, territory):
+    if not territory:
+        return True
+    p = str(path).replace("\\", "/").lstrip("./")
+    for pat in territory:
+        pat = str(pat).replace("\\", "/").strip()
+        if not pat:
+            continue
+        if p == pat or p.startswith(pat.rstrip("/") + "/") or fnmatch.fnmatch(p, pat):
+            return True
+        if pat.endswith("/**") and p.startswith(pat[:-3].rstrip("/") + "/"):
+            return True
+    return False
+
+
+def _audit(root, st, thing, reason, action):
+    if not root:
+        return
+    try:
+        import wakes
+        # 审计用项目级事件（job 留空），不会被同一件活后面的叫醒顶掉；活名写在 action 里
+        wakes.append_event(root, st if isinstance(st, dict) else {}, "", reason, action)
+    except Exception:
+        pass
+
+
+class AutoReworkDecision(tuple):
+    """(ok, reason) 二元组；直接当布尔用也对（bool(decision) == ok）。"""
+    def __new__(cls, ok, reason):
+        return tuple.__new__(cls, (bool(ok), str(reason)))
+
+    def __bool__(self):
+        return self[0]
+
+    @property
+    def ok(self):
+        return self[0]
+
+    @property
+    def reason(self):
+        return self[1]
+
+    def __eq__(self, other):
+        if isinstance(other, bool):
+            return self[0] is other
+        return tuple.__eq__(self, other)
+
+    __hash__ = tuple.__hash__
+
+
+def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, rounds=0,
+                      statuses=None, findings=None, problems=None, verdicts=None,
+                      last_fail_sig="", fail_sig=None, brief_text="", territory=None,
+                      files=None, raw=None, audit=True, **kwargs):
+    """五道硬护栏，返回 AutoReworkDecision(ok, reason)。任一不满足立即停自动返工并升级主控 AI 技术决策：
+    ① 轮次 < max_rounds 且仅含明确 FAIL（含 BLOCKED/ENV/判不了一律叫主控）；
+    ② 仅限局部单测/lint/类型/代码小缺陷，findings 触及契约/接口协议/.factory/goal.md/schema/扩地盘越界/外部凭据/安全权限一律叫主控；
+    ③ 对比上轮失败指纹 last_fail_sig，同错连犯两轮立刻叫主控换层；
+    ④ 锁死原地盘、禁删测试断言；
+    ⑤ 记 events.jsonl 审计，交卷后照跑全套跨家审查+验收+CI。"""
+    # 参数兼容：也认 round_no/round 与把 plan 当第一个位置参数
+    if isinstance(root, dict) and plan is None:
+        plan, root = root, None
+    if "round_no" in kwargs and not rounds:
+        rounds = kwargs.get("round_no")
+    if "round" in kwargs and not rounds:
+        rounds = kwargs.get("round")
+    rows, pstatuses, pfiles, pterr = _plan_rows(plan)
+    if findings is None:
+        findings = rows
+    if problems is None:
+        problems = []
+    if statuses is None:
+        statuses = pstatuses
+    findings = _as_list(findings)
+    problems = _as_list(problems)
+    statuses = _as_list(statuses)
+    if files is None:
+        files = pfiles
+    if territory is None:
+        territory = pterr or _read_brief_territory(brief_text)
+    if max_rounds is None:
+        max_rounds = auto_rework_rounds(raw if raw is not None else config_auto_rework_raw(root))
+    try:
+        max_rounds = int(max_rounds)
+    except (TypeError, ValueError):
+        max_rounds = DEFAULT_AUTO_REWORK
+    if max_rounds <= 0:
+        return AutoReworkDecision(False, "FAC_AUTO_REWORK=0 关闭自动返工（手动返工路径照旧）")
+    try:
+        rounds = int(rounds or 0)
+    except (TypeError, ValueError):
+        rounds = 0
+    if isinstance(verdicts, dict):
+        verdict_vals = [str(v) for v in verdicts.values() if v is not None]
+    else:
+        verdict_vals = [str(v) for v in _as_list(verdicts) if v is not None]
+    all_text = "\n".join([_finding_text(findings), _finding_text(problems)] + verdict_vals)
+    status_vals = [str(x) for x in statuses if str(x).strip()]
+    deny = ""
+
+    # ① 轮次 + 仅明确 FAIL
+    if rounds >= max_rounds:
+        deny = "护栏①：轮次已满（已用 {} 轮，上限 max_rounds={}），停止自动返工，升级主控 AI 做技术决策".format(rounds, max_rounds)
+    elif any(s.upper() in ("BLOCKED", "ENV", "STOPPED", "DROPPED") or s == "判不了" for s in status_vals + verdict_vals) \
+            or re.search(r"\b(?:BLOCKED|ENV)\b|判不了", all_text):
+        deny = "护栏①：结论含 BLOCKED/ENV/判不了，不是明确 FAIL，停止自动返工，升级主控 AI 做技术决策"
+    elif status_vals and not any(s.upper() == "FAIL" for s in status_vals) and not findings and not problems:
+        deny = "护栏①：没有明确 FAIL，停止自动返工，升级主控 AI 做技术决策"
+
+    # ② 仅限局部单测/lint/类型/代码小缺陷；敏感领域一律叫主控
+    if not deny:
+        m = SENSITIVE_RE.search(all_text)
+        if m:
+            deny = "护栏②：findings 触及「{}」（契约/接口协议/goal.md/schema/扩地盘/凭据/安全权限等），不是局部小缺陷，升级主控 AI 做技术决策".format(m.group(0))
+    if not deny and territory and files:
+        outside = [f for f in files if not _in_territory(f, territory)]
+        if outside:
+            deny = "护栏②：改动文件扩地盘越界（{} 不在原地盘 {}），升级主控 AI 做技术决策".format("、".join(outside[:5]), " ".join(territory[:5]))
+
+    # ③ 同错连犯两轮（失败指纹）
+    if not deny:
+        cur_sig = fail_sig if fail_sig is not None else fail_signature(plan=plan, findings=findings, problems=problems, statuses=statuses)
+        prev = last_fail_sig if last_fail_sig else stored_last_fail_sig(st, thing)
+        if prev and cur_sig and str(prev) == str(cur_sig):
+            deny = "护栏③：同错连犯两轮（失败指纹 {} 一致），立刻停止自动返工、升级主控 AI 换层/改方案".format(str(cur_sig)[:12])
+
+    # ④ 锁死原地盘与禁删测试断言
+    if not deny:
+        for k in ("territory_locked", "lock_territory", "test_assertions_locked", "forbid_test_delete"):
+            if k in kwargs and kwargs.get(k) is False:
+                deny = "护栏④：违反锁死原地盘/禁删测试断言（{} 为假），停止自动返工，升级主控 AI".format(k)
+                break
+    if not deny:
+        m = TEST_DELETE_RE.search(all_text)
+        if m:
+            deny = "护栏④：问题涉及删除或弱化测试断言（{}），违反锁死原地盘与禁删测试断言，停止自动返工，升级主控 AI".format(m.group(0))
+
+    ok = not deny
+    if ok:
+        reason = "五道护栏通过：第 {} 轮 < max_rounds={}，仅明确 FAIL 且属局部小缺陷，失败指纹不重复，原地盘锁定/禁删测试断言，交卷后照跑全套跨家审查+验收+CI".format(rounds + 1, max_rounds)
+    else:
+        reason = deny + "（提示归属主控 AI 技术决策，不把技术报错或返工单甩给用户）"
+    if audit:
+        if ok:
+            _audit(root, st, thing, "自动返工", "{}：{}".format(thing or "活", reason))
+        else:
+            _audit(root, st, thing, "自动返工升级", "【主控技术决策·不甩给用户】{} 自动返工已停止：{}。请主控 AI 定技术方案/拆分/换层，不要转给用户。".format(thing or "活", reason))
+    return AutoReworkDecision(ok, reason)
+
+
+def can_auto_rework(root=None, st=None, thing="", plan=None, **kwargs):
+    """五道硬护栏的布尔入口：任一不满足返回 False 并升级叫醒主控 AI（审计见 check_auto_rework）。"""
+    return bool(check_auto_rework(root=root, st=st, thing=thing, plan=plan, **kwargs))
 
 
 def on(key):
@@ -238,7 +560,10 @@ def gen_rework(thing, n, parts, author_text, engine, hist):
     body = ["# 返工（第 {} 轮）：{} 上一轮验收或审查没过".format(n, thing),
             "- 分支、工作树不变：_tmp/wt-{}（factory/{}），在上一轮的提交上接着改，别从头做".format(thing, thing),
             "- 上一轮作者报告：{}".format(latest_report_dir(thing)),
-            "- 每条问题带着级别、文件:行、怎样算改好；缺哪样按原任务书的完成条件补。报告里逐条回应：问题编号、改了哪、怎么验的", ""]
+            "- 每条问题带着级别、文件:行、怎样算改好；缺哪样按原任务书的完成条件补。报告里逐条回应：问题编号、改了哪、怎么验的",
+            "- 锁死原地盘：只能改原任务书 地盘： 列出的范围，不得新增地盘或越界改别的文件。",
+            "- 禁止删除或弱化测试断言：不许删测试、skip、改断言期望来凑过；修不动就停下交给主控 AI。",
+            "- 交卷后照跑全套跨家审查+验收+CI，不跳步。", ""]
     for role in ROLES:
         part = parts.get(role)
         if not part:
@@ -316,7 +641,7 @@ def judge_failed(root, st, thing, job, info, out, verdict, role, ctx):
         ctx["emit"](root, st, "没交出结论第 2 次", "{} 两次收工都没交出这一轮的结论：{}；缺：{}。看 {} 最后的错误；修好那台机器或换家工人再起泵".format(job, where(info), missing_verdict(out), out or "out 目录"),
                     job=job, level="suspend", step_mode=ctx["step_mode"])
         return True
-    if not on("FAC_AUTO_REWORK"):
+    if auto_rework_rounds(config_auto_rework_raw(root)) <= 0:
         return False
     author_brief = os.path.join(root, "_tmp", "factory", thing, "brief.md")
     author_text = read_text(author_brief)
@@ -367,12 +692,20 @@ def decide(root, st, thing, rw, author_text, ctx):
     rounds[thing] = n
     hist = st.setdefault("rework_hist", {}).setdefault(thing, [])
     this = ["第 {} 轮 {}：{}".format(n, r, x) for r in sorted(rw["parts"]) for x in rw["parts"][r].get("problems") or []]
-    if n >= 3:
+    max_rounds = auto_rework_rounds(config_auto_rework_raw(root))
+    problems = [x for r in sorted(rw["parts"]) for x in rw["parts"][r].get("problems") or []]
+    ok_auto, why_auto = check_auto_rework(root=root, st=st, thing=thing, max_rounds=max_rounds,
+                                          rounds=n - 1, findings=problems, problems=[],
+                                          last_fail_sig=stored_last_fail_sig(st, thing),
+                                          fail_sig=fail_signature(findings=problems),
+                                          brief_text=author_text, audit=True)
+    if not ok_auto:
         rws.pop(thing, None)
         st["rework_hist"].pop(thing, None)
-        ctx["emit"](root, st, "第 3 轮还不过", "【必做根因反思·禁止原样重派】{} 第 3 轮返工还没过。必须先逐轮对照三轮报告查清任务书前提/方案/拆分是否错了，向用户汇报根因并改方案或拆分，禁止换措辞继续硬派。三轮的问题：{}".format(thing, "；".join(hist + this)[-1500:]),
-                    job=thing, level="notify", step_mode=ctx["step_mode"])
+        ctx["emit"](root, st, "要返工", "【主控技术决策·不甩给用户】{} 自动返工已停止：{}。请主控 AI 对照历轮报告查清任务书前提/方案/拆分是否错了，定技术方案或拆分，禁止原样重派，也不要拿技术报错烦用户。历轮问题：{}".format(
+            thing, why_auto, "；".join(hist + this)[-1500:]), job=thing, level="notify", step_mode=ctx["step_mode"])
         return
+    st.setdefault("last_fail_sig", {})[thing] = fail_signature(findings=problems)
     engine = st.get("author_engine", {}).get(thing, "") or ""
     text = gen_rework(thing, n, rw["parts"], author_text, engine, hist)
     fd = os.path.join(root, "_tmp", "factory", thing)
@@ -412,7 +745,7 @@ def handoff_one(root, st, thing, ctx):
     done[thing] = key
     st["rework"].pop(thing, None)
     ctx["save"](root, st)
-    tail_hint = "（已连续返工第 {} 轮，主控顺手核一眼原任务书是否漏实查、漏自验命令或验收时限过紧，防第 3 轮撞闸）".format(rw.get("round")) if int(rw.get("round") or 0) >= 2 else "不用接手，收工后泵自己再派验收"
+    tail_hint = "（已连续返工第 {} 轮，主控顺手核一眼原任务书是否漏实查、漏自验命令或验收时限过紧，防撞闸；技术问题由主控 AI 决策，不甩给用户）".format(rw.get("round")) if int(rw.get("round") or 0) >= 2 else "不用接手，收工后泵自己再派全套跨家审查+验收+CI"
     action = "{} 第 {} 轮没过，返工任务书已入队：回作者那家{}，问题 {} 条，两边报告的位置都写在任务书里。{}".format(
         thing, rw.get("round"), "（{}）".format(rw["engine"]) if rw.get("engine") else "（由调度挑）", sum(len(p.get("problems") or []) for p in (rw.get("parts") or {}).values()), tail_hint)
     print("自动返工：{}".format(action), flush=True)
