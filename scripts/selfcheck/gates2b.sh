@@ -1152,6 +1152,68 @@ chk(fulltest.assertion_in_verdict("cli_exec：过，退出 0\n", "cli_exec", "pa
 for s in ("cli_exec：过，退出 0", "cli_exec：完成情况见附件", "rc=0 PASS", "成功与否详见附件", "rc=1 FAIL"):
     chk(fulltest.line_proves_pass(s) == fulltest.assertion_in_verdict("cli_exec：" + s + "\n", "cli_exec", "pay-test"), "verdict 行和 line_proves_pass 结论不一致（%r）" % s)
 write(EV, "verdict", verdict_ok)
+# #238：line_proves_pass 不再把合法通过日志误判为 False（零错误/空错误 JSON 字段、零计数统计、能力名里的 失败/报错、
+# 核验通过/验证通过/检查通过、EXIT:0/exit=0），同时守住对称缺口（EXIT:1 冒号/等号、复数 errors/failures、未核验通过 等）
+# 负向核对（#238）：撤掉零错误/空错误/场景短语剔除，HTTP 200 ...、0 failed、ui_hard 等正例必红；
+# 撤掉 EXIT:0/核验通过 正向补充，EXIT:0、视觉证据核验通过 正例必红；
+# 撤掉 EXIT:1 冒号/等号否定或复数 errors/failures 否定，EXIT:1 PASS、1 errors、2 failures 负例必红。
+# 返工 F1/F2：零通过/零成功计数（0 failed, 0 passed、0 失败, 0 通过、Tests: 0 failed, 0 passed、0 passed、0 通过、0 项通过）
+# 和「不是/并非/绝非 + 核验/验证/检查 + 通过」判 False；退出码 0 紧跟正向词（rc=0 PASS、exit 0 ok、exit 0 passed、退出 0 通过）照旧判 True。
+# 负向核对（F1/F2）：去掉零通过否定，0 failed, 0 passed 等必红；去掉退出码前缀豁免，rc=0 PASS、exit 0 passed、退出 0 通过 必红；
+# 去掉「不是/并非/绝非」否定前导，不是核验通过、并非验证通过、不是通过 必红。
+T238_POS = [
+    'HTTP 200 {"ok": true, "data": {}, "error": null}',
+    '视觉证据核验通过：双宽截图齐（桌面 1440 / 移动 390），measure 无卡点',
+    '设计冻结核验通过：checkout',
+    'EXIT:0', 'exit=0',
+    'gate verify 退出 0，0 卡点、0 报错',
+    '0 failed, 12 passed', '0 errors, 5 passed',
+    'ui_hard：过 + 审批失败回滚已实拍',
+    'restart_persist：过 + 开关失败回滚单测通过',
+    'rc=0 PASS', 'exit 0 ok', 'exit 0 passed', '退出 0 通过',
+]
+T238_NEG = [
+    'HTTP 500 {"ok": false, "error": "boom"}',
+    'HTTP 200 {"ok": false, "error": null}',
+    '1 failed, 10 passed', '10 failed, 10 passed',
+    '1 errors, 10 passed', '2 failures, 5 passed',
+    '10 报错，退出 0',
+    'EXIT:1', 'EXIT:1 PASS', 'exit=1 ok',
+    '跳过未跑', '未核验通过', '核验未通过',
+    '不是核验通过', '并非验证通过', '不是通过',
+    '审批失败回滚失败', '开关失败回滚：跳过', '失败回滚', '0 报错',
+    '测试通过。', '四维全过',
+    '0 failed, 0 passed', '0 失败, 0 通过', 'Tests: 0 failed, 0 passed', '0 passed', '0 通过', '0 项通过',
+]
+for s in T238_POS:
+    chk(fulltest.line_proves_pass(s), "#238 正例被误判 False：%r" % s)
+for s in T238_NEG:
+    chk(not fulltest.line_proves_pass(s), "#238 负例被误判 True：%r" % s)
+# 证据正文侧：#238 正负行分别写进 cli_exec 证据文件，verify_must_walk 与 check 端到端结论一致
+put_t01("$ pay-test\nrc=0 PASS\n", PNG)
+for s in T238_POS + T238_NEG:
+    put_t01(s + "\n", PNG)
+    want = s in T238_POS
+    r = fulltest.verify_must_walk(EVT, MW_T01, root=R)
+    chk(r["ok"] is want, "#238 证据正文 verify_must_walk（%r）：ok=%r 原因=%r，应为 %s" % (s, r["ok"], r["reasons"], want))
+    p = fulltest_cmd(R, "check", EVT, "--round", "tok-tier", "--must-walk", MW_T01)
+    if want:
+        chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout, "#238 证据正文 check 没认正例（%r）：%s%s" % (s, p.stdout, p.stderr))
+    else:
+        chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout, "#238 证据正文 check 认了负例（%r）：%s%s" % (s, p.stdout, p.stderr))
+put_t01(None, None)
+# verdict 行侧：只靠 cli_exec 断言行，同样跑 verify_must_walk 与 check 端到端
+for s in T238_POS + T238_NEG:
+    write(EV, "verdict", NO_ASSERT + "cli_exec：" + s + "\nui_hard：过，截图留证\n")
+    want = s in T238_POS
+    r = fulltest.verify_must_walk(EV, MW_T01, root=R)
+    chk(r["ok"] is want, "#238 verdict 行 verify_must_walk（%r）：ok=%r 原因=%r，应为 %s" % (s, r["ok"], r["reasons"], want))
+    p = fulltest_cmd(R, "check", EV, "--round", "tok-tier", "--must-walk", MW_T01)
+    if want:
+        chk(p.returncode == 0 and "完整测试核验：VERIFIED" in p.stdout, "#238 verdict 行 check 没认正例（%r）：%s%s" % (s, p.stdout, p.stderr))
+    else:
+        chk(p.returncode != 0 and "完整测试核验：INCONCLUSIVE" in p.stdout, "#238 verdict 行 check 认了负例（%r）：%s%s" % (s, p.stdout, p.stderr))
+write(EV, "verdict", verdict_ok)
 # 返工第 2 轮：scripts/fulltest.py 的可执行位（100755）不能丢——test -x、不经 python3 直接跑 --help 退 0、git 里记的也得是 100755
 # （git 里查不到这份文件——不是 git 仓、没被跟踪——就没法看，跳过；负向核对：chmod -x scripts/fulltest.py，前两条红；git update-index --chmod=-x，第三条红）
 FT_PY = os.path.join(H, "scripts/fulltest.py")

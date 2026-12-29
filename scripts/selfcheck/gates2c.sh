@@ -385,6 +385,79 @@ printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好�
 [ -z "$t1_bad" ] && [ -z "$t1_ok" ]; r=$?
 [ $r = 0 ] || { echo "--T01b verdict 行 bad=$t1_bad ok=$t1_ok--"; printf '%s\n' "$o"; }
 ok "T01b verdict 的断言行和证据正文共用一套判法：完成情况见附件、通过邮件发送附件、成功与否、计划实跑、尚未实跑、待完成、没有通过/完成/没有成功 写成 cli_exec：… 降 INCONCLUSIVE；cli_exec：过，退出 0、已实跑、rc=0 PASS 照旧 VERIFIED" $r
+# #238：line_proves_pass 不再把合法通过日志误判为 False（零错误/空错误 JSON 字段、零计数统计、能力名里的 失败/报错、
+# 核验通过/验证通过/检查通过、EXIT:0/exit=0），同时守住对称缺口（EXIT:1 冒号/等号、复数 errors/failures、未核验通过 等）
+# 负向核对（#238）：撤掉零错误/空错误/场景短语剔除，HTTP 200 ...、0 failed、ui_hard 等正例必红；
+# 撤掉 EXIT:0/核验通过 正向补充，EXIT:0、视觉证据核验通过 正例必红；
+# 撤掉 EXIT:1 冒号/等号否定或复数 errors/failures 否定，EXIT:1 PASS、1 errors、2 failures 负例必红。
+# 返工 F1/F2：零通过/零成功计数（0 failed, 0 passed、0 失败, 0 通过、Tests: 0 failed, 0 passed、0 passed、0 通过、0 项通过）
+# 和「不是/并非/绝非 + 核验/验证/检查 + 通过」判 False；退出码 0 紧跟正向词（rc=0 PASS、exit 0 ok、exit 0 passed、退出 0 通过）照旧判 True。
+# 负向核对（F1/F2）：去掉零通过否定，0 failed, 0 passed 等必红；去掉退出码前缀豁免，rc=0 PASS、exit 0 passed、退出 0 通过 必红；
+# 去掉「不是/并非/绝非」否定前导，不是核验通过、并非验证通过、不是通过 必红。
+FT238_POS=(
+  'HTTP 200 {"ok": true, "data": {}, "error": null}'
+  '视觉证据核验通过：双宽截图齐（桌面 1440 / 移动 390），measure 无卡点'
+  '设计冻结核验通过：checkout'
+  'EXIT:0' 'exit=0'
+  'gate verify 退出 0，0 卡点、0 报错'
+  '0 failed, 12 passed' '0 errors, 5 passed'
+  'ui_hard：过 + 审批失败回滚已实拍'
+  'restart_persist：过 + 开关失败回滚单测通过'
+  'rc=0 PASS' 'exit 0 ok' 'exit 0 passed' '退出 0 通过'
+)
+FT238_NEG=(
+  'HTTP 500 {"ok": false, "error": "boom"}'
+  'HTTP 200 {"ok": false, "error": null}'
+  '1 failed, 10 passed' '10 failed, 10 passed'
+  '1 errors, 10 passed' '2 failures, 5 passed'
+  '10 报错，退出 0'
+  'EXIT:1' 'EXIT:1 PASS' 'exit=1 ok'
+  '跳过未跑' '未核验通过' '核验未通过'
+  '不是核验通过' '并非验证通过' '不是通过'
+  '审批失败回滚失败' '开关失败回滚：跳过' '失败回滚' '0 报错'
+  '测试通过。' '四维全过'
+  '0 failed, 0 passed' '0 失败, 0 通过' 'Tests: 0 failed, 0 passed' '0 passed' '0 通过' '0 项通过'
+)
+python3 - "$H" "${FT238_POS[@]}" -- "${FT238_NEG[@]}" <<'PY238'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+args = sys.argv[2:]
+i = args.index("--")
+pos, neg = args[:i], args[i + 1:]
+bad = [s for s in pos if not fulltest.line_proves_pass(s)] + [s for s in neg if fulltest.line_proves_pass(s)]
+if bad:
+    raise SystemExit("line_proves_pass 判错：%r" % bad)
+PY238
+t238_lp=$?
+t238_bad=""
+# 证据正文侧：#238 正负行分别写进 cli_exec 证据文件，verify_must_walk 与 check 端到端结论一致
+for body in "${FT238_POS[@]}"; do
+  printf '%s\n' "$body" > "$FTT1/cli_exec-pay-test.txt"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t238_a=$?
+  o2="$(python3 "$FTMW" --root "$FT" verify-must-walk "$FTT1" --must-walk "$T/ft-mw-t1.json" 2>&1)"; t238_b=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$t238_a" = 0 ] && [ "$t238_b" = 0 ] && has "$o2" '必走清单机核：通过' || t238_bad="$t238_bad [证据+:$body rc=$t238_a/$t238_b]"; done
+for body in "${FT238_NEG[@]}"; do
+  printf '%s\n' "$body" > "$FTT1/cli_exec-pay-test.txt"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t238_a=$?
+  o2="$(python3 "$FTMW" --root "$FT" verify-must-walk "$FTT1" --must-walk "$T/ft-mw-t1.json" 2>&1)"; t238_b=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$t238_a" -ne 0 ] && [ "$t238_b" -ne 0 ] && has "$o2" '机械断言没有实跑记录' || t238_bad="$t238_bad [证据-:$body rc=$t238_a/$t238_b]"; done
+rm -f "$FTT1/cli_exec-pay-test.txt"; printf '证据\n' > "$FTT1/1.txt"
+# verdict 行侧：只靠 cli_exec 断言行，同样跑 verify_must_walk 与 check 端到端
+for line in "${FT238_POS[@]}"; do
+  printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\ncli_exec：%s\n' "$line" > "$FTT1/verdict"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t238_c=$?
+  o2="$(python3 "$FTMW" --root "$FT" verify-must-walk "$FTT1" --must-walk "$T/ft-mw-t1.json" 2>&1)"; t238_d=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$t238_c" = 0 ] && [ "$t238_d" = 0 ] && has "$o2" '必走清单机核：通过' || t238_bad="$t238_bad [verdict+:$line rc=$t238_c/$t238_d]"; done
+for line in "${FT238_NEG[@]}"; do
+  printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\ncli_exec：%s\n' "$line" > "$FTT1/verdict"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t238_c=$?
+  o2="$(python3 "$FTMW" --root "$FT" verify-must-walk "$FTT1" --must-walk "$T/ft-mw-t1.json" 2>&1)"; t238_d=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$t238_c" -ne 0 ] && [ "$t238_d" -ne 0 ] && has "$o2" '机械断言没有实跑记录' || t238_bad="$t238_bad [verdict-:$line rc=$t238_c/$t238_d]"; done
+printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FTT1/verdict"; rm -f "$FTT1/1.txt"
+[ -z "$t238_bad" ] && [ "$t238_lp" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--#238 bad=$t238_bad line_proves_pass=$t238_lp--"; printf '%s\n' "$o"; }
+ok "#238 合法通过日志不误判：空错误 JSON/零计数/能力名里的失败报错/核验通过/EXIT:0 在证据正文和 verdict 行两边都 VERIFIED；EXIT:1 冒号等号、复数 errors/failures、未核验通过等负例照旧 INCONCLUSIVE" $r
 # 返工第 2 轮：scripts/fulltest.py 的可执行位（100755）不能丢，不经 python3 直接跑 --help 退 0
 "$FTMW" --help > "$T/ft-help.out" 2>&1; t1_x=$?
 [ -x "$FTMW" ] && [ "$t1_x" = 0 ] && has "$(cat "$T/ft-help.out")" 'check'; t1_y=$?
