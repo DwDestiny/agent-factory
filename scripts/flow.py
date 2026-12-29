@@ -1689,6 +1689,42 @@ def symbol_coupling_warnings(root, specs, *, env=None, timeout_s=None, depth=Non
     return symbol_coupling_probe(root, specs, env=env, timeout_s=timeout_s, depth=depth)["warnings"]
 
 
+def _find_linear_chains(job_rows):
+    """找长度 >= 3 的线性 依赖： 链（每件只依赖上一件，且上一件只带这一条单依赖边）。"""
+    names = {j.get("name") for j in job_rows if j.get("name")}
+    deps = {j.get("name"): [d for d in (j.get("deps") or []) if d in names] for j in job_rows if j.get("name")}
+    children = {}
+    pred = {}
+    for name, ds in deps.items():
+        if len(ds) == 1:
+            pred[name] = ds[0]
+            children.setdefault(ds[0], []).append(name)
+    for k in children:
+        children[k].sort()
+    chains = []
+
+    def walk(path):
+        last = path[-1]
+        nxt = [n for n in children.get(last, []) if n not in path and deps.get(n) == [last]]
+        if not nxt:
+            if len(path) >= 3:
+                chains.append(list(path))
+            return
+        for n in nxt:
+            walk(path + [n])
+
+    for name in sorted(deps):
+        if name in pred:
+            continue
+        walk([name])
+    # 去重，长链优先
+    uniq = []
+    for c in sorted(chains, key=lambda x: (-len(x), x)):
+        if c not in uniq:
+            uniq.append(c)
+    return uniq
+
+
 def analyze_dag(root, scan_dir=None, with_graph=False):
     jobs = _collect_dag_jobs(root, scan_dir)
     errors = []
@@ -1725,6 +1761,7 @@ def analyze_dag(root, scan_dir=None, with_graph=False):
         except Exception as exc:
             data["symbol_coupling_warnings"] = []
             data["graph"] = {"provider": "none", "fresh": False, "complete": False, "degraded_reason": "codegraph 不可用：" + type(exc).__name__}
+        data["linear_chains"] = _find_linear_chains(job_rows)
     return data
 
 
@@ -1824,6 +1861,11 @@ def _render_dag_human(data, check_batch=False):
             out.append("- " + s["text"])
     else:
         out.append("反事实提速建议：无")
+    if data.get("linear_chains"):
+        out.append(_ui_section(ui, "长串行链·Wave 0 契约先行"))
+        for ch in data["linear_chains"]:
+            out.append("线性 依赖： 链（{} 件）：{}".format(len(ch), " -> ".join(ch)))
+        out.append("提示：长度 >= 3 的线性 依赖： 链建议先拆 Wave 0 纯契约先行件（冻结数据/接口协议/目录边界），其余切片在契约合入后并行实现；示例见 assets/examples/split-parallel-contracts.md")
     if "symbol_coupling_warnings" in data:   # 没带 --graph 就没探过：整段不印，和不带 --graph 的输出零多余行
         out.append(_ui_section(ui, "隐性符号耦合预警"))
         scw = data.get("symbol_coupling_warnings") or []
