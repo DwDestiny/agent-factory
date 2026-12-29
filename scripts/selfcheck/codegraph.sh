@@ -671,7 +671,7 @@ a = sys.argv[1:]
 mode = os.environ.get("RCG_MODE", "ok")
 with open(os.path.join(os.environ.get("HOME", "/tmp"), "cg-calls.log"), "a", encoding="utf-8") as f: f.write(" ".join(a) + "\n")
 if a[:1] == ["--version"]: print("v1.6.7"); sys.exit(0)
-if mode == "slow": time.sleep(8); sys.exit(0)
+if mode == "slow": time.sleep(3); sys.exit(0)   # 3 秒仍远大于 0.2 秒超时阈值：正常靠 timeout 截断，缺 timeout 时也不无谓空等 8 秒
 if mode == "syncfail" and a[:1] == ["sync"]: sys.exit(3)
 if mode == "initfail" and a[:1] == ["init"]: sys.exit(3)
 if a[:1] == ["init"]:
@@ -800,6 +800,10 @@ PY
 t0=$(date +%s)
 python3 "$T/cg_probe.py" "$H" "$T" > "$T/cg_probe.out" 2> "$T/cg_probe.err"; prc=$?
 cgt=$(( $(date +%s) - t0 ))
+# 第 39 片从 13 条探针扩到 23 条（含 4 套假 SSH 远端 prepare/start 与慢超时夹具），2-vCPU CI 并发跑 4 片时实测 19～21 秒；
+# 稳态上限默认 45 秒（FAC_CG_SELFCHECK_MAX_S 可覆盖），只拦真正挂死。
+# 负向核对：FAC_CG_SELFCHECK_MAX_S=0 或退回 15 秒这类过紧阈值时，下面这条耗时项必红。
+max_s="${FAC_CG_SELFCHECK_MAX_S:-45}"
 if [ "$prc" != 0 ] || [ ! -s "$T/cg_probe.out" ]; then
   perr="$(tail -4 "$T/cg_probe.err" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
   ok "codegraph 探针完整跑完（退出 ${prc}）${perr:+：$perr}" 1
@@ -810,5 +814,5 @@ else
     if [ -n "$pdetail" ]; then ok "${pname}（${pdetail}）" "$prr"; else ok "$pname" "$prr"; fi
   done < "$T/cg_probe.out"
   cgn="$(grep -c . "$T/cg_probe.out")"
-  ok "第 39 片全程离线，${cgn} 条探针共耗时 ${cgt} 秒，不超过 15 秒" $([ "$prc" = 0 ] && [ "$cgn" -gt 0 ] && [ "$cgt" -le 15 ]; echo $?)
+  ok "第 39 片全程离线，${cgn} 条探针共耗时 ${cgt} 秒，不超过 ${max_s} 秒" $([ "$prc" = 0 ] && [ "$cgn" -gt 0 ] && [ "$cgt" -le "$max_s" ]; echo $?)
 fi
