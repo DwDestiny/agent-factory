@@ -1531,9 +1531,12 @@ def _cooling_until(engine, now=None):
     return 0
 
 
-def engine_block_line(root, engine, role="", priority=False, author_fams=(), exclude_fams=(), capped=None, capped_why=None, now=None):
+def engine_block_line(root, engine, role="", priority=False, author_fams=(), exclude_fams=(), capped=None, capped_why=None, now=None,
+                      skip_soft=False):
     """一家现在为什么不能派：所有入口（fac next、泵的叫醒、dispatch status）共用这一处生成的话。
-    返回 (整行, 类别, 恢复时刻)。能派返回 ("", "", 0)。"""
+    返回 (整行, 类别, 恢复时刻)。能派返回 ("", "", 0)。
+    按 cooling → trial → near → capped → solo → 额度 只报头一条；skip_soft=True 跳过近限流 near 这条软提醒，
+    只拿来复核软提醒底下还压着什么硬阻塞（见 soft_only）。"""
     now = time.time() if now is None else now
     fam = places.family(engine)
     if role in JUDGE_ROLES and fam in author_fams:
@@ -1546,7 +1549,7 @@ def engine_block_line(root, engine, role="", priority=False, author_fams=(), exc
         return "{} 先不选：{}".format(engine, cw), "cooling", _cooling_until(engine, now)
     if _trial_active(engine):
         return "{} 先不选：工人故障歇够后已有一件在试，成了才恢复".format(engine), "trial", 0
-    nl = near_limit_reason(engine, now)
+    nl = "" if skip_soft else near_limit_reason(engine, now)
     if nl:
         return "{} 先不选：{}".format(engine, nl), "near", 0
     if capped and engine in capped:
@@ -1560,6 +1563,20 @@ def engine_block_line(root, engine, role="", priority=False, author_fams=(), exc
     if line:
         return line, kind, until
     return "", "", 0
+
+
+SOFT_KINDS = ("near", "quota85")   # 软提醒：照常派工、只降权，不当硬阻塞（警示线不停派，名字跟 QUOTA_STALL_KINDS 同一套）
+
+
+def soft_only(root, engine, line, kind, role="", priority=False, capped=None, capped_why=None, now=None):
+    """engine_block_line 报的这一行是不是“只剩软提醒”（near / quota85，底下零硬阻塞）。
+    它按次序只报头一条，软提醒排在 capped / solo / 额度前面，光看头一条会漏掉压在后面的硬阻塞：
+    跳过软提醒再走一遍完整判定，底下压着 cooling / trial / capped / solo / quota95 哪个都算硬阻塞。
+    select_engine 的 prefer 同家兜底与 has_alternative 共用这一处，别各写一遍。"""
+    if not line or kind not in SOFT_KINDS:
+        return False
+    return not engine_block_line(root, engine, role=role, priority=priority, capped=capped,
+                                 capped_why=capped_why, now=now, skip_soft=True)[0]
 
 
 def _long_cooldown_s():
@@ -2384,6 +2401,8 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
     # 异族审验（审查/验收/走查）：FAC_CROSS_FAMILY=prefer（缺省）下，异族立即可用就优先派异族；
     # 没有任何异族立即可用（短/长冷却、95%/100% 停派、并发满、近限流、试跑锁、单飞、故障冷却，或被排除完）
     # 且没禁同家回退时，0 秒退回作者家族里立即可用的同家新会话并注明 PREFER_FALLBACK_NOTE；
+    # 作者家一家干净的都没有、只剩近限流 near / 警示线 quota85 软提醒（照常派工、只降权）的也在役，照样退回，
+    # 软提醒底下还压着并发满 / 单飞 / 停派线 / 用尽的照硬阻塞算；
     # strict 保留原有长冷却（≥30m）才退回、短冷却一律返回空引擎带 until 等待的纪律。
     # prefer 下即便 cand 已被 exclude_engines 排除完（non_author 为空）也要能退回作者家的健康同家新会话。
     if role in JUDGE_ROLES and authfams and (cand or (cross_family_mode(root) == "prefer" and not no_single_fallback)):
@@ -2411,8 +2430,13 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
             msg.append(wmsg)
             return {"engine": "", "note": "", "why": "\n".join(msg), "stderr": msg, "kinds": {}, "until": until0}
 
-        def author_fallback_available():
-            out = []
+        def author_fallback_available(soft=False):
+            # 作者家里能立即接活的同家新会话。soft=True（prefer）下只剩软提醒 near/quota85 的也算在役：
+            # 先要完全没挡的 clean，一家都没有才退回只剩软提醒的；cooling/quota95/capped/trial/solo/fault
+            # 这些硬阻塞不管哪条路都不进。near 排在 capped / solo / 额度前面、只报头一条，所以软提醒底下
+            # 还压着并发满 / 单飞 / 停派线 / 用尽的照硬阻塞算（soft_only 跳过软提醒再走一遍完整判定），
+            # 免得 cand 换成它、放宽那一步又派出去，或到最后才被单飞拦下、丢了恢复时刻（空引擎没 until）。
+            clean, soft_ok = [], []
             for g in all_names:
                 if g in ex_set:
                     continue
@@ -2420,12 +2444,14 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                     continue
                 if places.family(g) in notfams or is_avoided(g):
                     continue
-                line, _kind, _until = engine_block_line(root, g, role="", priority=priority, capped=capped,
+                line, kind, _until = engine_block_line(root, g, role="", priority=priority, capped=capped,
                                                         capped_why=capped_why, now=now)
-                if line:
-                    continue
-                out.append(g)
-            return out
+                if not line:
+                    clean.append(g)
+                elif soft and soft_only(root, g, line, kind, priority=priority, capped=capped,
+                                        capped_why=capped_why, now=now):
+                    soft_ok.append(g)
+            return clean or soft_ok
 
         cf_mode = cross_family_mode(root)
         if cf_mode == "strict":
@@ -2445,7 +2471,7 @@ def select_engine(root, role, typ="", nots=(), fast=False, priority=False, job_t
                     if all_waiting:
                         return waiting_result()
                 else:
-                    author_avail = author_fallback_available()
+                    author_avail = author_fallback_available(soft=True)
                     if author_avail:
                         cand = author_avail
                         eff_authfams = set()
@@ -3020,7 +3046,10 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
     理由写“只有那家能做”的不换。候选还要经 engine_block_line 核一遍：冷却（含工人故障冷却）、100% 与
     停派线（缺省 95%）、并发满都不算能立即接活，返回空串，免得把另一家同样在歇的当替代者反复退 75；
     警示线（缺省 85%）只让同档排序降权、从不当成“接不了”。
-    未点名审验遵循 FAC_CROSS_FAMILY=prefer|strict（默认 prefer 下异族暂不可用 0 秒回退健康同家）；
+    未点名审验遵循 FAC_CROSS_FAMILY=prefer|strict（默认 prefer 下异族暂不可用 0 秒回退健康同家，作者家只剩
+    近限流 near 软提醒的也在役）；这条同家兜底里 near/quota85 只算软提醒，与 select_engine 同口径放行，
+    免得 select_engine 刚放宽派出的同家候选在这里被弹回、又退 75；软提醒底下还压着并发满 / 单飞 / 停派线的
+    不算只剩软提醒，照样弹回；
     点名审验（任务书写了 引擎：且带非空理由）按 #200 绝不回退作者家（单家族机器除外）；只写引擎名没写理由的按未点名算。"""
     meta = _brief_meta(brief) if brief else {}
     if "只有那家能做" in (meta.get("reason") or ""):
@@ -3041,12 +3070,17 @@ def has_alternative(root, role, engine, brief="", wt="", job="", typ="", priorit
         return ""
     now = time.time()
     capped, capped_why = _dyn_caps(root, now=now, engines=list_engines())
-    line, _kind, _until = engine_block_line(root, alt, role=role, priority=priority or meta.get("priority", False),
-                                            capped=capped, capped_why=capped_why, now=now)
-    if line:
+    prio = priority or meta.get("priority", False)
+    line, kind, _until = engine_block_line(root, alt, role=role, priority=prio, capped=capped, capped_why=capped_why, now=now)
+    authfams = {places.family(x) for x in auths if x} if role in JUDGE_ROLES else set()
+    # 未点名 prefer 的同家兜底（select_engine 已带 PREFER_FALLBACK_NOTE 放宽派出的）才认软提醒，且得是只剩软提醒
+    # （底下零硬阻塞，与 author_fallback_available 同一把尺 soft_only）；异族替派、strict、点名审验照旧：有 line 就不算能接
+    same_family_soft = bool(places.family(alt) in authfams and not pinned_judge and cross_family_mode(root) != "strict"
+                            and soft_only(root, alt, line, kind, role=role, priority=prio, capped=capped,
+                                          capped_why=capped_why, now=now))
+    if line and not same_family_soft:
         return ""
     if role in JUDGE_ROLES:
-        authfams = {places.family(x) for x in auths if x}
         if places.family(alt) in authfams:
             fams = {places.family(g) for g in list_engines() if g}
             if pinned_judge:
