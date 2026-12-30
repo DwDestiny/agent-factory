@@ -12,6 +12,7 @@ DOC_EXTS = frozenset((".md", ".markdown", ".rst", ".txt", ".adoc"))
 STRONG_EXTS = frozenset((".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".kts", ".cs", ".c", ".cc", ".cpp", ".cxx", ".swift"))
 SKIP_DIRS = {".git", "_tmp", "node_modules", "vendor", "dist", "build", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache"}
 OFFS = ("off", "0", "no", "false")
+ON_LIKE = ("on", "1", "true", "yes")
 CACHE_DIR = os.path.join("_tmp", "factory", "cg-cache")
 
 def _env(env):
@@ -101,6 +102,31 @@ def _configured_codegraph_bin(env=None):
                     if os.path.isfile(rp) and os.access(rp, os.X_OK): return p
     except OSError: pass
     return ""
+def _configured_kv(env=None):
+    """<FAC_HOME>/codegraph-configured 里的键值（每行「键: 值」，键不分大小写）；文件不存在、读不了都给空字典。只读，不改文件格式。"""
+    kv = {}
+    try:
+        with open(os.path.join(_fac_home(env), "codegraph-configured"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                k, sep, v = line.partition(":")
+                if sep and k.strip(): kv[k.strip().lower()] = v.strip()
+    except OSError: pass
+    return kv
+def global_configured(env=None):
+    """本机全局一次授权成不成立：<FAC_HOME>/codegraph-configured 在、mcp_installed 是 true（不分大小写、忽略空白），并且解析得出可用的 codegraph CLI
+    （FAC_CODEGRAPH_BIN、PATH 上的 codegraph，或文件里经绝对路径与动态 cwd 校验的 bin:）。查不到、读不了、认不出一律算没授权；
+    隔离的 FAC_HOME 没这份文件时直接 False，不去扫宿主目录。"""
+    kv = _configured_kv(env)
+    return kv.get("mcp_installed", "").lower() == "true" and bool(_bin(env, "FAC_CODEGRAPH_BIN", "codegraph"))
+def should_auto_init(root, env=None):
+    """项目没明说时要不要自动建 .codegraph/（单一真源：impact、flow、sync_root_index 都问这里）。FAC_CODEGRAPH 关着一律 False；
+    FAC_CODEGRAPH_AUTO_INIT 明写 on/1/true/yes 是 True，明写 off/0/false/no 是 False；空串或 auto 跟本机全局授权走（global_configured），
+    所以没授权的隔离机器仍是 False；别的词认不出按拦。"""
+    if (_setting(root, "FAC_CODEGRAPH", env) or "").strip().lower() in OFFS: return False
+    v = (_setting(root, "FAC_CODEGRAPH_AUTO_INIT", env) or "").strip().lower()
+    if v in ON_LIKE: return True
+    if v in ("", "auto"): return global_configured(env)
+    return False
 def _bin(env, key, name):
     e = _env(env); v = str(e.get(key, "") or "").strip(); path = str(e.get("PATH", "") or "")
     if v:
@@ -438,7 +464,7 @@ def ensure_worktree_index(root, wt, *, timeout_s=5.0, init_timeout_s=None, auto_
         first = ensure_worktree_index(root, root, timeout_s=timeout_s, init_timeout_s=init_timeout_s, auto_init=auto_init, force_init=force_init, env=env)
         if not first.get("ok"): return first
     if same and root_missing and not can_init: return _degraded(start, ".codegraph 不存在，且未允许自动初始化", target)
-    copied = False
+    copied, init_why = False, ""
     eff_init_tmo = _positive_float(init_timeout_s) if init_timeout_s is not None else _positive_float(_machine_cfg("FAC_CODEGRAPH_INIT_TIMEOUT_S", env))
     if eff_init_tmo is None:
         eff_init_tmo = max(300.0, float(timeout_s or 0))
@@ -447,7 +473,8 @@ def ensure_worktree_index(root, wt, *, timeout_s=5.0, init_timeout_s=None, auto_
             err = _write_exclude(root if same else wt, timeout_s, env)
             if err: return _degraded(start, err, target)
             if same and root_missing and can_init:
-                _run([exe, "init", "-y", "--local-only", "."], root, eff_init_tmo, env)
+                irc, _iout, ierr = _run([exe, "init", "-y", "--local-only", "."], root, eff_init_tmo, env)
+                if irc != 0: init_why = "codegraph init 失败/超时：" + placing.safe_text(ierr.decode("utf-8", "replace"), keep_newlines=False)[:240]
             if not same:
                 shutil.copytree(root_idx, os.path.join(wt, ".codegraph"), symlinks=True, dirs_exist_ok=True)
                 copied = True
@@ -456,8 +483,31 @@ def ensure_worktree_index(root, wt, *, timeout_s=5.0, init_timeout_s=None, auto_
     if rc != 0: return _degraded(start, "codegraph sync 失败/超时：{}".format(placing.safe_text(errb.decode("utf-8", "replace"), keep_newlines=False)[:240]), target)
     r = status(root, wt, timeout_s=timeout_s, env=env)
     r["synced"], r["copied_snapshot"], r["auto_initialized"] = True, copied, bool(can_init)
+    if init_why: r["init_error"] = init_why   # init 没成、后面 sync 却过了：成败口径不变（老调用方照旧），原因带回去给调用方自己定
     r["elapsed_ms"] = int((time.monotonic() - start) * 1000)
     return r
+def sync_root_index(root, *, timeout_s=15.0, init_timeout_s=None, allow_global_auto_init=True, env=None):
+    """主仓非阻断增量同步（fac land / fac patrol 用）：已有 .codegraph/ 就在锁内 codegraph sync 并补 info/exclude；没有时只在本机全局授权
+    （或项目明写开）且画像 Tier 1/2 才 init + sync，其余跳过。不成就回降级信封，不抛异常；跳过一律 ok=True、synced=False、skipped=True。
+    查不出该不该建库（allow_global_auto_init=False、没授权）按拦：不建。"""
+    start, root = time.monotonic(), os.path.abspath(root)
+    prof = profile_project(root, env)
+    def skip(reason):
+        return _envelope(prof["provider"], start, ok=True, fresh=False, complete=False, degraded_reason=reason, synced=False, skipped=True, tier=prof["tier"])
+    if prof["provider"] != "codegraph":
+        why = prof["degraded_reason"] or prof["hint"] or "主仓索引只由 codegraph 提供；当前推荐 {}".format(prof["provider"])
+        return skip(why + "；主仓索引未同步")
+    if os.path.isdir(os.path.join(root, ".codegraph")):
+        r = ensure_worktree_index(root, root, timeout_s=timeout_s, init_timeout_s=init_timeout_s, auto_init=False, env=env)
+    elif allow_global_auto_init and prof["tier"] in (1, 2) and should_auto_init(root, env):
+        r = ensure_worktree_index(root, root, timeout_s=timeout_s, init_timeout_s=init_timeout_s, auto_init=True, env=env)
+    else:
+        return skip("root/.codegraph 不存在，且未允许自动初始化；主仓索引未同步")
+    out = dict(r)
+    out["synced"], out["skipped"] = r.get("synced") is True, False
+    if r.get("init_error"):
+        out.update({"ok": False, "provider": "none", "fresh": False, "complete": False, "synced": False, "degraded_reason": r["init_error"]})
+    return out
 def _cache_file(root, op, key): return os.path.join(root, CACHE_DIR, "{}-{}.json".format(op, key))
 def _cache_key(*parts): return hashlib.sha256(json.dumps(list(parts), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 def _write_cache(root, op, key, obj):
@@ -637,10 +687,16 @@ def main(argv=None):
     q = bp("impact"); q.add_argument("targets", nargs="+"); q.add_argument("--depth", type=int, default=2); q.add_argument("--repo", action="append", default=[]); q.add_argument("--wt")
     bp("cycles")
     q = bp("remote-plan"); q.add_argument("--project", default="")
+    q = bp("sync-root"); q.set_defaults(timeout_s=15.0)
     a = p.parse_args(argv)
+    if not os.path.isdir(a.root):
+        sys.stderr.write("codegraph.py：--root 指的目录不存在：{}\n".format(a.root))
+        print(json.dumps(_degraded(time.monotonic(), "目标目录不存在：{}".format(a.root)), ensure_ascii=False, sort_keys=True))
+        return 2
     try:
         if a.cmd == "profile": r = profile_project(a.root)
         elif a.cmd == "status": r = status(a.root, a.wt, timeout_s=a.timeout_s)
+        elif a.cmd == "sync-root": r = sync_root_index(a.root, timeout_s=a.timeout_s)
         elif a.cmd == "ensure-worktree-index": r = ensure_worktree_index(a.root, a.wt, timeout_s=a.timeout_s, auto_init=a.auto_init)
         elif a.cmd == "affected": r = affected(a.root, a.wt, a.base, timeout_s=a.timeout_s)
         elif a.cmd == "impact": r = impact(a.root, a.targets, depth=a.depth, repos=a.repo, wt=a.wt, timeout_s=a.timeout_s)

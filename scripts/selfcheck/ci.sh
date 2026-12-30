@@ -637,7 +637,11 @@ r=$?; [ $r = 0 ] || cat "$T/incr-e.out"; ok "本仓映射 .factory/impact.json�
 #     同仓 contract:// 联动、跨仓 topology 记 peer_shas/missing_peers；graph 双接缝和 extra_signals 只升不降；
 #     旧项目没配 chains 时小范围纯展示 L1、业务文件安全回退 L3 并提示 emit-chains
 #     （本轮实测负向核对：撤 core 守卫则核心独立用例红、撤 cross 守卫则跨平台独立用例红、撤盲区守卫则链路+盲区混合用例红；恢复后全块绿）
-python3 - "$H" "$T/chains" > "$T/chains.out" 2>&1 <<'PYCHAINS'
+#     全程离线：两个 *_BIN 指到不存在的路径（codegraph.py 的 _bin 设了就不再沿 PATH 找）、清掉 FAC_CODEGRAPH/FAC_CODEGRAPH_AUTO_INIT、换上隔离的空 FAC_HOME，
+#     宿主机 PATH 上装没装真 codegraph/spannercg、全局授没授权，这块的 graph 槽位都是默认值（v0.17 返工：装了真 CLI 的宿主机上第 3 步写 topology 后升 Tier 2 调到真 CLI）
+mkdir -p "$T/chains-home"
+env -u FAC_CODEGRAPH -u FAC_CODEGRAPH_AUTO_INIT FAC_HOME="$T/chains-home" FAC_CODEGRAPH_BIN="$T/no-codegraph" FAC_SPANNERCG_BIN="$T/no-spannercg" \
+  python3 - "$H" "$T/chains" > "$T/chains.out" 2>&1 <<'PYCHAINS'
 import json, os, subprocess, sys, tempfile
 H, BASE = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.path.join(H, "scripts"))
@@ -832,10 +836,14 @@ r=$?; [ $r = 0 ] || cat "$T/chains.out"; ok "分级链路影响面：L1/L2/L3 �
 #     图谱异常/超时吞掉回退原增量结果；compute_chains 入边反证与命中链路只升档不降档、空图谱不降档、图谱写回 out["graph"]；
 #     假 provider 严格照 scripts/codegraph.py affected()/impact() 的真信封出数（affected() 没有“受影响文件”这种键）：
 #     covered_files/cross_tier_files/callers("路径::符号"、{"file": ...}) 经规则与 derive 推导，tests() 映射成节名并入；
-#     uncovered_files 里规则/推导都不管的文件（deploy/config.yml）回退 full 并点名；FAC_CODEGRAPH_AUTO_INIT 未设时 auto_init 为 False；
+#     uncovered_files 里规则/推导都不管的文件（deploy/config.yml）回退 full 并点名；FAC_CODEGRAPH_AUTO_INIT 未设时 auto_init 为 False（没授权的隔离 FAC_HOME）；
+#     本机有有效的 codegraph-configured（全局授权）后未设/空串/auto 都是 True，明写 off/0 仍是 False，mcp_installed: false 不算授权；
 #     compute_chains 传四键 extra_signals：波及路径命中链路升 L2 并并入地图断言，命中盲区/核心/跨平台/链路超限升 L3 且写 blind_files
 #     （负向核对：撤掉真键解析或 uncovered_files 回退则新用例红；恢复后全绿）
-python3 - "$H" "$T/cgwire" > "$T/cgwire.out" 2>&1 <<'PYCGWIRE'
+#     进入前先换上隔离的空 FAC_HOME：下面“未设时应为 False”“换回没授权的隔离 FAC_HOME”两组靠它成立，不认宿主机 ~/.config/factory/codegraph-configured 的全局授权
+#     （*_BIN 不在这里隔：授权那组要靠文件里的 bin: 或 PATH 上的 codegraph 解析出 CLI 才算授权；图谱四个函数整块都是替身，真 CLI 不会被调到）
+mkdir -p "$T/cgwire-home"
+FAC_HOME="$T/cgwire-home" python3 - "$H" "$T/cgwire" > "$T/cgwire.out" 2>&1 <<'PYCGWIRE'
 import json, os, subprocess, sys, tempfile
 H, BASE = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.path.join(H, "scripts"))
@@ -946,6 +954,32 @@ for v, exp in (("on", True), ("1", True), ("true", True), ("yes", True), ("off",
     chk(("ensure", exp, None) in state["calls"], "FAC_CODEGRAPH_AUTO_INIT=%s 时 auto_init 应为 %s：%s" % (v, exp, state["calls"]))
 os.environ.pop("FAC_CODEGRAPH_AUTO_INIT"); state["calls"].clear(); plan()
 chk(("ensure", False, None) in state["calls"], "FAC_CODEGRAPH_AUTO_INIT 未设时 auto_init 应为 False：%s" % state["calls"])
+# v0.17：本机全局授权（有效的 <FAC_HOME>/codegraph-configured：mcp_installed: true + 绝对路径可执行的 bin）后，没设/空串/auto 都自动允许 auto_init=True，
+#    明写 off/0 仍是 False；mcp_installed 不是 true 的不算授权；换回没授权的隔离 FAC_HOME 立刻回 False（负向核对：impact.py 改回只认 ON_LIKE，下面授权那组红）
+_auth, _bin_dir = os.path.join(T, "auth-home"), os.path.join(T, "fakebin")
+os.makedirs(_auth, exist_ok=True); os.makedirs(_bin_dir, exist_ok=True)
+with open(os.path.join(_bin_dir, "codegraph"), "w", encoding="utf-8") as f: f.write("#!/bin/sh\nexit 0\n")
+os.chmod(os.path.join(_bin_dir, "codegraph"), 0o755)
+def _auth_file(mcp):
+    with open(os.path.join(_auth, "codegraph-configured"), "w", encoding="utf-8") as f:
+        f.write("configured_at: 2026-01-01T00:00:00Z\nscope: global\nmcp_installed: %s\nbin: %s\n" % (mcp, os.path.join(_bin_dir, "codegraph")))
+_old_home = os.environ.get("FAC_HOME")
+try:
+    _auth_file("true"); os.environ["FAC_HOME"] = _auth
+    for v, exp in ((None, True), ("", True), ("auto", True), ("on", True), ("off", False), ("OFF", False), ("0", False)):
+        if v is None: os.environ.pop("FAC_CODEGRAPH_AUTO_INIT", None)
+        else: os.environ["FAC_CODEGRAPH_AUTO_INIT"] = v
+        state["calls"].clear(); plan()
+        chk(("ensure", exp, None) in state["calls"], "全局授权后 FAC_CODEGRAPH_AUTO_INIT=%r 时 auto_init 应为 %s：%s" % (v, exp, state["calls"]))
+    os.environ.pop("FAC_CODEGRAPH_AUTO_INIT")
+    _auth_file("false"); state["calls"].clear(); plan()
+    chk(("ensure", False, None) in state["calls"], "mcp_installed: false 不算授权，未设时应为 False：%s" % state["calls"])
+finally:
+    os.environ.pop("FAC_CODEGRAPH_AUTO_INIT", None)
+    if _old_home is None: os.environ.pop("FAC_HOME", None)
+    else: os.environ["FAC_HOME"] = _old_home
+state["calls"].clear(); plan()
+chk(("ensure", False, None) in state["calls"], "换回没授权的隔离 FAC_HOME 后未设时应为 False：%s" % state["calls"])
 state["aff"] = envelope(covered_files=["src/a.py"], cross_tier_files=["src/g.py:12 btn"],
                         callers=["src/g.py::btn", {"file": "src/g.py", "symbol": "btn"}], tests=["scripts/selfcheck/sec2.sh", "sec3", "common", "nosuch"])
 p = plan()

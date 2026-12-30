@@ -1508,9 +1508,17 @@ def _cg_depth(depth):
         return 1
 
 
-def _cg_auto_init(env):
-    """自动建索引只认显式的 on/1/yes/true（忽略大小写和空白）；没设、空串、别的词都不自动建。"""
-    return (_cg_env(env).get("FAC_CODEGRAPH_AUTO_INIT") or "").strip().lower() in ("on", "1", "yes", "true")
+def _cg_auto_init(root, env, mod):
+    """自动建索引统一问 codegraph.should_auto_init：项目明写 on/1/yes/true 才开，明写 off/0/false/no 关；没写、空串或 auto 跟本机全局授权走
+    （<FAC_HOME>/codegraph-configured 有效才开，没授权的机器仍是关）。图谱模块还没这个函数（替身、旧版）或问的时候出错，退回只认显式的 on/1/yes/true。"""
+    def explicit():
+        return (_cg_env(env).get("FAC_CODEGRAPH_AUTO_INIT") or "").strip().lower() in ("on", "1", "yes", "true")
+    try:
+        if hasattr(mod, "should_auto_init"):
+            return mod.should_auto_init(root, env=env) is True
+    except Exception:
+        pass
+    return explicit()
 
 
 _CG_LOC_RE = re.compile(r"^(?P<path>\S+?)(?::(?P<line>\d+))?(?::(?P<sym>[\w$.:#<>-]+))?(?: +(?P<tail>\S+))?$")
@@ -1642,7 +1650,7 @@ def symbol_coupling_probe(root, specs, *, env=None, timeout_s=None, depth=None):
             groups.append(terr)
     try:   # 同步索引只是尽力而为：成不成，看下面 impact 查不查得到
         if hasattr(codegraph, "ensure_worktree_index"):
-            codegraph.ensure_worktree_index(root, root, timeout_s=deadline - time.monotonic(), auto_init=_cg_auto_init(env), env=env)
+            codegraph.ensure_worktree_index(root, root, timeout_s=deadline - time.monotonic(), auto_init=_cg_auto_init(root, env, codegraph), env=env)
     except Exception:
         pass
     budget = _cg_timeout(env, timeout_s)
