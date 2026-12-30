@@ -515,6 +515,54 @@ printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好�
 [ -z "$t16_bad" ] && [ "$t16_lp" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--T02 bad=$t16_bad line_proves_pass=$t16_lp--"; printf '%s\n' "$o"; }
 ok "T02 line_proves_pass 严格否定与 ANSI 清洗：exit code 1、同行 NOT_VERIFIED/INCONCLUSIVE/BLOCKED/判不了、not passed、0/10 passed、passed: 0 都判 False；带颜色的 rc=0/PASS 照常判 True，rc=0 PASS、exit 0 passed、10 passed 零退化" $r
+# 返工第 3 轮（验收 F2）：零通过按数值认——前导零 00 passed / 000 passed / tests passed: 00 / passed=00 / 00/10 tests passed / 通过 00
+# 和英文整词 zero passed / Zero tests passed / tests passed: zero / passed: zero 以前漏拦（line_proves_pass 判 True，fac fulltest check 端到端 VERIFIED）；
+# rc=0 PASS、exit 0 passed、退出 0 通过、10 passed、passed: 10、nonzero passed、0.5 passed、005 passed 照常 True
+# （负向核对：_ZERO_NUM 退回单个 0 且不认 zero，00 passed、zero passed、tests passed: 00、00/10 tests passed、passed: zero 必红；
+#   把 0+ 写成 0\d* 或去掉 \b，nonzero passed、0.5 passed、10 passed 正例必红）
+FTZ_NEG=(
+  '00 passed' '000 passed' 'zero passed' 'Zero tests passed' 'ZERO passed' 'tests passed: 00' 'passed: 00' 'passed=00' 'tests passed: zero'
+  'passed: zero' '00/10 tests passed' 'zero/10 tests passed' '通过 00' '通过 zero' 'succeeded: 00' 'zero verified'
+)
+FTZ_POS=(
+  'rc=0 PASS' 'exit 0 passed' '退出 0 通过' '10 passed' 'passed: 10' 'nonzero passed' '0.5 passed' '1.0 passed' 'passed: 0.5'
+  '005 passed' 'passed: 005' '10/10 tests passed' '通过 10' 'tests passed: 10'
+)
+python3 - "$H" "${FTZ_POS[@]}" -- "${FTZ_NEG[@]}" <<'PYZ'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+args = sys.argv[2:]
+i = args.index("--")
+pos, neg = args[:i], args[i + 1:]
+bad = [s for s in pos if not fulltest.line_proves_pass(s)] + [s for s in neg if fulltest.line_proves_pass(s)]
+if bad:
+    raise SystemExit("line_proves_pass 判错：%r" % bad)
+PYZ
+tz_lp=$?
+tz_bad=""
+# 端到端：零通过计数写成证据正文或 verdict 断言行，fac fulltest check 降 INCONCLUSIVE、退非 0 并点名；正数/退出码 0 照旧 VERIFIED
+for body in 'tests passed: 00' 'zero passed' '00/10 tests passed' 'passed: zero'; do
+  printf '%s\n' "$body" > "$FTT1/cli_exec-pay-test.txt"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; tz_a=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$tz_a" -ne 0 ] || tz_bad="$tz_bad [证据-:$body rc=$tz_a]"; done
+for body in 'rc=0 PASS' 'exit 0 passed' '10 passed' 'passed: 10' 'nonzero passed'; do
+  printf '%s\n' "$body" > "$FTT1/cli_exec-pay-test.txt"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; tz_a=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$tz_a" = 0 ] || tz_bad="$tz_bad [证据+:$body rc=$tz_a]"; done
+rm -f "$FTT1/cli_exec-pay-test.txt"; printf '证据\n' > "$FTT1/1.txt"
+for line in 'tests passed: 00' 'zero passed' '00/10 tests passed' 'passed: zero'; do
+  printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\ncli_exec：%s\n' "$line" > "$FTT1/verdict"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; tz_c=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$tz_c" -ne 0 ] || tz_bad="$tz_bad [verdict-:$line rc=$tz_c]"; done
+for line in 'rc=0 PASS' 'exit 0 passed' '10 passed' 'passed: 10'; do
+  printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\ncli_exec：%s\n' "$line" > "$FTT1/verdict"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; tz_c=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$tz_c" = 0 ] || tz_bad="$tz_bad [verdict+:$line rc=$tz_c]"; done
+printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FTT1/verdict"; rm -f "$FTT1/1.txt"
+[ -z "$tz_bad" ] && [ "$tz_lp" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--验收F2 bad=$tz_bad line_proves_pass=$tz_lp--"; printf '%s\n' "$o"; }
+ok "验收F2 零通过按数值认：00 passed、zero passed、tests passed: 00、passed: zero、00/10 tests passed、通过 00 判 False，写成证据正文或 verdict 行 fac fulltest check 降 INCONCLUSIVE；rc=0 PASS、exit 0 passed、退出 0 通过、10 passed、passed: 10、nonzero passed、0.5 passed 照常 True/VERIFIED" $r
 # 返工第 2 轮：scripts/fulltest.py 的可执行位（100755）不能丢，不经 python3 直接跑 --help 退 0
 "$FTMW" --help > "$T/ft-help.out" 2>&1; t1_x=$?
 [ -x "$FTMW" ] && [ "$t1_x" = 0 ] && has "$(cat "$T/ft-help.out")" 'check'; t1_y=$?

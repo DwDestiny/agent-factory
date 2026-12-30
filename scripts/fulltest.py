@@ -924,18 +924,20 @@ def _clean_line_for_verdict(line):
 
 # 终端颜色/光标转义：ESC [ 参数(数字;) 中间字节 终结字节；ESC 用 chr(27) 拼，不在源码里写转义序列
 ANSI_RE = re.compile(chr(27) + r"\[[0-9;?]*[ -/]*[@-~]")
+# 零的写法：按数值零认——前导零 00/000 也是零（0.5、10、1.0、005 不是），英文整词 zero 不分大小写（nonzero 不算）
+_ZERO_NUM = r"(?:(?<![\d.])0+|\bzero\b)"
 # #238 返工：零通过/零成功计数（0 passed、0 项通过、Tests: 0 failed, 0 passed）算否定；
 # 但紧跟在退出码前导（rc= / exit / 退出 / exit_code=）后的 0 是退出码（rc=0 PASS、exit 0 passed、退出 0 通过），不能当零通过计数
-_ZERO_PASS_RE = re.compile(r"(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:tests?\s+)?(?:passed|succeeded|verified|通过|跑通|成功)(?![A-Za-z_\u4e00-\u9fff])", re.IGNORECASE)
+_ZERO_PASS_RE = re.compile(_ZERO_NUM + r"\s*(?:个|条|处|项|次)?\s*(?:tests?\s+)?(?:passed|succeeded|verified|通过|跑通|成功)(?![A-Za-z_\u4e00-\u9fff])", re.IGNORECASE)
 _EXIT_ZERO_BEFORE_RE = re.compile(r"(?:rc\s*[=:：]?\s*|exit[\s:=：]*|退出[\s:=：]*|(?:exit|return)[_ ]?code[\"']?\s*[:=]\s*[\"']?)\s*$", re.IGNORECASE)
 # v0.16 发版前体验 T02：零分子分数（0/10 tests passed）和后置零计数（tests passed: 0、通过 0、成功 0）也算零通过；
 # 10 passed、passed: 10、rc=0 PASS、exit 0 passed、退出 0 通过 照常是退出码 0/正数，不算
-_ZERO_FRAC_RE = re.compile(r"(?<![\d.])0\s*/\s*[1-9]\d*(?!\d)")
-_ZERO_POST_RE = re.compile(r"(?:tests?\s+)?(?:passed|succeeded|verified|通过|跑通|成功)\s*[:=：]?\s*0(?![\d.])", re.IGNORECASE)
+_ZERO_FRAC_RE = re.compile(_ZERO_NUM + r"\s*/\s*[1-9]\d*(?!\d)", re.IGNORECASE)
+_ZERO_POST_RE = re.compile(r"(?:tests?\s+)?(?:passed|succeeded|verified|通过|跑通|成功)\s*[:=：]?\s*" + _ZERO_NUM + r"(?![\d.])", re.IGNORECASE)
 
 
 def _zero_pass_count(line):
-    """行里有没有不是退出码的零通过/零成功计数（0 passed、0 项通过、0/10 passed、passed: 0）。"""
+    """行里有没有不是退出码的零通过/零成功计数（0 passed、0 项通过、0/10 passed、passed: 0；00 passed、zero passed、passed: 00 同算）。"""
     if _ZERO_FRAC_RE.search(line) or _ZERO_POST_RE.search(line):
         return True
     for m in _ZERO_PASS_RE.finditer(line):
@@ -948,7 +950,8 @@ def line_proves_pass(line):
     """一行算不算「这条断言真跑过、且过了」的记录。verdict 里的断言行和证据文件的正文行都只走这一个判法。
     否定优先：带 跳过/未跑/失败/非 0 退出码/"ok": false 这类词的，同一行里写了「过」也不算；
     先剔掉明确无错/非结论片段（"error": null、0 报错、0 failed、失败回滚 等功能名），再判否定与正向；
-    零通过/零成功计数（0 passed、0 项通过、0/10 passed、passed: 0）也算否定，但退出码 0 紧跟正向词（rc=0 PASS、exit 0 passed、退出 0 通过）不算；
+    零通过/零成功计数（0 passed、0 项通过、0/10 passed、passed: 0；前导零 00 passed、passed: 00 和英文 zero passed、passed: zero 同算）也算否定，
+    但退出码 0 紧跟正向词（rc=0 PASS、exit 0 passed、退出 0 通过）不算；
     同行混着 PASS/exit 0 的终结否定词（NOT_VERIFIED、INCONCLUSIVE、BLOCKED、判不了、not passed、exit code 1）照样不算，终端颜色转义先剥掉再判；
     正向只认机器记录（rc=0、exit 0/EXIT:0/exit=0、退出 0、"ok": true、整词的 PASS/VERIFIED），
     或前后都不贴汉字的中文状态词（cli_exec：过，退出 0 的「过」前面是冒号、后面是逗号；视觉证据核验通过：…）。
