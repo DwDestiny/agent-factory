@@ -1213,6 +1213,8 @@ RY="$T/rdy"; git init -q --bare "$T/rdy.git"; git clone -q "$T/rdy.git" "$RY" 2>
   printf -- '---\nname: verify-rdy\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-rdy/SKILL.md
   printf '# 功能地图\n- [流程](flow.md)\n' > .agents/skills/verify-rdy/features/README.md
   printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-rdy/features/flow.md
+  # 有真技能目录就得有 .claude/.agent 的相对软链（skill_links_check 这块 fail-closed，缺了 fac ready 先拦软链）；这条验的不是软链，夹具补齐
+  mkdir -p .claude/skills .agent/skills; ln -s ../../.agents/skills/verify-rdy .claude/skills/verify-rdy; ln -s ../../.agents/skills/verify-rdy .agent/skills/verify-rdy
   git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
   mkdir -p .factory; printf '| 版本 | 状态 |\n|---|---|\n| 0.15 | 在做 |\n' > .factory/versions.md
   git worktree add -q -b hotfix "$RY-hf" HEAD && cd "$RY-hf" && perl -pi -e 's/0\.15\.0/0.14.1/g' SKILL.md package.json && git commit -qam 'hotfix 0.14.1' )

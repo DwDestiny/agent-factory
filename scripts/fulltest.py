@@ -914,7 +914,7 @@ LINE_BENIGN_RES = [
 
 
 def _clean_line_for_verdict(line):
-    """line_proves_pass 的待判副本：先剥掉终端颜色转义（\x1b[32mrc=0\x1b[0m 不剥会把 rc=0 拆散），
+    """line_proves_pass 的待判副本：先剥掉终端颜色转义（绿色 rc=0 这类被 ESC 序列包着的记录，不剥会把 rc=0 拆散），
     再剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
     line = ANSI_RE.sub("", line)
     for pat in LINE_BENIGN_RES:
@@ -922,8 +922,8 @@ def _clean_line_for_verdict(line):
     return line
 
 
-# 终端颜色/光标转义：ESC [ 参数(python 里数字;?) 中间字节 终结字节
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+# 终端颜色/光标转义：ESC [ 参数(数字;) 中间字节 终结字节；ESC 用 chr(27) 拼，不在源码里写转义序列
+ANSI_RE = re.compile(chr(27) + r"\[[0-9;?]*[ -/]*[@-~]")
 # #238 返工：零通过/零成功计数（0 passed、0 项通过、Tests: 0 failed, 0 passed）算否定；
 # 但紧跟在退出码前导（rc= / exit / 退出 / exit_code=）后的 0 是退出码（rc=0 PASS、exit 0 passed、退出 0 通过），不能当零通过计数
 _ZERO_PASS_RE = re.compile(r"(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:tests?\s+)?(?:passed|succeeded|verified|通过|跑通|成功)(?![A-Za-z_\u4e00-\u9fff])", re.IGNORECASE)

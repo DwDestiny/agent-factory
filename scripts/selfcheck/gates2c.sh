@@ -260,6 +260,8 @@ printf -- '---\nname: verify-ft\ndescription: d\n---\n## 启动\nx\n## 体检\nx
 printf '# 功能地图\n- [流程](flow.md)\n- [别的](other.md)\n' > .agents/skills/verify-ft/features/README.md
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/flow.md
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/other.md
+# 有真技能目录就得有 .claude/.agent 的相对软链（skill_links_check 这块 fail-closed，缺了 fac ready 先拦软链）；这条验的不是软链，夹具补齐
+mkdir -p .claude/skills .agent/skills; ln -s ../../.agents/skills/verify-ft .claude/skills/verify-ft; ln -s ../../.agents/skills/verify-ft .agent/skills/verify-ft
 git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 legacy_start_ready local
 
@@ -915,6 +917,8 @@ mkdir -p .agents/skills/verify-ft/features
 printf -- '---\nname: verify-ft\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-ft/SKILL.md
 printf '# 功能地图\n- [流程](flow.md)\n' > .agents/skills/verify-ft/features/README.md
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/flow.md
+# 有真技能目录就得有 .claude/.agent 的相对软链（skill_links_check 这块 fail-closed，缺了 fac ready 先拦软链）；这条验的不是软链，夹具补齐
+mkdir -p .claude/skills .agent/skills; ln -s ../../.agents/skills/verify-ft .claude/skills/verify-ft; ln -s ../../.agents/skills/verify-ft .agent/skills/verify-ft
 git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 mkdir -p .factory _tmp/factory/rel .factory/trial
 legacy_start_ready local

@@ -346,6 +346,8 @@ mkdir -p .agents/skills/verify-ftb/features
 printf -- '---\nname: verify-ftb\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-ftb/SKILL.md
 printf '# 功能地图\n- [流程](flow.md)\n' > .agents/skills/verify-ftb/features/README.md
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ftb/features/flow.md
+# 有真技能目录就得有 .claude/.agent 的相对软链（skill_links_check 现在这块 fail-closed，缺了 fac ready 先拦软链，走不到版本闸）；这条验的是版本闸，夹具补齐
+mkdir -p .claude/skills .agent/skills; ln -s ../../.agents/skills/verify-ftb .claude/skills/verify-ftb; ln -s ../../.agents/skills/verify-ftb .agent/skills/verify-ftb
 git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 mkdir -p .factory _tmp/factory/rel
 printf '| 版本 | 状态 |\n|---|---|\n| 0.12 | 在做 |\n' > .factory/versions.md
