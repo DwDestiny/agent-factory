@@ -521,26 +521,31 @@ outrel=$(q "$ROUT")
 kit=$(q "$KIT")
 home=\"\${HOME:-}\"
 { [ -n \"\$home\" ] && [ \"\$home\" != / ]; } || { echo '远程没有 Node：家目录说不清' >&2; exit 3; }
+# 工具目录只有这一条路：kit 在就用 kit 那份 fac_tools_dir 读原始值（环境变量、远端 ~/.config/factory/config、缺省 ~/fac/tools 都认），不在就照同样次序自己读；
+# 读到的原始值不问来路都过下面同一道守卫再补 PATH。不调 fac_path cli：它不守卫，家目录、/、.. 段、相对路径都照单放开
 if [ -n \"\$kit\" ] && [ -f \"\$home/\$kit/fac-path.sh\" ] && [ ! -L \"\$home/\$kit/fac-path.sh\" ]; then
   . \"\$home/\$kit/fac-path.sh\" 2>/dev/null || :
-  fac_path cli 2>/dev/null || :
-else
-  case \":\${PATH:-}:\" in *\":\$home/.local/bin:\"*) ;; *) PATH=\"\$home/.local/bin\${PATH:+:\$PATH}\";; esac
-  _ftd=\"\${FAC_TOOLS_DIR:-\$home/fac/tools}\"
-  case \"\$_ftd\" in \"~\") _ftd=\"\$home\";; \"~/\"*) _ftd=\"\$home/\${_ftd#\\~/}\";; esac
-  while :; do case \"\$_ftd\" in *//*) _ftd=\"\${_ftd%%//*}/\${_ftd#*//}\" ;; *) break ;; esac; done
-  _ftd=\"\${_ftd%/}\"
-  _fh=\"\$home\"; while :; do case \"\$_fh\" in *//*) _fh=\"\${_fh%%//*}/\${_fh#*//}\" ;; *) break ;; esac; done; _fh=\"\${_fh%/}\"
-  case \"\$_ftd\" in \"\"|\"/\"|\"\$_fh\") _ftd=\"\";; /*) ;; *) _ftd=\"\";; esac
-  case \"/\$_ftd/\" in */../*|*/./*) _ftd=\"\";; esac
-  if [ -n \"\$_ftd\" ]; then
+  fac_tools_dir 2>/dev/null || :
+fi
+_ftd=\"\${FAC_TOOLS_DIR:-}\"
+if [ -z \"\$_ftd\" ] && [ -f \"\$home/.config/factory/config\" ]; then
+  _ftd=\"\$(sed -n 's/^FAC_TOOLS_DIR=//p' \"\$home/.config/factory/config\" 2>/dev/null | sed -n 1p | sed 's/[[:space:]]*#.*//; s/[[:space:]]*\$//')\"
+fi
+[ -n \"\$_ftd\" ] || _ftd=\"\$home/fac/tools\"
+case \"\$_ftd\" in \"~\") _ftd=\"\$home\";; \"~/\"*) _ftd=\"\$home/\${_ftd#\\~/}\";; esac
+while :; do case \"\$_ftd\" in *//*) _ftd=\"\${_ftd%%//*}/\${_ftd#*//}\" ;; *) break ;; esac; done
+_ftd=\"\${_ftd%/}\"
+_fh=\"\$home\"; while :; do case \"\$_fh\" in *//*) _fh=\"\${_fh%%//*}/\${_fh#*//}\" ;; *) break ;; esac; done; _fh=\"\${_fh%/}\"
+case \"\$_ftd\" in \"\"|\"/\"|\"\$_fh\") _ftd=\"\";; /*) ;; *) _ftd=\"\";; esac
+case \"/\$_ftd/\" in */../*|*/./*) _ftd=\"\";; esac
+PATH=\"\$home/.local/bin\${PATH:+:\$PATH}\"
+if [ -n \"\$_ftd\" ]; then
   for _td in \"\$_ftd\"/*/bin; do
     [ -d \"\$_td\" ] || continue
-    case \":\${PATH:-}:\" in *\":\$_td:\"*) ;; *) PATH=\"\$_td\${PATH:+:\$PATH}\";; esac
+    PATH=\"\$_td\${PATH:+:\$PATH}\"
   done
-  fi
-  export PATH
 fi
+export PATH
 best=\"\"; bestmaj=-1; bestmin=-1; bestpat=-1; bestver=\"\"
 try_node() {
   local c=\"\$1\" v n maj rest min rest2 pat
@@ -785,16 +790,12 @@ home="${HOME:-}"
 if [ -z "$home" ] || [ "$home" = / ]; then echo "远程依赖：家目录说不清，跳过" >&2; exit 0; fi
 tools_resolve
 tools_guard "deps/$REPO_KEY" dir || { echo "远程依赖：拒绝准备共享缓存：$TOOLS_GUARD_WHY" >&2; exit 3; }
-if command -v fac_path >/dev/null 2>&1; then
-  fac_path cli 2>/dev/null || :
-else
-  case ":${PATH:-}:" in *":$home/.local/bin:"*) ;; *) PATH="$home/.local/bin${PATH:+:$PATH}";; esac
-  for _td in "$TOOLS_DIR"/*/bin; do
-    [ -d "$_td" ] || continue
-    case ":${PATH:-}:" in *":$_td:"*) ;; *) PATH="$_td${PATH:+:$PATH}";; esac
-  done
-  export PATH
-fi
+PATH="$home/.local/bin${PATH:+:$PATH}"   # 上面 tools_guard 核过的 $TOOLS_DIR 直接用；不再调 fac_path cli（它重读没守卫的 FAC_TOOLS_DIR）
+for _td in "$TOOLS_DIR"/*/bin; do
+  [ -d "$_td" ] || continue
+  PATH="$_td${PATH:+:$PATH}"
+done
+export PATH
 depsroot="$TOOLS_DIR/deps/$REPO_KEY"
 rw="$home/$RW"
 outdir="$home/$ROUT"

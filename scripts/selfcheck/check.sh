@@ -2317,6 +2317,43 @@ dd_log="$(cat "$DD_REMOTE/node-path.log" 2>/dev/null || :)"
 case "$dd_log" in *:) dd_r=1;; esac
 [ "$dd_r" = 0 ] || { echo "--dd rel/slash/dotdot/home/home2/slash3/relpath/empty--"; for dd_t in rel slash dotdot home home2 slash3 relpath empty; do echo "== $dd_t"; tail -4 "$T/dd_$dd_t" 2>/dev/null; done; echo "node-bin=$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null) path=$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)"; }
 ok "纵深防御：远端 FAC_TOOLS_DIR 相对路径、/、家目录或含 .. 段均不放开，\$HOME// 与 /// 重复斜杠折叠归一后同样拒绝、不执行其中的 node，相对 PATH 节点不入 node-bin，空 PATH 兜底拼接无尾冒号" "$dd_r"
+# ── 纵深防御（正常 kit 路径）：kit 的 fac-path.sh 真在（FAC_ENGINE=zcode，push 上去的）时 FAC_TOOLS_DIR 照样过同一道守卫，不再经 fac_path cli 绕过 ──
+dk_r=0
+[ -f "$DD_REMOTE/fac/kit/zcode/fac-path.sh" ] && [ ! -L "$DD_REMOTE/fac/kit/zcode/fac-path.sh" ] || dk_r=1   # 前提：下面走的确实是正常 kit 路径
+mkdir -p "$DD_REMOTE/goodtools/nv/bin"
+cat > "$DD_REMOTE/goodtools/nv/bin/node" <<'EDKGOOD'
+#!/bin/sh
+printf 'ran\n' > "$HOME/good-node-ran"
+echo v98.9.0
+EDKGOOD
+chmod +x "$DD_REMOTE/goodtools/nv/bin/node"
+# FAC_ENGINE=zcode：kit 在，remote_node_select 读完 fac_tools_dir 仍要过守卫；prepare 后续步骤失败不影响已写出的 node-bin
+dk_prep() { local tag="$1"; shift; rm -f "$DD_REMOTE/fac/out/dpj/node-bin" "$DD_REMOTE/node-path.log" "$DD_REMOTE/home-node-ran" "$DD_REMOTE/evil-node-ran" "$DD_REMOTE/rel-node-ran" "$DD_REMOTE/good-node-ran"; DP_ENV prepare FAC_NODE_MIN=98 FAC_REMOTE_DEPS=off FAC_ENGINE=zcode "$@" > "$T/dk_$tag" 2>&1; }
+dk_bin() { cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null; }
+dk_log() { cat "$DD_REMOTE/node-path.log" 2>/dev/null; }
+dk_deny() {   # dk_deny <标签>：node-bin 仍是 ~/.local/bin、PATH 只有 ~/.local/bin 与受限系统目录（无尾冒号）、三个诱饵 node 一个都没执行
+  [ "$(dk_bin)" = "$dd_want" ] && [ "$(dk_log)" = "$dd_path" ] || dk_r=1
+  case "$(dk_log)" in *:) dk_r=1;; esac
+  [ ! -e "$DD_REMOTE/home-node-ran" ] && [ ! -e "$DD_REMOTE/evil-node-ran" ] && [ ! -e "$DD_REMOTE/rel-node-ran" ] && [ ! -e "$DD_REMOTE/good-node-ran" ] || dk_r=1
+}
+dk_prep home FAC_TOOLS_DIR="$DD_REMOTE"; dk_deny home
+dk_prep home2 FAC_TOOLS_DIR="$DD_REMOTE//"; dk_deny home2
+dk_prep tilde FAC_TOOLS_DIR='~'; dk_deny tilde
+dk_prep slash FAC_TOOLS_DIR=/; dk_deny slash
+dk_prep slash3 FAC_TOOLS_DIR=///; dk_deny slash3
+dk_prep dotdot FAC_TOOLS_DIR="$DD_REMOTE/../evil"; dk_deny dotdot
+dk_prep rel FAC_TOOLS_DIR=reltools; dk_deny rel
+# 正向：合法工具目录的 */bin 与 ~/.local/bin 照常识别（工具目录的 v98.9 高于 ~/.local/bin 的 v98.5，写进 node-bin）
+dk_good="$DD_REMOTE/goodtools/nv/bin"
+dk_prep good FAC_TOOLS_DIR="$DD_REMOTE/goodtools"
+[ "$(dk_bin)" = "$dk_good" ] && [ -e "$DD_REMOTE/good-node-ran" ] && [ "$(dk_log)" = "$dk_good:$dd_path" ]; dk_g=$?
+[ "$dk_g" = 0 ] || dk_r=1
+# 空 PATH：正常 kit 路径下同样只靠 ~/.local/bin 兜底、无尾冒号，家目录工具不放开
+dk_prep empty FAC_TOOLS_DIR="$DD_REMOTE" DP_SYSBIN="$DD_DECODE"
+[ "$(dk_bin)" = "$dd_want" ] && [ "$(dk_log)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/home-node-ran" ] || dk_r=1
+case "$(dk_log)" in *:) dk_r=1;; esac
+[ "$dk_r" = 0 ] || { echo "--dk kit 路径--"; for dk_t in home home2 tilde slash slash3 dotdot rel good empty; do echo "== $dk_t"; tail -4 "$T/dk_$dk_t" 2>/dev/null; done; echo "node-bin=$(dk_bin) path=$(dk_log)"; }
+ok "纵深防御（正常 kit 路径）：kit 的 fac-path.sh 在时 FAC_TOOLS_DIR 为家目录、\$HOME//、~、/、///、含 .. 段、相对路径照样拒绝、不执行其中的 node；合法工具目录的 */bin 与 ~/.local/bin 照常识别；空 PATH 无尾冒号" "$dk_r"
 if [ -d "$DPH/rh/fac/tools" ]; then chmod -R u+w "$DPH/rh/fac/tools" 2>/dev/null || :; fi
 
 # 自检临时目录里有只读缓存目录：收尾前补回写权限，方便自检自己的临时目录清理（生产共享缓存仍是只读）
