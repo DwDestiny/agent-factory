@@ -512,11 +512,18 @@ def _match_down_stream(lines):
         if _HTTP_404_CTX_RE.search(line) and _MODEL_WORD_RE.search(line) and _NOT_FOUND_WORD_RE.search(line):
             return line
         if _HTTP_404_HEADER_RE.search(line):
+            is_http_resp = bool(re.match(r"(?i)^HTTP(?:/\d(?:\.\d)?)?\s+404\b", _TS_PREFIX_RE.sub("", line).lstrip()))
             in_json = "{" in line
-            for j in range(i + 1, min(n, i + 7)):
+            blank_skipped = False
+            for j in range(i + 1, min(n, i + 8)):
                 nxt_raw = lines[j]
                 nxt = nxt_raw.strip()
-                if not nxt or _is_noise_line(nxt_raw):
+                if not nxt:
+                    if is_http_resp and not in_json and not blank_skipped and j + 1 < n and lines[j + 1].lstrip().startswith("{"):
+                        blank_skipped = True
+                        continue
+                    break
+                if _is_noise_line(nxt_raw):
                     break
                 if "{" in nxt:
                     in_json = True
