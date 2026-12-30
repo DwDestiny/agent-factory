@@ -94,8 +94,9 @@ connect_channel() {
   SSHB=(-o BatchMode=yes -o ConnectTimeout=6)
   SSHB+=($SSHX); export RSYNC_RSH="ssh ${SSHB[*]}" GIT_SSH_COMMAND="ssh ${SSHB[*]}"   # 选项按空白拆；rsync、git 靠 stdin/stdout 传数据，不带 -n
   SSHOPTS=(-n "${SSHB[@]}")
+  SSHSTDIN=(-T "${SSHB[@]}")
 }
-SSHB=(-o BatchMode=yes -o ConnectTimeout=6); SSHOPTS=(-n "${SSHB[@]}")
+SSHB=(-o BatchMode=yes -o ConnectTimeout=6); SSHOPTS=(-n "${SSHB[@]}"); SSHSTDIN=(-T "${SSHB[@]}")
 if [ -n "${FAC_PLACE_CONNECT:-}" ]; then connect_channel || exit 1; fi
 # 删、拷回本机这一侧也走和 fac 同一个边界闸（scripts/placing.py guard）：只碰本项目 _tmp/.factory 或工厂远程目录，在用、看不清、软链接的不动
 guard_local() { local op="$1" path="$2"; shift 2; python3 "$HERE/../placing.py" guard --root "${FAC_PROJECT_ROOT:-$WT}" --op "$op" --path "$path" "$@" 2>&1; }
@@ -288,18 +289,19 @@ mux_clean_sock() {
   rm -f -- "$p" || { echo "ssh 本机复用套接字清理失败：$p" >&2; return 1; }
 }
 mux_err_tmp() { mktemp "${TMPDIR:-/tmp}/fac-mux-err.XXXXXX" 2>/dev/null || mktemp /tmp/fac-mux-err.XXXXXX 2>/dev/null; }
-rsh_t() {   # rsh_t <秒> <脚本>：这条远程命令自己的上限；stdout 原样透传，stderr 落受控临时文件，只有本机 mux 故障才清掉坏套接字重试 1 次
-  local t="$1" script="$2" b64 rc errf retried
+rsh_t() {   # rsh_t <秒> <脚本>：这条远程命令自己的上限；脚本经 stdin 传 base64（不拼进 ssh 命令行，避开 Linux 128KB MAX_ARG_STRLEN）；stdout 原样透传，stderr 落受控临时文件，只有本机 mux 故障才清掉坏套接字重试 1 次
+  local t="$1" script="$2" b64 rc errf retried rcmd
   b64=$(printf '%s\n' "$script" | base64 | tr -d '\n')
+  rcmd="if [ \"\$(printf 'YQ==' | base64 -d 2>/dev/null)\" = a ]; then base64 -d; else base64 -D; fi | bash"
   errf="$(mux_err_tmp)" || errf=""
   if [ -z "$errf" ]; then
-    timeout "$t" ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash"
+    timeout "$t" ssh "${SSHSTDIN[@]}" "$H" "$rcmd" <<< "$b64"
     rc=$?
   else
     retried=0
     while :; do
       : > "$errf"
-      timeout "$t" ssh "${SSHOPTS[@]}" "$H" "(echo $b64 | base64 -d 2>/dev/null || echo $b64 | base64 -D) | bash" 2>"$errf"
+      timeout "$t" ssh "${SSHSTDIN[@]}" "$H" "$rcmd" <<< "$b64" 2>"$errf"
       rc=$?
       cat "$errf" >&2
       if [ "$rc" = 255 ] && [ "$retried" = 0 ] && mux_is_local_err "$errf"; then
@@ -316,7 +318,7 @@ rsh_t() {   # rsh_t <秒> <脚本>：这条远程命令自己的上限；stdout 
   case "$rc" in 124|255) echo "连不上：${t} 秒内没返回或 ssh 连接失败（退出 ${rc}）" >&2;; esac
   return "$rc"
 }
-rsh() { rsh_t "$T_SSH" "$1"; }   # 一条带 -n 的远程命令，到点算失败
+rsh() { rsh_t "$T_SSH" "$1"; }   # 一条经 stdin 传脚本的远程命令，到点算失败
 # 复用主连接（ssh 配置里有 ControlPath）的验活：-O check 只问本机的 socket，主连接底下的 TCP 断了它照样报活，后面每条 ssh 都卡在死连接上（真机出过）。
 # 所以先发一条带超时的真命令；不活就拆掉失效的旧主连接，并清掉本机留下的僵死坏套接字（插件通道再让它重备一次）重验，还不活就停下，远程那头什么都没动。
 alive() { local o; o="$(timeout "$T_ALIVE" ssh "${SSHOPTS[@]}" "$H" 'echo FAC-ALIVE-OK' 2>/dev/null | tr -d '\r\000')"; [ "$o" = FAC-ALIVE-OK ]; }
@@ -516,8 +518,22 @@ remote_node_select() {
   local script
   script="need=$(q "$need")
 outrel=$(q "$ROUT")
+kit=$(q "$KIT")
 home=\"\${HOME:-}\"
 { [ -n \"\$home\" ] && [ \"\$home\" != / ]; } || { echo '远程没有 Node：家目录说不清' >&2; exit 3; }
+if [ -n \"\$kit\" ] && [ -f \"\$home/\$kit/fac-path.sh\" ] && [ ! -L \"\$home/\$kit/fac-path.sh\" ]; then
+  . \"\$home/\$kit/fac-path.sh\" 2>/dev/null || :
+  fac_path cli 2>/dev/null || :
+else
+  case \":\${PATH:-}:\" in *\":\$home/.local/bin:\"*) ;; *) PATH=\"\$home/.local/bin:\${PATH:-}\";; esac
+  _ftd=\"\${FAC_TOOLS_DIR:-\$home/fac/tools}\"
+  case \"\$_ftd\" in \"~\") _ftd=\"\$home\";; \"~/\"*) _ftd=\"\$home/\${_ftd#\\~/}\";; esac
+  for _td in \"\$_ftd\"/*/bin; do
+    [ -d \"\$_td\" ] || continue
+    case \":\${PATH:-}:\" in *\":\$_td:\"*) ;; *) PATH=\"\$_td:\${PATH:-}\";; esac
+  done
+  export PATH
+fi
 best=\"\"; bestmaj=-1; bestmin=-1; bestpat=-1; bestver=\"\"
 try_node() {
   local c=\"\$1\" v n maj rest min rest2 pat
@@ -761,6 +777,16 @@ home="${HOME:-}"
 if [ -z "$home" ] || [ "$home" = / ]; then echo "远程依赖：家目录说不清，跳过" >&2; exit 0; fi
 tools_resolve
 tools_guard "deps/$REPO_KEY" dir || { echo "远程依赖：拒绝准备共享缓存：$TOOLS_GUARD_WHY" >&2; exit 3; }
+if command -v fac_path >/dev/null 2>&1; then
+  fac_path cli 2>/dev/null || :
+else
+  case ":${PATH:-}:" in *":$home/.local/bin:"*) ;; *) PATH="$home/.local/bin:${PATH:-}";; esac
+  for _td in "$TOOLS_DIR"/*/bin; do
+    [ -d "$_td" ] || continue
+    case ":${PATH:-}:" in *":$_td:"*) ;; *) PATH="$_td:${PATH:-}";; esac
+  done
+  export PATH
+fi
 depsroot="$TOOLS_DIR/deps/$REPO_KEY"
 rw="$home/$RW"
 outdir="$home/$ROUT"

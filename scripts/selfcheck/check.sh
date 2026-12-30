@@ -2134,6 +2134,97 @@ PYNDP
 nd_probe=$?
 ok "#225 PROBE_SH 记录 node_ver（假 node 输出 v24.3.0）；PATH 里没有 node 时 node_ver 为空且探测照常成功不报错" $nd_probe
 
+# ── 远程依赖准备 PATH 对齐 fac_path cli：非交互 SSH 受限 PATH（不含 ~/.local/bin 与 FAC_TOOLS_DIR/*/bin）下识别 ~/.local/bin/npm、FAC_TOOLS_DIR/*/bin/pnpm 与 ~/.local/bin/node ──
+DP="$T/depspath"; DPH="$DP/rhome"; DPB="$DP/bin"; DPSYS="$DP/sysbin"
+mkdir -p "$DP/proj/subpkg" "$DP/proj/subpnpm" "$DPH/rh/.local/bin" "$DPH/rh/fac/tools/pnpm/bin" "$DPH/rh/random-bin" "$DPB" "$DPSYS"
+# 构造纯净受限系统 PATH（模拟非交互 SSH 的 /usr/bin:/bin，刻意不含 node/npm/pnpm/yarn）
+for dp_c in bash sh base64 git git-upload-pack git-receive-pack grep sed awk cat mkdir mv rm cp ln chmod dirname basename tr head tail readlink flock shasum python3 date env wc touch find; do
+  dp_p="$(command -v "$dp_c" 2>/dev/null || :)"
+  [ -n "$dp_p" ] && ln -sf "$dp_p" "$DPSYS/$dp_c"
+done
+cat > "$DPB/ssh" <<'PYDPSSH'
+#!/usr/bin/env python3
+import os, sys, subprocess
+args = sys.argv[1:]
+if '-G' in args:
+    print('controlpath none'); sys.exit(0)
+if '-O' in args:
+    sys.exit(0)
+takes = {'-o','-p','-l','-i','-F','-S','-L','-R','-D','-J','-W','-b','-c','-m','-E','-e','-I','-Q','-w'}
+i = 0; host = None; no_stdin = False
+while i < len(args):
+    a = args[i]
+    if a == '-n':
+        no_stdin = True; i += 1; continue
+    if a in takes:
+        i += 2; continue
+    if a.startswith('-'):
+        i += 1; continue
+    host = a; i += 1; break
+cmd = args[i:]
+home = os.path.join(os.environ['DP_HOME'], host)
+os.makedirs(home, exist_ok=True)
+env = dict(os.environ)
+env['HOME'] = home
+env['PATH'] = os.environ['DP_SYSBIN']   # 严格受限 PATH：不含 ~/.local/bin 也不含 FAC_TOOLS_DIR/*/bin
+if not cmd:
+    sys.exit(0)
+si = subprocess.DEVNULL if no_stdin else None
+if len(cmd) == 1:
+    r = subprocess.run(['bash', '-c', cmd[0]], cwd=home, env=env, stdin=si)
+else:
+    r = subprocess.run(cmd, cwd=home, env=env, stdin=si)
+sys.exit(r.returncode)
+PYDPSSH
+cp "$RR/bin/rsync" "$DPB/rsync"
+chmod +x "$DPB/ssh" "$DPB/rsync"
+git init -q -b main "$DP/proj"; git -C "$DP/proj" config user.name t; git -C "$DP/proj" config user.email t@e
+printf '_tmp/\n' > "$DP/proj/.gitignore"
+printf '{"name":"subpkg"}\n' > "$DP/proj/subpkg/package.json"
+printf '{"lockfileVersion":3,"fixture":"dp-local-npm"}\n' > "$DP/proj/subpkg/package-lock.json"
+printf '{"name":"subpnpm"}\n' > "$DP/proj/subpnpm/package.json"
+printf 'lockfileVersion: 9.0\n# dp-tools-pnpm\n' > "$DP/proj/subpnpm/pnpm-lock.yaml"
+git -C "$DP/proj" add -A; git -C "$DP/proj" commit -qm dpinit
+DPWT="$DP/proj/_tmp/wt-dp"; git -C "$DP/proj" worktree add -q -b dpw "$DPWT"
+mkdir -p "$DP/proj/_tmp/factory/dpj/out-zcode"
+printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$DP/proj/_tmp/factory/dpj/brief.md"
+printf '#!/bin/sh\nexit 0\n' > "$DPH/rh/.local/bin/zcode"; chmod +x "$DPH/rh/.local/bin/zcode"
+cat > "$DPH/rh/.local/bin/npm" <<'EDPNPM'
+#!/usr/bin/env bash
+[ "${1:-}" = ci ] || exit 1
+mkdir -p node_modules/from_local_bin && printf 'local-npm-ok\n' > node_modules/from_local_bin/ok
+exit 0
+EDPNPM
+cat > "$DPH/rh/fac/tools/pnpm/bin/pnpm" <<'EDPPNPM'
+#!/usr/bin/env bash
+[ "${1:-}" = install ] || exit 1
+mkdir -p node_modules/from_tools_dir && printf 'tools-pnpm-ok\n' > node_modules/from_tools_dir/ok
+exit 0
+EDPPNPM
+printf '#!/bin/sh\necho v98.5.0\n' > "$DPH/rh/.local/bin/node"
+chmod +x "$DPH/rh/.local/bin/npm" "$DPH/rh/fac/tools/pnpm/bin/pnpm" "$DPH/rh/.local/bin/node"
+DP_ENV() { local act="$1"; shift; env PATH="$DPB:$PATH" DP_HOME="$DPH" RR_HOME="$DPH" DP_SYSBIN="$DPSYS" FAC_HOST=rh FAC_JOB=dpj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$DPWT" FAC_BRIEF="$DP/proj/_tmp/factory/dpj/brief.md" FAC_OUT="$DP/proj/_tmp/factory/dpj/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$DP/proj" FAC_PROJECT=dpproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+DP_ENV push FAC_REMOTE_DEPS=off > "$T/dppush" 2>&1; dp_push=$?
+rm -rf "$DPH/rh/fac/work/dpj"; git clone -q "$DPH/rh/fac/dpproj.git" "$DPH/rh/fac/work/dpj" -b dpw 2>/dev/null
+# 正向 1：受限 PATH 下 deps_script_body 自动识别 ~/.local/bin/npm（含 kit/fac-path.sh 路径）并构建子目录共享缓存，不再误报“远程没有 npm”/exit 4
+DP_ENV prepare FAC_REMOTE_DEPS=node:subpkg/package-lock.json > "$T/dpprep1" 2>&1; dp_p1=$?
+[ "$dp_p1" = 0 ] && [ -L "$DPH/rh/fac/work/dpj/subpkg/node_modules" ] && grep -qx 'local-npm-ok' "$DPH/rh/fac/work/dpj/subpkg/node_modules/from_local_bin/ok" 2>/dev/null && ! grep -q '远程没有 npm' "$T/dpprep1"; dp_a=$?
+# 正向 2：受限 PATH 下 deps_script_body 自动识别 FAC_TOOLS_DIR/*/bin/pnpm 并构建子目录共享缓存
+DP_ENV prepare FAC_REMOTE_DEPS=node:subpnpm/pnpm-lock.yaml > "$T/dpprep2" 2>&1; dp_p2=$?
+[ "$dp_p2" = 0 ] && [ -L "$DPH/rh/fac/work/dpj/subpnpm/node_modules" ] && grep -qx 'tools-pnpm-ok' "$DPH/rh/fac/work/dpj/subpnpm/node_modules/from_tools_dir/ok" 2>/dev/null && ! grep -q '远程没有 pnpm' "$T/dpprep2"; dp_b=$?
+# 正向 3：受限 PATH 下 remote_node_select 同样识别 ~/.local/bin/node（v98.5.0）并写入 node-bin
+DP_ENV prepare FAC_NODE_MIN=98 FAC_REMOTE_DEPS=off > "$T/dpprep3" 2>&1; dp_p3=$?
+[ "$dp_p3" = 0 ] && [ "$(cat "$DPH/rh/fac/out/dpj/node-bin" 2>/dev/null)" = "$DPH/rh/.local/bin" ]; dp_c=$?
+# 负向 4：npm 放在越权随机目录（不在 ~/.local/bin 也不在 FAC_TOOLS_DIR/*/bin）时严格不放开，缓存未命中按缺必填子目录依赖退出非 0
+mv "$DPH/rh/.local/bin/npm" "$DPH/rh/random-bin/npm"
+printf '{"lockfileVersion":3,"fixture":"dp-local-npm-miss"}\n' > "$DPWT/subpkg/package-lock.json"
+DP_ENV prepare FAC_REMOTE_DEPS=node:subpkg/package-lock.json > "$T/dpprep4" 2>&1; dp_p4=$?
+[ "$dp_p4" != 0 ] && grep -q '远程没有 npm' "$T/dpprep4" && grep -q '缺少必填子目录依赖缓存' "$T/dpprep4"; dp_d=$?
+[ "$dp_push$dp_a$dp_b$dp_c$dp_d" = 00000 ]; dp_r=$?
+[ "$dp_r" = 0 ] || { echo "--dp push=$dp_push p=$dp_p1/$dp_p2/$dp_p3/$dp_p4 abcd=$dp_a$dp_b$dp_c$dp_d--"; tail -8 "$T/dppush" "$T/dpprep1" "$T/dpprep2" "$T/dpprep3" "$T/dpprep4" 2>/dev/null; }
+ok "远程依赖准备 PATH 对齐 fac_path cli：受限 PATH 下识别 ~/.local/bin/npm、FAC_TOOLS_DIR/*/bin/pnpm 与 ~/.local/bin/node 不再误报“远程没有 npm”/exit 4；未授权随机目录严格不放开" "$dp_r"
+if [ -d "$DPH/rh/fac/tools" ]; then chmod -R u+w "$DPH/rh/fac/tools" 2>/dev/null || :; fi
+
 # 自检临时目录里有只读缓存目录：收尾前补回写权限，方便自检自己的临时目录清理（生产共享缓存仍是只读）
 if [ -d "$DEFAULT_TOOLS" ]; then chmod -R u+w "$DEFAULT_TOOLS" 2>/dev/null || :; fi
 if [ -d "$RRH/rh/custom-tools" ]; then chmod -R u+w "$RRH/rh/custom-tools" 2>/dev/null || :; fi
