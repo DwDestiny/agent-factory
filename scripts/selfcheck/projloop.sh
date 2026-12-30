@@ -630,3 +630,24 @@ FAC_PROJECT_ROOT="$T/n113/big" bash "$H/.factory/brief-check.sh" "$T/n113/ncothe
 [ $r = 0 ] || { echo "--n115-nc a=$a b=$b c=$c--"; for nm in ncchild nctrial ncanc ncnotdoc; do echo "# $nm rc=$(cat "$T/n115/$nm.rc")"; cut -c1-240 "$T/n115/$nm.out"; done; cut -c1-300 "$T/n113"/nctight*.err "$T/n113/ncother.err" 2>/dev/null; }
 ok "入队硬检查·新115/新113 没有判据节也照查：地盘含 CHANGELOG.md 或 .factory/trial/、正文引用没合入或不存在的提交、无判据节 → 退 2 并指路；祖先提交与不沾发版文档放行；无判据节而主桶余 400 B 时退 0 且 stderr 照样提醒，余量够或地盘不沾主桶不提醒" $r
 
+# 19. 新115 认链接写法 /commit/<sha>（返工 F2）：以前正则只认「提交 <sha>」「commit <sha>」，CHANGELOG 常见的
+#     https://github.com/org/repo/commit/<sha> 提不到提交号、退 0 放行。现在没合入的子提交、仓库里没有的提交照拦，祖先提交放行；链接只在围栏代码块里不查。
+#     （负向核对见 A1 撤修：把 sha_re 的 [：:\s`/] 改回 [：:\s`]，urlchild/urlghost 红）
+n115brief "$N115W" "CHANGELOG.md" "见 https://github.com/org/repo/commit/$n115_csha 已修。" urlchild
+n115brief "$N115W" "CHANGELOG.md" "见 https://github.com/org/repo/commit/$n115_bsha 已修。" urlanc
+n115brief "$N115W" ".factory/trial/0.16.md" "见 https://github.com/org/repo/commit/deadbeefcafe1234 已修。" urlghost
+n115brief "$N115W" "CHANGELOG.md" "说明：
+\`\`\`
+https://github.com/org/repo/commit/$n115_csha
+\`\`\`
+完。" urlfenced
+for nm in urlchild urlanc urlghost urlfenced; do
+  (cd "$H" && bash .factory/brief-check.sh "$T/n115/$nm.md" testjob 作者) > "$T/n115/$nm.out" 2>&1; echo $? > "$T/n115/$nm.rc"
+done
+[ "$(cat "$T/n115/urlchild.rc")" = 2 ] && has "$(cat "$T/n115/urlchild.out")" "$n115_csha" && has "$(cat "$T/n115/urlchild.out")" '不在 HEAD 祖先链里' \
+  && has "$(cat "$T/n115/urlchild.out")" '先合入依赖提交或变基到含该提交的基线再入队' \
+  && [ "$(cat "$T/n115/urlghost.rc")" = 2 ] && has "$(cat "$T/n115/urlghost.out")" 'deadbeefcafe1234' && has "$(cat "$T/n115/urlghost.out")" '这个仓库里没有这个提交' \
+  && [ "$(cat "$T/n115/urlanc.rc")" = 0 ] && [ ! -s "$T/n115/urlanc.out" ] \
+  && [ "$(cat "$T/n115/urlfenced.rc")" = 0 ] && [ ! -s "$T/n115/urlfenced.out" ]; r=$?
+[ $r = 0 ] || { echo "--n115-url--"; for nm in urlchild urlanc urlghost urlfenced; do echo "# $nm rc=$(cat "$T/n115/$nm.rc")"; cut -c1-240 "$T/n115/$nm.out"; done; }
+ok "入队硬检查·新115 认链接写法 /commit/<sha>：没合入的子提交、仓库里没有的提交退 2 并指路；祖先提交放行；链接只在围栏代码块里不查" $r

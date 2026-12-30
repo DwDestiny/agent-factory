@@ -3,7 +3,7 @@
 # 拦截本仓历史高频返工项：判据缺箭头、判据依赖“作者报告”、判据用远端无分支的 origin/<branch> 两点 diff、改主桶文稿未写 gates_hard 复验、
 # 判据里 --only 引用了不存在的自检节名（新35）；判据节别名、→ 两侧空格容错与空判据拦截与 scripts/forms.py 同口径（新18/41/45）；
 # 判据调本仓脚本的样子和真实 CLI 对不上（新92）；时限不够跑点名的长自检节（新78）；发版活正文点名不存在的仓内路径（新68）；主桶余量不足只提醒不拦（新26）；
-# 发版/体验文档活正文引用的提交不在目标工作树 HEAD 祖先链里（新115）；主桶余量 < 500 B 提醒先做零信息损失精简（新113）；
+# 发版/体验文档活正文引用的提交（「提交 <sha>」「commit <sha>」、链接 /commit/<sha>）不在目标工作树 HEAD 祖先链里（新115）；主桶余量 < 500 B 提醒先做零信息损失精简（新113）；
 # 新115/新113 看正文和地盘、不看判据，任务书没有判据节也照查；地盘点名自检节脚本提醒实测校准估时（新97）。
 set -eu
 brief="${1:-}"
@@ -423,7 +423,7 @@ if crit_body:
             msg = "时限 %g 分钟不够跑判据点名的自检节 %s（分片表估时 %d 秒，至少留 2 倍 ≈ %d 分钟）：放宽 时限：，或把这条换成只跑相关方法/单测（不整节跑）" % (limit_min, sec["name"], sec["est"], need)
             if msg not in errs:
                 errs.append(msg)
-# 新115：发版/体验文档活（地盘含 CHANGELOG.md 或 .factory/trial/）正文（围栏代码块外）写了「提交 <sha>」或「commit <sha>」：
+# 新115：发版/体验文档活（地盘含 CHANGELOG.md 或 .factory/trial/）正文（围栏代码块外）写了「提交 <sha>」「commit <sha>」或链接 /commit/<sha>：
 # 引用的提交必须在目标工作树的 HEAD 祖先链里，任一不在就硬拦——文档写「已修」而分支里还没合进那次提交，多半是切片没合就先写了说明。
 # 这条看的是正文不是判据：任务书没有判据节也照查（以前包在 if crit_body: 里，没判据节就整段绕过）。
 # 目标工作树和 pump._brief_tree_root 同口径：头部 工作树： 点名的树（相对项目根或绝对路径）在且有 .git 就用它，没点名或树不在看当前仓库根。
@@ -434,7 +434,8 @@ if "CHANGELOG.md" in territory or ".factory/trial" in territory:
     if named_tree and os.path.exists(os.path.join(p, ".git")):
         tree = os.path.realpath(p)
     prose = "\n".join(l for l, fenced in zip(lines, fence_of) if not fenced)
-    sha_re = re.compile(r"(?:提交|commit)[：:\s`]*([0-9a-f]{7,40})(?![0-9a-fA-F])")
+    # 提交号紧跟在 提交/commit 后面，中间只隔冒号、空白、反引号或 /（https://github.com/org/repo/commit/<sha> 这种链接写法）
+    sha_re = re.compile(r"(?:提交|commit)[：:\s`/]*([0-9a-f]{7,40})(?![0-9a-fA-F])")
     bad = []
     for sha in dict.fromkeys(m.group(1) for m in sha_re.finditer(prose)):
         try:
