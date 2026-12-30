@@ -15,7 +15,7 @@
 | 本机命令行 × `must-walk.json` 损坏或读不了（不是合法 JSON） | 降 `INCONCLUSIVE`，并说“读不了或不是合法 JSON”；补齐后照旧放行 |
 | #123 本机命令行 × 验收任务书写“需要：无界面”：`scripts/fac` 的 `uibrief_no_ui` 跳过 `scripts/ui/gate.py verify`（“需要：界面验收”、没写或非精确词照旧严格核） | `scripts/selfcheck/gates2b.sh` 覆盖 |
 | #123 界面对照 × `scripts/fac` 的 `uigate_changed`：排除测试、类型声明与 `lib/ipc/server` 等非 UI 目录的 `.ts`/`.js`/`.mjs`/`.cjs`；`.tsx`/`.jsx`/`.css`/`.html` 及 `ui/pages/views/components/templates/static/styles/site/js` 照旧算界面改动 | `scripts/selfcheck/gates2b.sh` 覆盖 |
-| #123 `fac verifier` 收尾 × `scripts/fac` 的 `skill_links_commit`：`skill_links` 覆盖 `.agents/skills/*` 全部技能目录，自动补齐并提交 `.claude/skills/` 与 `.agent/skills/` 的相对软链接，退出 0 后工作树干净；`skill_links_check` 接入 `fac ready` 与 `scripts/release` 硬闸，缺链接即拦 | `scripts/selfcheck/gates_hard.sh` 覆盖 |
+| #123 `fac verifier` 收尾 × `scripts/fac` 的 `skill_links_commit`：`skill_links` 覆盖 `.agents/skills/*` 全部技能目录，自动补齐并提交 `.claude/skills/` 与 `.agent/skills/` 的相对软链接，退出 0 后工作树干净；`skill_links_check` 接入 `fac ready` 与 `scripts/release` 硬闸，缺链接即拦；目录级 fail-closed：`.claude/skills`/`.agent/skills` 或其父目录缺失、断链、指向仓外绝对软链均退 1 拦截，合法相对软链放行 | `scripts/selfcheck/gates_hard.sh` 覆盖 |
 | #226 老界面仓 × `scripts/fac` 的 `uigate_accept_strict`（不动 `uigate_land`）：未接入 `.factory/design/`/`.factory/ui.tsv`/`.factory/ui-host.json` 且未设 `FAC_UI_DESIGN=off` 时，`fac accept` 保留 `VERIFIED` 并打印迁移提示；`scripts/start.py` 同口径提示且 `--json` 走 stderr 保纯 JSON stdout，`FAC_UI=no` 不提示 | `scripts/selfcheck/gates2b.sh` 覆盖 |
 | #226 界面验收任务书 × `scripts/pump.py`/`scripts/brief_context.py`：命中 `.factory/ui.tsv`（或 `.factory/design/`、`.factory/ui-host.json`）的界面仓验收/走查任务书自动注入 `fac ui shots --list ui.json --out _tmp/evidence` 双宽抓图交付要求 | `scripts/selfcheck/pump_b.sh` 覆盖 |
 | 没有 verdict 文件、结论只写在报告正文里 | 判 INCONCLUSIVE，正文那句只带出来给人参考；`fac selfcheck` 用替身验了 |
