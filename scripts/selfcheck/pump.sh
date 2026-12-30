@@ -785,3 +785,84 @@ g_out=$(cat "$T/pump.out")
 rm -rf .factory/queue .factory/pump "$CF/leases" _tmp/factory/pwiponce171* _tmp/wt-pwiponce171*
 ok "#165 返工 F2：自动重派后第二轮 rc=0 没提交、HEAD 仍是 WIP 抢救提交：不派生三路审验、叫醒主控、不写 ready" $(( g_wait | g_ok ))
 
+# 新13（巡园）：CI 那道悬住了——out-ci 只有占位行、没有 rc，起它的进程已经不在了（rc=3）/ 起了超过 FAC_CI_STUCK_TIMEOUT_S（rc=124，尽力停掉整组）：
+#      finalize_finished 补写 rc 和 ENV 结果表（source=factory）、收出 inflight；还在跑、没超时的不碰
+#      （负向核对：finalize_finished 里去掉 ci_stuck_closing 那一行，dead/over 的 rc 和 ENV 表不出现，红）
+cist_out="$(FAC_CI_STUCK_TIMEOUT_S=1 python3 - "$H" "$PWD" <<'PYCS'
+import os, sys, time, subprocess, json
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump, placing
+CI_PLACEHOLDER = "CI：本轮运行中，结果尚未写出。"
+root = sys.argv[2]; fd = os.path.join(root, "_tmp", "factory")
+def mk(job, started, live):
+    out = os.path.join(fd, job, "out-ci"); os.makedirs(out, exist_ok=True)
+    open(os.path.join(out, "stdout.txt"), "w").write(CI_PLACEHOLDER + "\n")
+    q = subprocess.Popen(["sleep", "60"], start_new_session=True); pid, ps = q.pid, placing.process_start(q.pid)
+    if not live:
+        q.kill(); q.wait()
+    else:
+        kids[pid] = q   # 泵手里有这支的 Popen（launch_ci 登记进 dispatch.children）：退了靠 poll() 收尸
+    return job, {"pid": pid, "proc_start": ps, "engine": "", "role": "CI", "ci": True, "thing": job[:-3], "started": started, "log_offset": 0, "brief_hash": ""}
+kids = {}
+jobs = [mk("cist-dead-ci", time.time(), False), mk("cist-over-ci", time.time() - 5, True), mk("cist-live-ci", time.time(), True)]
+st = {"inflight": dict(jobs), "events": []}
+pump.finalize_finished(root, st, kids, False)
+res = {}
+for j, info in jobs:
+    out = os.path.join(fd, j, "out-ci")
+    rc = open(os.path.join(out, "rc")).read().strip() if os.path.isfile(os.path.join(out, "rc")) else ""
+    rs = open(os.path.join(out, "result.json")).read() if os.path.isfile(os.path.join(out, "result.json")) else ""
+    rj = json.loads(rs) if rs else {}
+    res[j] = [j in (st.get("inflight") or {}), rc, rj.get("status") == "ENV" and rj.get("source") == "factory" and rj.get("job") == j, CI_PLACEHOLDER in open(os.path.join(out, "stdout.txt")).read()]
+    if pump.child_or_process_alive(info, {}):
+        os.killpg(info["pid"], 9)
+print(json.dumps(res, ensure_ascii=False, sort_keys=True))
+PYCS
+)"; a=$?
+[ "$cist_out" = '{"cist-dead-ci": [false, "3", true, false], "cist-live-ci": [true, "", false, true], "cist-over-ci": [false, "124", true, false]}' ]; b=$?
+rm -rf _tmp/factory/cist-*; [ "$a$b" = 00 ] || echo "--新13 a=$a b=$b out=$cist_out--"
+ok "新13 CI 悬置收口：没 rc、只有占位行的 -ci 活，进程没了补 rc=3、超时补 rc=124 并停整组，都写 ENV 结果表收出 inflight；还在跑没超时的不碰 $a$b" $(( a | b ))
+
+# 新25/新114（巡园）：审验活 stdout.txt 是 0 字节，可同一轮已经落盘了真实结论——结果表只因“stdout 为空”被复核打回（条目里有 FAIL）、
+#      带这一轮令牌的 NOT_VERIFIED verdict：兜底摘要写回 stdout.txt（【收口兜底】开头），finalize_one 按真 FAIL 收、findings 留着；
+#      轮次对不上的 verdict、什么都没有的：不写、不改判，照旧空输出拦截（ENV 重跑/BLOCKED）；只有 notes.md 的只留摘要不改判
+#      （负向核对：finalize_one 里去掉 blank_stdout_rescue 改判那几行，pbrs 的状态回到 BLOCKED，红）
+pbrs_out="$(python3 - "$H" "$PWD" <<'PYBR'
+import os, sys, time, json
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+BLANK_RESCUE_MARK = "【收口兜底】原 stdout 为空，已保留本轮已落盘结论/笔记"
+root = sys.argv[2]; fd = os.path.join(root, "_tmp", "factory"); os.makedirs(os.path.join(root, ".factory", "pump"), exist_ok=True)
+tok = "r0-pbrs"
+def mk(job, files):
+    out = os.path.join(fd, job, "out-zcode"); os.makedirs(out, exist_ok=True)
+    for n, t in files.items():
+        p = os.path.join(out, n); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(t)
+    open(os.path.join(out, "round"), "w").write(tok + "\n"); open(os.path.join(out, "rc"), "w").write("0\n"); open(os.path.join(out, "stdout.txt"), "w").write("")
+    open(os.path.join(fd, job, "round"), "w").write(tok + "\n")
+    return job, {"pid": 0, "engine": "zcode", "role": "审查", "started": time.time() - 1, "round": tok, "log_offset": 0}
+form_bad = json.dumps({"v": 1, "job": "pbrs-审查", "step": "review", "round": tok, "status": "BLOCKED", "source": "form", "valid": False,
+    "items": [{"id": "A1", "status": "FAIL"}], "findings": [{"id": "F1", "severity": "中", "what": "空输入崩了"}], "why": "下单走不通",
+    "errors": ["工人 stdout 为空，未产生有效本轮交付：/x/stdout.txt"]}, ensure_ascii=False)
+jobs = [mk("pbrs-审查", {"result.json": form_bad}),
+        mk("pbrs2-审查", {"verdict": "NOT_VERIFIED\n轮次：" + tok + "\n体检：0\n没过：下单走不通\n"}),
+        mk("pbrs3-审查", {"verdict": "NOT_VERIFIED\n轮次：r0-别的轮\n"}),
+        mk("pbrs4-审查", {"result.json": json.dumps({"v": 1, "job": "pbrs4-审查", "step": "review", "round": tok, "status": "BLOCKED", "source": "none", "valid": False})}),
+        mk("pbrs5-审查", {"notes.md": "做到一半：A1 还没验\n"})]
+res = {}
+for job, info in jobs:
+    st = {"inflight": {job: dict(info)}, "events": []}
+    try:
+        pump.finalize_one(root, st, job, {}, step_mode=True)
+    except pump.Wake:
+        pass
+    x = ((st.get("checks") or {}).get(job[:-3]) or {}).get("steps", {}).get("审查") or {}
+    sp = os.path.join(fd, job, "out-zcode", "stdout.txt")
+    body = open(sp).read()
+    res[job] = [x.get("status", ""), len(x.get("findings") or []), BLANK_RESCUE_MARK in body, (st.get("verdicts") or {}).get(job[:-3], {}).get("审查", "")]
+print(json.dumps(res, ensure_ascii=False, sort_keys=True))
+PYBR
+)"; a=$?
+pbrs_want='{"pbrs-审查": ["FAIL", 1, true, "NO"], "pbrs2-审查": ["FAIL", 0, true, "NO"], "pbrs3-审查": ["", 0, false, ""], "pbrs4-审查": ["", 0, false, ""], "pbrs5-审查": ["", 0, true, ""]}'   # 后三件是没出结论的 ENV 重跑路：检查表上还没落状态，绝不能是 FAIL
+[ "$pbrs_out" = "$pbrs_want" ]; b=$?
+rm -rf _tmp/factory/pbrs* .factory/queue/pbrs* .factory/pump; [ "$a$b" = 00 ] || echo "--新25 a=$a b=$b"$'\n'"got=$pbrs_out"$'\n'"want=$pbrs_want--"
+ok "新25/新114 空 stdout 不吞结论：同轮结果表有 FAIL 条目、带本轮令牌的 NOT_VERIFIED，兜底摘要写回 stdout 并按真 FAIL 收、findings 留着；轮次不对/什么都没有的照旧拦，只有 notes 的只留摘要 $a$b" $(( a | b ))
+
