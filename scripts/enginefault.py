@@ -305,7 +305,7 @@ _NGINX_EQ_STATUS_RE = re.compile(r"(?:^|\s)=[45]\d\d(?:\s*;|\b)")
 _GREP_CODE_LINE_RE = re.compile(r"^\s*(?:[A-Za-z0-9_./-]+\.[A-Za-z0-9]+:\d+:\s*|\d+\s*\|\s+)")
 _TEST_LINE_RE = re.compile(
     r"(?i)(?:^\s*(?:PASS|FAIL|OK|SKIP|SKIPPED|PASSED|FAILED)\s+\S|"
-    r"\btest_[A-Za-z0-9_]+\b|"
+    r"^\s*(?:[A-Za-z0-9_./-]+::)?test_[A-Za-z0-9_]+(?:\s*\([^)]*\))?(?:\s*(?:\.\.\.|[:\-]|PASS|PASSED|FAIL|FAILED|OK|SKIP|SKIPPED|\[\s*\d+%\])|\s*$)|"
     r"^\s*(?:✓|✔|✅|×|✗|ok\s+\d+|not\s+ok\s+\d+)\s+|"
     r"\b(?:PASS|PASSED)\s*$)"
 )
@@ -322,9 +322,18 @@ _FAULT_DISCUSS_RE = re.compile(
     r"mock(?:ed|ing)?|stub(?:bed)?|expect(?:ed|s)?|docs?|readme|comments?|mentions?|"
     r"discuss(?:ed|es|ing)?|review|coverage|passed|passing|example|sample)(?![A-Za-z0-9_-]))"
 )
-_REPORT_DONE_RE = re.compile(
-    r"(?i)(?:已(?:修复|修完|修好|改好|更新|解决|验证|补齐|覆盖)|修复了|测试(?:通过|全过|全绿)|"
-    r"(?<![A-Za-z0-9_-])(?:fixed|resolved|verified|passed|all\s+tests?\s+passed)(?![A-Za-z0-9_-]))"
+_REPORT_DONE_CN_RE = re.compile(
+    r"已(?:修复|修完|修好|改好|更新|解决|验证|补齐|覆盖)|修复了|测试(?:通过|全过|全绿)"
+)
+_REPORT_DONE_EN_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])(?:fixed|resolved|verified|passed|all\s+tests?\s+passed)(?![A-Za-z0-9_-])"
+)
+_NEGATED_DONE_EN_RE = re.compile(
+    r"(?i)\b(?:not|never|cannot|can't|couldn't|could\s+not|unable\s+to|fail(?:ed|s)?\s+to)"
+    r"\s+(?:be\s+)?(?:fixed|resolved|verified|passed)\b"
+)
+_HEAD_REPORT_TAIL_EN_RE = re.compile(
+    r"(?i)(?:\bfixed\b|\ball\s+tests?\s+passed\b|\b(?:updated|resolved|verified)\s*[.。!！]?$)"
 )
 _LOG_PREFIX_RE = re.compile(
     r"^(?:\s*(?:\[\d{4}-\d{2}-\d{2}[^\]]*\]|"
@@ -378,7 +387,9 @@ _AUTH_STRONG_RE = re.compile(
     r"|\bauthentication[\s_-]*(?:failed|error|required|invalid|expired)\b"
     r"|\b(?:failed|invalid)[\s_-]+authentication\b"
     r"|\bAuthenticationError\b"
-    r"|\btoken[\s_-]*expired\b|\bexpired[\s_-]*token\b|\binvalid[\s_-]*token\b"
+    r"|\btoken[\s_-]*expired\b|\bexpired[\s_-]*token\b"
+    r"|\binvalid[\s_-]+(?:auth|bearer|oauth|access|refresh|api|jwt|session|id)[\s_-]+token\b"
+    r"|\b(?:auth|bearer|oauth|access|refresh|api|jwt|session|id)[\s_-]+token[\s_-]+invalid\b"
     r"|\blogin[\s_-]*required\b|\bnot[\s_-]*logged[\s_-]*in\b"
     r"|未登录|登录失效|登录已过期"
 )
@@ -397,9 +408,10 @@ _AUTH_FORBIDDEN_RE = re.compile(r"(?i)\b(?:forbidden|access[\s_-]*denied)\b")
 
 _UPSTREAM_5XX_CTX_RE = re.compile(
     r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?|"
-    r"[\"']?(?:status|status_code|statusCode|code)[\"']?\s*:)\s*[:=\-]?\s*(?:50[0234]|52\d)\b"
-    r"|\b(?:50[0234]|52\d)\s+(?:bad\s+gateway|service\s+unavailable|gateway\s+time[\s-]?out|"
-    r"internal\s+server\s+error|server\s+error|upstream|overloaded|origin\b|web\s+server|"
+    r"[\"']?(?:status|status_code|statusCode|code)[\"']?\s*:)\s*[:=\-]?\s*5\d\d\b"
+    r"|\b5\d\d\s+(?:bad\s+gateway|service\s+unavailable|gateway\s+time[\s-]?out|"
+    r"internal\s+server\s+error|server\s+error|insufficient\s+storage|not\s+implemented|"
+    r"loop\s+detected|upstream|overloaded|origin\b|web\s+server|"
     r"cloudflare|a\s+timeout\s+occurred|timeout\b|error\b)"
 )
 _UPSTREAM_PHRASE_RE = re.compile(
@@ -457,14 +469,21 @@ def _is_noise_line(line):
 
 
 def _is_discussion_line(line):
-    """排除无强协议错误头的评审/汇报/文档/单测讨论行。"""
+    """排除无强协议错误头的评审/汇报/文档/单测讨论行；保留带否定校验错误（如 could not be verified）的真实协议报错。"""
     s = (line or "").strip()
     if not s:
         return True
-    if _REPORT_DONE_RE.search(s):
+    if _REPORT_DONE_CN_RE.search(s):
         return True
     body = _LOG_PREFIX_RE.sub("", s).lstrip()
-    if _FAULT_DISCUSS_RE.search(s) and not _STRONG_FAULT_HEAD_RE.match(body):
+    strong_head = bool(_STRONG_FAULT_HEAD_RE.match(body))
+    if not _NEGATED_DONE_EN_RE.search(s):
+        if strong_head:
+            if _HEAD_REPORT_TAIL_EN_RE.search(s):
+                return True
+        elif _REPORT_DONE_EN_RE.search(s):
+            return True
+    if _FAULT_DISCUSS_RE.search(s) and not strong_head:
         return True
     return False
 
