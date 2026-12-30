@@ -102,6 +102,7 @@ update() { local new old drain="${1:-0}" adopt_sum=""
     if [ -f "$HERE/scripts/adopt.py" ]; then
       adopt_sum="$(FAC_HOME="$CFG" python3 "$HERE/scripts/adopt.py" --summary-all 2>/dev/null || true)"
       if [ -n "$adopt_sum" ]; then printf '%s\n' "$adopt_sum"; fi
+      echo "进入各项目可执行 fac adopt --patch --dry-run 预览升版体检与安全迁移补丁"
     fi
   else git -C "$HERE" -c advice.detachedHead=false checkout -q --detach "$old"; pause_unmark; echo "新版 $new 有问题，已退回 $VER" >&2; exit 1; fi; }
 main "$@"; exit

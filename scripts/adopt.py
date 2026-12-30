@@ -5,9 +5,10 @@ Input:  SKILL.md 版本行、CHANGELOG.md、项目 .factory/{goal.md,versions.md
         .agents/skills/{verify-*,split-*}/SKILL.md、<FAC_HOME>/{config,dispatch/last-version,dispatch/prev-version,dispatch/projects,issue-report-mode}、本机 leases/
 Output: <FAC_HOME>/dispatch/last-version 与升级前进度 <FAC_HOME>/dispatch/prev-version；活跃项目 .factory/pump/events.jsonl 的“工厂已升级”叫醒；项目 .factory/pump/synced-version；
         带缺口强制 `--done --force --reason` 时追加 4 列绕闸记录到 `_tmp/factory/bypass.tsv`；
-        CLI（fac adopt [--root] [--done [--force --reason <理由>]] [--summary-all] [--json]）输出增量日志、缺失清单、已登记项目只读对齐汇总与需重读入口
+        CLI（fac adopt [--root] [--patch [--dry-run]] [--done [--force --reason <理由>]] [--summary-all] [--json]）输出增量日志、缺失清单、版本化安全迁移与深度体检、已登记项目只读对齐汇总与需重读入口
 Pos:    scripts/dispatch.py 调度室启动时调用 notify_projects_on_upgrade；scripts/update.sh 升版收尾调用 --summary-all 输出已登记项目只读汇总；
-        scripts/wakes.py 判“工厂已升级”是否过期；scripts/fac 的 adopt 子命令与 health 被动提示调用这里的同一套判断。
+        scripts/wakes.py 判“工厂已升级”是否过期；scripts/adopt_migrations.py 提供版本化幂等迁移补丁与深度体检；
+        scripts/fac 的 adopt 子命令与 health 被动提示调用这里的同一套判断。
 """
 import calendar
 import glob
@@ -23,8 +24,12 @@ SKILL_DIR = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import placing  # noqa: E402
 import wakes  # noqa: E402
+try:
+    import adopt_migrations  # noqa: E402
+except ImportError:
+    adopt_migrations = None
 
-USAGE = "用法：fac adopt [--root <项目根>] [--done [--force --reason <理由>]] [--summary-all] [--json]"
+USAGE = "用法：fac adopt [--root <项目根>] [--patch [--dry-run] | --done [--force --reason <理由>] | --summary-all] [--json]"
 REREAD = ("SKILL.md、references/principles.md 及对应变更章节")
 _WAKE_OFF = ("off", "0", "false", "no", "关")
 
@@ -618,9 +623,19 @@ def build_report(root, fac_home=None, cur_ver=None, skill_dir=None):
     delta = changelog_delta(prev, cur, skill_dir)
     audit = audit_project(root, home)
     missing = [x for x in audit if x.get("status") == "missing"]
-    return {"root": root, "prev_version": prev, "cur_version": cur, "changelog": delta,
-            "audit": audit, "missing": missing, "reread": REREAD,
-            "synced_version": read_synced_version(root)}
+    report = {"root": root, "prev_version": prev, "cur_version": cur, "changelog": delta,
+              "audit": audit, "missing": missing, "reread": REREAD,
+              "synced_version": read_synced_version(root)}
+    if adopt_migrations is not None:
+        deep = adopt_migrations.inspect_all(root, home, skill_dir or SKILL_DIR)
+        report["migrations"] = deep["migrations"]
+        report["dormant_features"] = deep["dormant_features"]
+        report["engine_drift"] = deep["engine_drift"]
+        report["place_parity"] = deep["place_parity"]
+        report["needs_decision"] = deep["needs_decision"]
+        report["warnings"] = deep["warnings"]
+        report["safe_patch_count"] = deep["safe_patch_count"]
+    return report
 
 
 def summarize_registered_projects(fac_home=None, cur_ver=None, skill_dir=None):
@@ -701,10 +716,70 @@ def format_registered_summary(summary, limit=8):
     return "\n".join(lines)
 
 
+def _print_patch_text(payload):
+    mode = "预览（--dry-run，不写盘）" if payload.get("dry_run") else "执行"
+    print("工厂升版迁移补丁 [{}]：{} → {}".format(
+        mode, payload.get("prev_version") or "未知", payload.get("cur_version") or ""))
+    if payload.get("is_factory_local"):
+        print("仓库形态：fac factory local 纯本地工厂仓（新增治理软链自动写入 .git/info/exclude）")
+    planned = payload.get("planned") or []
+    applied = payload.get("applied") or []
+    blocked = payload.get("blocked") or []
+    needs_decision = payload.get("needs_decision") or []
+    warnings = payload.get("warnings") or []
+    missing = payload.get("missing") or []
+
+    if payload.get("dry_run"):
+        print("待执行安全补丁（{} 项）：".format(len(planned)))
+        if planned:
+            for item in planned:
+                print("  - [{} / {}] {}".format(item["since"], item["id"], item["action"]))
+        else:
+            print("  无（安全迁移项均已对齐）")
+    else:
+        print("已自动安全补齐（{} 项）：".format(len(applied)))
+        if applied:
+            for item in applied:
+                print("  - [{} / {}] {}".format(item["since"], item["id"], item["action"]))
+        else:
+            print("  无（所有安全迁移项已幂等对齐）")
+
+    if blocked:
+        print("安全阻断 / 冲突（{} 项，已拒绝覆盖）：".format(len(blocked)))
+        for item in blocked:
+            print("  - [{}] {}：{}".format(item["id"], item["path"], item["reason"]))
+
+    if needs_decision:
+        print("需用户拍板（{} 项，绝不自动篡改）：".format(len(needs_decision)))
+        for item in needs_decision:
+            print("  - [{} / {}] {}；建议：{}".format(item["since"], item["id"], item["detail"], item["suggestion"]))
+
+    if warnings:
+        print("漂移与多场所提醒（{} 项）：".format(len(warnings)))
+        for item in warnings:
+            sug = item.get("suggestion") or ""
+            print("  - [{}] {}{}".format(item.get("kind", "warn"), item.get("detail", ""),
+                                         "；建议：" + sug if sug else ""))
+
+    if payload.get("synced_version_updated"):
+        print("已自动对齐 synced-version：{}".format(payload.get("synced_version")))
+    elif payload.get("dry_run") and payload.get("would_sync_version"):
+        print("正式执行 fac adopt --patch 后将同步写入 synced-version：{}".format(payload.get("cur_version")))
+    elif missing:
+        print("仍有 {} 项基础规范缺口（未更新 synced-version）：{}".format(
+            len(missing), "、".join(m["id"] for m in missing)))
+        print("请补齐缺口后执行 fac adopt --done 确认对齐")
+    elif needs_decision:
+        print("存在 {} 项待拍板决策（未自动更新 synced-version），确认后可执行 fac adopt --done".format(len(needs_decision)))
+    elif blocked:
+        print("存在安全冲突阻断（未更新 synced-version），请先手动处理冲突后再运行 fac adopt --patch")
+
+
 def cmd_adopt(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     root, done, as_json = "", False, False
     force, reason, reason_set, summary_all = False, "", False, False
+    patch_mode, dry_run = False, False
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -744,11 +819,25 @@ def cmd_adopt(argv=None):
             summary_all = True
             i += 1
             continue
+        if a == "--patch":
+            patch_mode = True
+            i += 1
+            continue
+        if a == "--dry-run":
+            dry_run = True
+            i += 1
+            continue
         if a == "--json":
             as_json = True
             i += 1
             continue
         print("不认识的参数：{}。{}".format(a, USAGE), file=sys.stderr)
+        return 2
+    if dry_run and not patch_mode:
+        print("--dry-run 仅可配合 --patch 使用。" + USAGE, file=sys.stderr)
+        return 2
+    if patch_mode and (done or force or reason_set or summary_all):
+        print("--patch 不能与 --done/--force/--reason/--summary-all 同时使用。" + USAGE, file=sys.stderr)
         return 2
     if summary_all and (done or force or reason_set):
         print("--summary-all 不能与 --done/--force/--reason 同时使用。" + USAGE, file=sys.stderr)
@@ -773,6 +862,76 @@ def cmd_adopt(argv=None):
     if not root:
         root = os.getcwd()
     root = os.path.abspath(os.path.expanduser(root))
+    if patch_mode:
+        if adopt_migrations is None:
+            err = "缺少 scripts/adopt_migrations.py，无法运行 --patch"
+            if as_json:
+                print(json.dumps({"ok": False, "error": err, "root": root}, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(err, file=sys.stderr)
+            return 2
+        if not os.path.isdir(root) or not adopt_migrations.is_git_repo(root):
+            err = "目标路径不是 git 仓库，拒绝执行 fac adopt --patch：{}".format(placing.safe_text(root, False))
+            if as_json:
+                print(json.dumps({
+                    "ok": False,
+                    "dry_run": bool(dry_run),
+                    "error": err,
+                    "root": root,
+                    "cur_version": cur,
+                }, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(err, file=sys.stderr)
+            return 2
+        prev = resolve_prev_version(root, cur, home)
+        res = adopt_migrations.run_patches(root, fac_home=home, skill_dir=SKILL_DIR, dry_run=dry_run)
+        audit = audit_project(root, home)
+        missing = [x for x in audit if x.get("status") == "missing"]
+        synced_before = read_synced_version(root)
+        version_outdated = (not synced_before) or (ver_tuple(synced_before) < ver_tuple(cur))
+        can_sync = (not missing) and (not res["blocked"]) and (not res["needs_decision"]) and version_outdated
+        synced_updated = False
+        synced_after = synced_before
+        if can_sync and not dry_run:
+            try:
+                write_synced_version(root, cur)
+                synced_updated = True
+                synced_after = cur
+            except OSError as e:
+                res["blocked"].append({
+                    "id": "synced-version",
+                    "since": cur,
+                    "title": "写入 .factory/pump/synced-version",
+                    "path": synced_version_path(root),
+                    "reason": "写入 synced-version 失败：{}".format(placing.safe_text(str(e), False)),
+                })
+        has_block = bool(res["blocked"])
+        payload = {
+            "ok": not has_block,
+            "dry_run": bool(dry_run),
+            "root": root,
+            "is_factory_local": res["is_factory_local"],
+            "prev_version": prev,
+            "cur_version": cur,
+            "synced_version": synced_after,
+            "synced_version_updated": synced_updated,
+            "would_sync_version": bool(can_sync and dry_run),
+            "applied": res["applied"],
+            "planned": res["planned"],
+            "skipped": res["skipped"],
+            "blocked": res["blocked"],
+            "needs_decision": res["needs_decision"],
+            "warnings": res["warnings"],
+            "dormant_features": res["dormant_features"],
+            "engine_drift": res["engine_drift"],
+            "place_parity": res["place_parity"],
+            "missing": missing,
+        }
+        if as_json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+        else:
+            _print_patch_text(payload)
+        return 1 if (has_block and not dry_run) else 0
     if done:
         obj = build_report(root, fac_home=home, cur_ver=cur)
         missing = obj["missing"]
@@ -870,6 +1029,20 @@ def cmd_adopt(argv=None):
     skips = [x for x in audit if x.get("status") == "skip"]
     if skips:
         print("  跳过：" + "；".join(x["title"] for x in skips))
+    safe_cnt = int(obj.get("safe_patch_count") or 0)
+    needs_dec = obj.get("needs_decision") or []
+    warns = obj.get("warnings") or []
+    if safe_cnt or needs_dec or warns:
+        print("升版深度体检（可安全补齐 {} 项，需拍板 {} 项，漂移/多场所提醒 {} 项）：".format(
+            safe_cnt, len(needs_dec), len(warns)))
+        if safe_cnt:
+            print("  - 运行 fac adopt --patch --dry-run 预览安全迁移补丁（确认后去掉 --dry-run 执行）")
+        for item in needs_dec:
+            print("  - [待拍板/{}] {}；建议：{}".format(item["id"], item["detail"], item["suggestion"]))
+        for item in warns:
+            sug = item.get("suggestion") or ""
+            print("  - [提醒/{}] {}{}".format(item.get("kind", "warn"), item.get("detail", ""),
+                                             "；建议：" + sug if sug else ""))
     print("需重读入口：" + REREAD)
     print("补齐后执行 fac adopt --done 确认对齐")
     return 0
