@@ -101,7 +101,12 @@ update() { local new old drain="${1:-0}" adopt_sum=""
     echo "开着的会话说一句“重读工厂 skill”才会用上新版；开着调度室的：它发现自己的文件变了会在一轮结束时退出，systemd 会拉起新版"
     if [ -f "$HERE/scripts/adopt.py" ]; then
       adopt_sum="$(FAC_HOME="$CFG" python3 "$HERE/scripts/adopt.py" --summary-all 2>/dev/null || true)"
-      if [ -n "$adopt_sum" ]; then printf '%s\n' "$adopt_sum"; fi
+      if [ -n "$adopt_sum" ]; then
+        printf '%s\n' "$adopt_sum"
+        case "$adopt_sum" in
+          待对齐项目*) echo "进入各项目可执行 fac adopt --patch --dry-run 预览升版体检与安全迁移补丁" ;;
+        esac
+      fi
     fi
   else git -C "$HERE" -c advice.detachedHead=false checkout -q --detach "$old"; pause_unmark; echo "新版 $new 有问题，已退回 $VER" >&2; exit 1; fi; }
 main "$@"; exit

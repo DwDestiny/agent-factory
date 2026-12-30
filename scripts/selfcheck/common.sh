@@ -288,7 +288,8 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "38	proto.sh	25" \
     "39	codegraph.sh	20" \
     "40	+places.sh +schedproj.sh +rb.sh pump_b.sh	290" \
-    "41	pstep_b.sh	225"
+    "41	pstep_b.sh	225" \
+    "42	adopt_patch.sh	15"
 }
 
 sc_slow_shard() {   # 慢自检节（分片表估时 >=240 秒）：优先 pstep；它降到 <240 就取表里首个 >=240 的节。输出“节名 估时”，给提醒用例按真实表核对
