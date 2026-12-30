@@ -2,6 +2,15 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.16.0-beta.1 · 2026-12-29
+
+> 测试版：三层决策边界与默认 2 轮护栏自动返工、单拍多发与长链 Wave-0 契约引导、远程打工机 CodeGraph 与白名单全局 Skill 脱敏同步、HTTP 402 计费故障独立冷却与免费引擎同日限流降居、#188 第二阶段平手裁决与单点场所避让、远程子目录依赖与 Node 主版本切换、Tier 2 本机建库与表单/门禁/fulltest 精准修复（13 路切片）。
+
+- **三层决策边界、单拍多发与默认 2 轮护栏自动返工（`#199`，PR `#248`）**：`SKILL.md` 与 `assets/examples/decision-boundaries.md` 明确「工厂服务/脚本、主幕僚 AI、用户本人」三层边界；`scripts/dispatch.py` 新增 `FAC_DISPATCH_STEP_MAX=3`（1..8）单拍多发并将 `health_score.py` 纳入 `WATCHED_FILES`；`scripts/pump_rework.py` 与 `scripts/pump.py` 默认开启 `FAC_AUTO_REWORK=2`（0|1|2，设 0 关闭）加 5 道硬护栏（拒 `block=True`/阻断、`fail_sig` 只哈希 FAIL 步、审计无条件直写 `.factory/pump/events.jsonl`、全分支区间 `before_head..HEAD` 禁止删改断言或新增 skip/xfail、连续满 2 轮升级主控 AI）；`scripts/flow.py` 对 ≥3 步串行链输出 Wave-0 契约并行引导并链接 `assets/examples/split-parallel-contracts.md`。
+- **远程打工机 CodeGraph 与白名单全局技能脱敏同步（PR `#247`、`#246`）**：`scripts/places.py` 探测远端 `codegraph` 版本，`scripts/drivers/remote.sh` 按 `FAC_REMOTE_CODEGRAPH=auto|off` 在远端 `~/fac/codegraph/<repo_key>` 维护共享缓存并向工作树隔离拷贝（缺 CLI/超时无感降级）；新增 `scripts/skill_sync.py` 按本机显式白名单 `FAC_REMOTE_SKILLS` 脱敏同步全局技能到工作树只读技能目录（即 `_ref` 下的 `skills` 子目录，硬拒 `lark-*`/`wecomcli-*`/隐藏文件/`.env*`/超 256KB/二进制/逃逸软链，走 `info/exclude` 零脏树与封闭 `sanitize` 复扫，配置见 `assets/examples/remote-skills.md`）。
+- **多仓调度、计费分流与 `#188` 第二阶段（`#224`、`#227`、`#188`，PR `#241`、`#244`、`#246`）**：HTTP 402 钱包/余额不足通过 `scripts/engines/engine-classify.py` 四层结构化解析与 `scripts/engines/engine-relay.py` 分流进 `scripts/enginefault.py` 30 分钟上游故障冷却（不再污染免费日额度冷却）；免费引擎同一 UTC 日连撞限流达到 `FAC_FREE_DAY_TRIP` 降居健康订阅之后，且包装引擎各记各的；`scripts/health_score.py` 新增同角色 24h 净耗时平手裁决 `role_speed_tiebreak`（健康分差 `< 8` 锚定传递带）与独立 6h 滑窗单点 `(engine, host)` 故障避让 `place_fault_avoid`；瞬态放不下不再停泵、`stuck_key` 去掉实时负载数字防刷屏、`quota_hold` 记真实选中引擎、`scripts/brief_context.py` 补复审摘录与 `fac accept` 自动注入 `fac ui shots` 命令；`scripts/stop_job.py` 让 `fac stop` 同步清理 `quota-wait` 睡眠进程并兼容 7 列旧格式。
+- **远程依赖、CodeGraph 建库、表单/门禁与 `fulltest` 精准修复（`#225`、`#226`、`#227`、`#232`、`#238`，PR `#241`、`#243`、`#247`）**：`scripts/remote_deps.py` 与 `scripts/drivers/remote.sh` 递归扫描子目录 lockfile 并按 `FAC_NODE_MIN`/`.nvmrc`/`package.json` 探测切换远程 Node 主版本；`scripts/codegraph.py` 放行 Tier 2 降级本机 `codegraph` 建库、新增独立首次建库超时 `FAC_CODEGRAPH_INIT_TIMEOUT_S`（默认 300s）并严拒 `/proc` 动态 cwd 语义路径；`scripts/forms.py` 识别散文括号/标点附注结论并强制未派出/无表落 `valid=false`；老界面仓 `fac accept` 新增 `uigate_accept_strict` 保留 `VERIFIED` 并提示迁移（`scripts/start.py --json` 提示走 stderr 保持纯 JSON），泛化 `skill_links` 并把 `skill_links_check` 接入 `fac ready` 与 `scripts/release` 硬闸，补齐 `.agent/skills/split-factory` 软链与 `fac health --drop` / `fac trial` / `scripts/install.mjs` 提示优化；`scripts/fulltest.py` 修复 `line_proves_pass` 对零错误/空错误数组、中文场景短语、`核验通过`/`EXIT:0` 的误判，并严格拦截零通过与 `不是`/`并非`/`EXIT:1` 否定前缀。
+
 ## 0.15.0 · 2026-12-28
 
 > 正式版（用户批准提前转，原话「直接推一个正式版把」「别等了，塞进去加紧发版吧」，跳过 3 天测试观察期）：整合 0.15.0-beta.1 ～ 0.15.0-beta.3 全部能力、本机全局一次授权 CodeGraph 配置、默认异族优先不空等审验调度（FAC_CROSS_FAMILY=prefer|strict）及三路发版前体验安全收口。感谢社区贡献者 [@Pidan0](https://github.com/Pidan0)（PR #189、#190、#191、#192 与 #71）。
