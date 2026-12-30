@@ -152,6 +152,8 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：完成 A1-A3 后必须 form submit | v015b3-ci-text-fixes（pi-beam）2026-12-27：result.json source=none status=BLOCKED "工人没交结果表" | 无 | 待拔根 |
+| 过程差评·规矩：交活前必须 form submit | v015b3-ci-text-fixes（pi-beam）2026-12-27：未交 result 表，stdout 仍报 PASS | 无 | 待拔根 |
 | 过程差评·要求：报告写“已清理”前实跑 bash .agents/skills/verify-factory/ctl clean "$FACTORY_ROOT" 并把输出存进证据，或不要声称已清理 | v016-remote-codegraph-验收（pi）2026-12-29：stdout 末尾称“夹具已清理”，但 raw.ndjson 69 条 bash 无 ctl clean；r2 证据 evidence-1229-143903-200115 只有 ctl-setup.out/ctl-check.out，r3 证据 evidence-1229-160934-582246 才有 ctl-clean.txt 清掉 r2 遗留夹具；其余 A1(229s 24/82/60)/A2 全过、F1 轻、must-real 2 条、verdict VERIFIED 齐 | 无 | 待拔根 |
 | 过程差评·效率：整节只在 form check 里跑 1 遍：新增 6 条+uimeasure+board 全放进 form-a1.sh，A2 撤修/恢复/红绿全放进 form-a2.sh；form check 前只单跑秒级新增用例，不先手动跑整节再重录 | v0141-fix196-验收（zcode）2026-12-26：notes 01:36–01:43 手动跑完整节 uimeasure(216 项/27s)+board(33 项/34s) 并手动撤修/恢复整节 uimeasure；result.json 的 form check A1(71.0s)/A2(53.0s) 又各重跑同一批整节（form-a1.sh/form-a2.sh），先裸跑再重录；elapsed 841s/48 工具 | 无 | 待拔根 |
 | 过程差评·效率：先按新增用例名单单跑（或抽出子集）；开发迭代只跑相关用例；最终 A1/A2 直接用 form check 各跑 1 遍（A2 撤/恢复写在 form check 命令里），board 合进 form check A1，不再先裸跑再重录。 | v0141-fix196（opencode）2026-12-26：raw.ndjson 260 行/91 工具调用/21 分钟（限 35）：`selfcheck --only uimeasure` 整节实跑 13 遍（raw 12 条命令：开发 8 遍 + A2 手动撤/恢复 2 遍 + form check A1 1 遍 + form check A2 一条含撤/恢复 2 遍），board 跑 2 遍；A2 手动红绿后又在 form check 重做，未按 A1 先单跑新增用例，约 5–6 分钟耗在重复整节。 | 无 | 待拔根 |
