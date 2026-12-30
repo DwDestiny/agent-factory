@@ -2129,7 +2129,7 @@ PYVSK
 has "$ndv_p" "rels ['lib/requirements.txt', 'tools/lib/requirements.txt']" && has "$ndv_p" 'rdsk True True'; ndv_b=$?
 rm -rf "$NDV"
 [ "$ndv_a$ndv_b" = 00 ] || { echo "--ndvenv a=$ndv_a b=$ndv_b--"; echo "$ndv_p"; }
-ok "v016 T08 远程依赖扫描跳过环境目录：.venv / venv / .tox / .mypy_cache 下的 requirements*.txt（根下和两级子目录下）都不进 plan，lib/ 与 tools/lib/ 的 requirements.txt 照进 $(( ndv_a | ndv_b ))"
+ok "v016 T08 远程依赖扫描跳过环境目录：.venv / venv / .tox / .mypy_cache 下的 requirements*.txt（根下和两级子目录下）都不进 plan，lib/ 与 tools/lib/ 的 requirements.txt 照进" $(( ndv_a | ndv_b ))
 
 # PROBE_SH 记录 node_ver；缺 node 时记空且不报错（假 node/curl，离线）
 NDPB="$T/ndprobebin"; NDNB="$T/ndnobin"; mkdir -p "$NDPB" "$NDNB" "$T/ndhome" "$T/ndtools"
