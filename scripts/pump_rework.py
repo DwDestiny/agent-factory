@@ -32,7 +32,7 @@ TEST_DELETE_RE = re.compile(
 BLOCK_SEVERITIES = ("阻断", "blocker", "critical", "high")
 TEST_ASSERT_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:assert\w*|ok\s|chk\b|expect\s*\(|def\s+test_|it\s*\(|test\s*\()")
-TEST_SKIP_RE = re.compile(r"skip|xfail|@pytest\.mark\.skip|it\.skip|test\.skip", re.I)
+TEST_SKIP_RE = re.compile(r"(?<![A-Za-z0-9_])skip|importorskip|xfail", re.I)   # sig_skip 这类标识符里的 skip 不算跳过标记
 
 
 def auto_rework_rounds(raw=None):

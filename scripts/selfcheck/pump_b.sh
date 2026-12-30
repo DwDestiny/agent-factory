@@ -999,6 +999,16 @@ try:
     ok, why = pump_rework.check_auto_rework(root=root, thing="f4helper", max_rounds=2, rounds=0,
                                             statuses=["FAIL"], findings=["tests/test_a.py:1 局部单测失败"])
     assert ok and "五道护栏通过" in why, ("helper 的 return 值不应算早退", ok, why)
+    # 正向：测试文件里新增 sig_skip 这类标识符（带 skip 字样但不是跳过标记）→ 不算新增跳过，放行；importorskip 仍算跳过 → 拦
+    wtsi = wt_for("f4sigskip")
+    open(os.path.join(wtsi, "tests", "test_a.py"), "w", encoding="utf-8").write(
+        "def test_ok():\n    sig_skip = 1\n    assert sig_skip\n    assert 1 == 1\n    assert 2 == 2\n")
+    git("add", "-A", cwd=wtsi); git("commit", "-qm", "返工加 sig_skip 变量", cwd=wtsi)
+    assert pump_rework._test_diff_violation(wtsi) == "", "sig_skip 标识符不应算新增跳过标记"
+    open(os.path.join(wtsi, "tests", "test_a.py"), "w", encoding="utf-8").write(
+        "import pytest\npytest.importorskip(\"nope_mod\")\ndef test_ok():\n    assert 1 == 1\n    assert 2 == 2\n")
+    git("add", "-A", cwd=wtsi); git("commit", "-qm", "返工加 importorskip", cwd=wtsi)
+    assert "跳过" in pump_rework._test_diff_violation(wtsi, base_ref="HEAD^"), "importorskip 仍算新增跳过标记"
     print("ARFIXOK")
 finally:
     shutil.rmtree(root, ignore_errors=True)
