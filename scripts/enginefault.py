@@ -524,12 +524,12 @@ def _match_down_stream(lines):
                     break
                 if _is_noise_line(nxt_raw):
                     break
-                if "{" in nxt:
-                    in_json = True
-                json_field = bool(in_json and _JSON_FIELD_LINE_RE.match(nxt))
                 if is_http_resp and not in_json and not blank_skipped and _HTTP_HEADER_LINE_RE.match(nxt) and header_lines < 20:
                     header_lines += 1
                     continue
+                if "{" in nxt:
+                    in_json = True
+                json_field = bool(in_json and _JSON_FIELD_LINE_RE.match(nxt))
                 if not json_field and _is_discussion_line(nxt_raw):
                     break
                 if json_field and (_REPORT_DONE_CN_RE.search(nxt) or (not _NEGATED_DONE_EN_RE.search(nxt) and _HEAD_REPORT_TAIL_EN_RE.search(nxt))):
