@@ -796,9 +796,9 @@ ok "FAC_AUTO_REWORK 默认 2 轮与五道硬护栏：0|1|2 解析/钳位/非法�
 #     F2 护栏③ 失败指纹只取 status==FAIL 的步骤，同一失败在 CI=SKIP 与 CI=PASS 两轮算出完全一致的 fail_sig，第 2 轮同错立刻触发护栏③升级主控；
 #     F3 护栏⑤ 模拟主控 >30 分钟未读，自动返工/升级审计仍直接原子落盘 .factory/pump/events.jsonl（统一 JSON 行），绝不落进 events.pending.json；
 #     F4 护栏④ 真实临时 git 仓工作树本轮返工范围（before_head..HEAD，缺省回退 HEAD^..HEAD）diff：测试文件删除/改写任意断言/用例行（一删一增改写也不抵消）或新增 skip 标记立刻拦停升级主控；纯新增断言行或只改实现文件放行；无工作树/非 git/无 HEAD^/无新提交安全跳过
-#         行的状态按整份文件逐行算、不靠 diff 上下文窗口：离 assert ( 超 5 行的多行断言改中间行、离 def 超 5 行的 return x、嵌套 def 之后的 return 都拦；helper 的 return 值放行
+#         行的状态按整份文件逐行算、不靠 diff 上下文窗口：离 assert(...) 超 5 行的多行断言改中间行、离 def 超 5 行的 return x、嵌套 def 之后的 return 都拦；helper 的 return 值放行
 #     （负向核对：护栏② 不看 block/severity、护栏③ 把 PASS/SKIP 算进签名、护栏⑤ 走 append_event 落 pending、护栏④ 不看真实 diff / 只看最后一提交 / 一删一增抵消，对应断言各红）
-arfix_out="$(python3 - "$H" "$T" <<'PYARFIX' 2>&1
+python3 - "$H" "$T" <<'PYARFIX' > "$T/arfix.out" 2>&1
 import json, os, shutil, subprocess, sys, tempfile, time
 H, T = sys.argv[1], sys.argv[2]
 sys.path.insert(0, os.path.join(H, "scripts"))
@@ -969,7 +969,7 @@ try:
     ok, why = pump_rework.check_auto_rework(root=root, thing="f4add", max_rounds=2, rounds=0,
                                             statuses=["FAIL"], findings=["tests/test_a.py:1 局部单测失败"])
     assert ok and "五道护栏通过" in why, (ok, why)
-    # 负向③：多行断言 assert ( 开了括号，离 assert 超过 5 行的中间行改期望值 → 拦停（状态按整份文件逐行算，不靠 diff 上下文窗口）
+    # 负向③：多行断言 assert(...) 开了括号，离 assert 超过 5 行的中间行改期望值 → 拦停（状态按整份文件逐行算，不靠 diff 上下文窗口）
     wtl = wt_for("f4long")
     long_body = "def test_long():\n    assert (\n" + "        1 == 1,\n" * 6
     open(os.path.join(wtl, "tests", "test_long.py"), "w", encoding="utf-8").write(long_body + "        result == 1,\n    )\n")
@@ -1013,8 +1013,8 @@ try:
 finally:
     shutil.rmtree(root, ignore_errors=True)
 PYARFIX
-)"
 arfix_rc=$?
+arfix_out="$(cat "$T/arfix.out")"
 case "$arfix_out" in *ARFIXOK*) arfix_ok=0;; (*) arfix_ok=1;; esac
 [ "$arfix_rc$arfix_ok" = 00 ] || { echo "--53b 返工护栏 F1–F4 边界回归--"; printf '%s\n' "$arfix_out" | tail -45; }
 ok "返工护栏边界 F1–F4：阻断级/block=True 拦停升级、局部[中]放行；失败指纹忽略 PASS/SKIP 同错两轮触发护栏③；主控 >30 分钟未读审计仍落 events.jsonl 不落 pending；真实 git diff 按 before_head 全范围拦停删除/改写断言（多提交与一删一增都拦）及新增 skip、纯新增断言/只改实现放行、无工作树/非 git/无返工提交安全跳过" $(( arfix_rc | arfix_ok ))
