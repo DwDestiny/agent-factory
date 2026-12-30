@@ -169,15 +169,19 @@ assert case({"stderr.txt": "HTTP 404 model_not_found: no such model\n"})["kind"]
 got_down_same = case({"stderr.txt": "try_files /$1 =404;\nError: HTTP 404 - model foo does not exist\n"})
 assert got_down_same and got_down_same["kind"] == "下架" and "model foo does not exist" in got_down_same["detail"] and "try_files" not in got_down_same["detail"], got_down_same
 assert case({"stderr.txt": "Error: HTTP 404 - model test_model does not exist\n"})["kind"] == "下架"
-got_down_block = case({"stderr.txt": 'HTTP/1.1 404 Not Found\n{\n  "error": {\n    "message": "The model foo does not exist"\n  }\n}\n'})
+got_down_block = case({"stderr.txt": 'HTTP/1.1 404 Not Found\n{\n  "error": {\n    "type": "not_found_error",\n    "message": "The model foo does not exist"\n  }\n}\n'})
 assert got_down_block and got_down_block["kind"] == "下架" and "does not exist" in got_down_block["detail"], got_down_block
 assert case({"stderr.txt": "HTTP 502 Bad Gateway from upstream\n"})["kind"] == "上游故障"
 assert case({"stderr.txt": "HTTP/1.1 503 Service Unavailable\n"})["kind"] == "上游故障"
 assert case({"stderr.txt": "HTTP/1.1 507 Insufficient Storage\n"})["kind"] == "上游故障"
 assert case({"relay.log": "status=507 upstream storage full\n"})["kind"] == "上游故障"
+assert case({"relay.log": "line=primary error=ConnectionRefusedError\n"})["kind"] == "上游故障"
+assert case({"relay.log": "line=review status=503 kind=rate reset=0\n"})["kind"] == "上游故障"
 assert case({"driver-remote.log": "模型出错：This model is unavailable right now. Please retry in a moment or switch models.\n"})["kind"] == "上游故障"
 assert case({"stderr.txt": "HTTP 401 Unauthorized: invalid api key\n"})["kind"] == "登录失效"
 assert case({"stderr.txt": "HTTP 401 Unauthorized: token signature could not be verified\n"})["kind"] == "登录失效"
+assert case({"stderr.txt": '{"error":{"status":"401","message":"Request rejected"}}\n'})["kind"] == "登录失效"
+assert case({"relay.log": "line=test status=401 kind=rate reset=0\n"})["kind"] == "登录失效"
 assert case({"stderr.txt": "openai.AuthenticationError: Error code: 401 - invalid_api_key\n"})["kind"] == "登录失效"
 assert case({"stderr.txt": "HTTP 403 Forbidden\n"})["kind"] == "登录失效"
 assert case({}, 1)["kind"] == "起不来"   # 本机工人一个字没写、一步没干就退

@@ -354,6 +354,8 @@ _STRONG_FAULT_HEAD_RE = re.compile(
     r"(?:模型出错|错误|报错|异常|失败|故障)\s*[:：]"
     r")"
 )
+_RELAY_RECORD_RE = re.compile(r"(?i)^line=\S+\s+(?:status=\d{3}\b|error=[A-Za-z_]\w*)")
+_JSON_FIELD_LINE_RE = re.compile(r'^\s*["\'][A-Za-z0-9_.-]+["\']\s*:\s*')
 _HTTP_KV_HEADER_RE = re.compile(
     r"(?i)^(?:content-type|content-length|transfer-encoding|connection|date|server|"
     r"cache-control|location|retry-after|vary|etag|x-[a-z0-9-]+)\s*:"
@@ -361,8 +363,8 @@ _HTTP_KV_HEADER_RE = re.compile(
 
 _MODEL_NOT_FOUND_RE = re.compile(r"(?i)\bmodel[_ -]?not[_ -]?found\b")
 _HTTP_404_CTX_RE = re.compile(
-    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?|"
-    r"[\"']?(?:status|status_code|statusCode|code)[\"']?\s*:)\s*[:=\-]?\s*404\b"
+    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?)\s*[:=\-]?\s*404\b"
+    r"|[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?404[\"']?(?=\s*[,}\]]|$)"
     r"|\b404\s+(?:not\s+found|model|error|status\b|client\s+error|模型|不存在)"
     r"|\b404\s*[:：\-]"
 )
@@ -371,14 +373,14 @@ _HTTP_404_HEADER_RE = re.compile(
     r"\bstatus(?:\s*_?code)?\s*[:=]\s*404\b|"
     r"\b(?:API\s*)?error(?:\s+code)?\s*[:=\-]?\s*404\b|"
     r"^\s*404\s+(?:not\s+found|error|client\s+error)\b|"
-    r"[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?404[\"']?)"
+    r"[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?404[\"']?(?=\s*[,}\]]|$))"
 )
 _MODEL_WORD_RE = re.compile(r"(?i)\bmodel\b|模型")
 _NOT_FOUND_WORD_RE = re.compile(r"(?i)\b(?:not\s+found|does\s+not\s+exist)\b|不存在")
 
 _AUTH_401_CTX_RE = re.compile(
-    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?|"
-    r"[\"']?(?:status|status_code|statusCode|code)[\"']?\s*:)\s*[:=\-]?\s*401\b"
+    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?)\s*[:=\-]?\s*401\b"
+    r"|[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?401[\"']?(?=\s*[,}\]]|$)"
     r"|\b401\s+(?:unauthorized|authentication|invalid|error|status\b|client\s+error|登录|未授权)"
     r"|\b401\s*[:：\-]\s*(?:unauthorized|invalid|auth|token|登录|未授权)"
 )
@@ -395,8 +397,8 @@ _AUTH_STRONG_RE = re.compile(
 )
 _AUTH_UNAUTH_RE = re.compile(r"(?i)\bunauthorized\b")
 _AUTH_403_CTX_RE = re.compile(
-    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?|"
-    r"[\"']?(?:status|status_code|statusCode|code)[\"']?\s*:)\s*[:=\-]?\s*403\b"
+    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?)\s*[:=\-]?\s*403\b"
+    r"|[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?403[\"']?(?=\s*[,}\]]|$)"
     r"|\b403\s+(?:forbidden|access\s+denied|permission|error|status\b|client\s+error)"
     r"|\b403\s*[:：\-]\s*(?:forbidden|access|permission|denied)"
 )
@@ -407,8 +409,8 @@ _AUTH_403_STRONG_RE = re.compile(
 _AUTH_FORBIDDEN_RE = re.compile(r"(?i)\b(?:forbidden|access[\s_-]*denied)\b")
 
 _UPSTREAM_5XX_CTX_RE = re.compile(
-    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?|"
-    r"[\"']?(?:status|status_code|statusCode|code)[\"']?\s*:)\s*[:=\-]?\s*5\d\d\b"
+    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?)\s*[:=\-]?\s*5\d\d\b"
+    r"|[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?5\d\d[\"']?(?=\s*[,}\]]|$)"
     r"|\b5\d\d\s+(?:bad\s+gateway|service\s+unavailable|gateway\s+time[\s-]?out|"
     r"internal\s+server\s+error|server\s+error|insufficient\s+storage|not\s+implemented|"
     r"loop\s+detected|upstream|overloaded|origin\b|web\s+server|"
@@ -430,7 +432,7 @@ _UPSTREAM_PHRASE_RE = re.compile(
     r"|\bupstream[\s_-]*(?:connect[\s_-]*error|request[\s_-]*timeout|timed[\s_-]*out|error|unavailable|disconnect|reset)\b"
 )
 _CONNECT_FAULT_RE = re.compile(
-    r"(?i)\bconnection[\s_-]*(?:refused|reset|timed?[\s_-]*out)\b"
+    r"(?i)\bconnection[\s_-]*(?:refused|reset|timed?[\s_-]*out)(?:error)?\b"
     r"|\bcould[\s_-]*not[\s_-]*connect\b"
     r"|\bnetwork[\s_-]*unreachable\b"
     r"|\btemporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution\b"
@@ -469,13 +471,15 @@ def _is_noise_line(line):
 
 
 def _is_discussion_line(line):
-    """排除无强协议错误头的评审/汇报/文档/单测讨论行；保留带否定校验错误（如 could not be verified）的真实协议报错。"""
+    """排除无强协议错误头的评审/汇报/文档/单测讨论行；保留结构化 relay 记录与否定校验报错。"""
     s = (line or "").strip()
     if not s:
         return True
+    body = _LOG_PREFIX_RE.sub("", s).lstrip()
+    if _RELAY_RECORD_RE.match(body):
+        return False
     if _REPORT_DONE_CN_RE.search(s):
         return True
-    body = _LOG_PREFIX_RE.sub("", s).lstrip()
     strong_head = bool(_STRONG_FAULT_HEAD_RE.match(body))
     if not _NEGATED_DONE_EN_RE.search(s):
         if strong_head:
@@ -489,7 +493,7 @@ def _is_discussion_line(line):
 
 
 def _match_down_stream(lines):
-    """逐行（或同一相邻 API 404 错误块内至多 4 行）识别模型下架，绝不跨无关日志行拼接。"""
+    """逐行（或同一相邻 API 404 错误块内）识别模型下架，绝不跨无关日志行拼接。"""
     n = len(lines)
     for i, raw in enumerate(lines):
         if _is_noise_line(raw) or _is_discussion_line(raw):
@@ -500,14 +504,19 @@ def _match_down_stream(lines):
         if _HTTP_404_CTX_RE.search(line) and _MODEL_WORD_RE.search(line) and _NOT_FOUND_WORD_RE.search(line):
             return line
         if _HTTP_404_HEADER_RE.search(line):
-            for j in range(i + 1, min(n, i + 5)):
+            in_json = "{" in line
+            for j in range(i + 1, min(n, i + 7)):
                 nxt_raw = lines[j]
                 nxt = nxt_raw.strip()
                 if not nxt or _is_noise_line(nxt_raw) or _is_discussion_line(nxt_raw):
                     break
                 if _MODEL_NOT_FOUND_RE.search(nxt) or (_MODEL_WORD_RE.search(nxt) and _NOT_FOUND_WORD_RE.search(nxt)):
                     return "{} {}".format(line, nxt)
-                if _HTTP_KV_HEADER_RE.match(nxt) or nxt in ("{", "}", "},") or re.match(r'^["\']?(?:error|detail|body|response)["\']?\s*:\s*\{?$', nxt, re.I):
+                if "{" in nxt:
+                    in_json = True
+                if _HTTP_KV_HEADER_RE.match(nxt) or nxt in ("{", "}", "},"):
+                    continue
+                if in_json and _JSON_FIELD_LINE_RE.match(nxt):
                     continue
                 if j >= i + 2:
                     break
