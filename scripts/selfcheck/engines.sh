@@ -68,6 +68,11 @@ case "$mode" in
   f1stream402) printf '%s\n' '已完成第 1 步，正在拉取配置...' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 0 ;;
   f1streampretty402) printf '%s\n' '已完成第 1 步，正在拉取配置...' 'HTTP 402' '{' '  "error": {"code": "wallet_required"}' '}'; exit 0 ;;
   f1tests402) printf '%s\n' 'tests passed' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 0 ;;
+  v016n10) printf '%s\n' '10 passed' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 0 ;;
+  v016n10t) printf '%s\n' '10 tests passed' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 0 ;;
+  v016all) printf '%s\n' 'All tests passed' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 0 ;;
+  v016ver) printf '%s\n' 'VERIFIED 2026-12-30T00:00:00Z v016 pi v1 1 hash sha' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 0 ;;
+  v016pass) printf '%s\n' 'PASS 全部自检过' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 0 ;;
   f1tests402rc9) printf '%s\n' 'tests passed' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 9 ;;
   f2cn402) printf '%s\n' '测试通过' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 0 ;;
   f2cn402rc9) printf '%s\n' '测试通过' 'HTTP 402 {"error":{"code":"wallet_required"}}'; exit 9 ;;
@@ -419,6 +424,54 @@ for m in mode3progressbare dualstream402; do
 done
 [ -z "$m3nbad" ]; r=$?
 ok "三模式模式 3 反向（直连 rc=0）：自然语言进度句后无错误头的裸 JSON（同流/双流 stderr）均判 other、保持 rc=0、不写 engine-fault.txt/cooldown${m3nbad:+（${m3nbad}）}" "$r"
+# v016 试跑运行时 T05：转发状态文件 $out/tmp/relay-state.json 不是 dict（list / null / 坏 JSON / 数字 / 空文件）喂给 engine-classify.py（第 3 个参数），
+#     退 0、stderr 无 Traceback，照常按流判：流里没东西判 other、流里裸 402 wallet_required 仍判上游故障；正常 dict 状态照旧被认（kind=billing）。
+#     （负向核对：main 里“不是 dict 当没给”那几行去掉，list/null/数字喂进去 AttributeError Traceback、退 1，红；坏 JSON / 空文件原本就放行，一起钉住）
+v016st=""
+for st in list null badjson number empty dict; do
+  d="$T/o-v016st-$st"; mkdir -p "$d"
+  case "$st" in
+    list) printf '[1, 2]\n' > "$d/state.json" ;;
+    null) printf 'null\n' > "$d/state.json" ;;
+    badjson) printf '{"kind": "billing",\n' > "$d/state.json" ;;
+    number) printf '42\n' > "$d/state.json" ;;
+    empty) : > "$d/state.json" ;;
+    dict) printf '{"kind": "billing", "reason": "自检状态文件"}\n' > "$d/state.json" ;;
+  esac
+  printf '%s\n' 'report-pi' > "$d/stdout.txt"; : > "$d/stderr.txt"
+  o1="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" "$d/state.json" 2>"$d/err1")"; a1=$?
+  printf '%s\n' 'HTTP 402 {"error":{"code":"wallet_required"}}' > "$d/stdout.txt"
+  o2="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" "$d/state.json" 2>"$d/err2")"; a2=$?
+  k2="$(cut -f1 <<<"$o2")"
+  case "$st" in
+    dict) [ "$a1" = 0 ] && [ "$(cut -f1 <<<"$o1")" = 上游故障 ] && [ "$a2" = 0 ] && [ "$k2" = 上游故障 ] || v016st="${v016st}${st}(rc=${a1}/${a2},k=${k2}) " ;;
+    *) [ "$a1" = 0 ] && [ -z "$(cat "$d/err1")" ] && [ "$o1" = "$(printf 'other\t0\t0\t')" ] \
+         && [ "$a2" = 0 ] && [ -z "$(cat "$d/err2")" ] && [ "$k2" = 上游故障 ] || v016st="${v016st}${st}(rc=${a1}/${a2},k=${k2},err=$(head -c 120 "$d/err2" | tr '\n' ' ')) " ;;
+  esac
+done
+[ -z "$v016st" ]; r=$?
+ok "v016 T05 状态文件容错：relay-state.json 是 list/null/坏 JSON/数字/空文件时 engine-classify.py 退 0、无 Traceback，空流判 other、裸 402 wallet_required 仍判上游故障；dict 状态照旧认 kind=billing${v016st:+（${v016st}）}" "$r"
+# v016 试跑运行时 T06：直连 rc=0（FAC_CLASSIFY_RC=0）下完工句 + HTTP 402 判 other、保持 rc=0、不写 engine-fault.txt/cooldown——
+#     完工句 = 带件数（10 passed / 10 tests passed）、all tests passed、VERIFIED / PASS 回执头；
+#     反向并排：进度句（裸 tests passed、已完成第 1 步...）+ HTTP 402 仍判上游故障、rc=1、写 engine-fault.txt（老契约不退）；
+#     同一段“10 passed + 402”在 rc=1 下不走严格模式，照判上游故障。
+#     （负向核对：_exception_blocking_line 里完工句那两条正则去掉，10 passed/VERIFIED+402 判上游故障、退 1，红；
+#       进度句那条放行去掉，裸 tests passed+402 改判 other，反向这行红）
+v016done=""; v016prog=""
+for m in v016n10 v016n10t v016all v016ver v016pass; do
+  d="$T/o-m3-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(FAC_CLASSIFY_RC=0 python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 0 ] && [ "$ck" = other ] && [ ! -e "$d/engine-fault.txt" ] && [ ! -e "$d/cooldown" ] && [ ! -e "$d/quota-exhausted.txt" ] || v016done="${v016done}${m}(rc=${a},ck=${ck}) "
+  ck1="$(python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$ck1" = 上游故障 ] || v016done="${v016done}${m}-非严格模式(ck=${ck1}) "
+done
+for m in f1tests402 f2cn402 f1stream402; do
+  d="$T/o-m3p-$m"; mkdir -p "$d"; runpi "$m" "$d" 20; a=$?
+  ck="$(FAC_CLASSIFY_RC=0 python3 "$CLF" "$d/stdout.txt" "$d/stderr.txt" 2>/dev/null | cut -f1)"
+  [ "$a" = 1 ] && [ "$ck" = 上游故障 ] && grep -q '^上游故障' "$d/engine-fault.txt" 2>/dev/null && [ ! -e "$d/cooldown" ] || v016prog="${v016prog}${m}(rc=${a},ck=${ck}) "
+done
+[ -z "$v016done$v016prog" ]; r=$?
+ok "v016 T06 直连 rc=0 完工句放行：10 passed / 10 tests passed / All tests passed / VERIFIED / PASS + HTTP 402 判 other、保持 rc=0、不写 engine-fault.txt/cooldown；同文字 rc≠0 照判上游故障；反向：裸 tests passed / 测试通过 / 已完成第 1 步... + HTTP 402 仍判上游故障、rc=1、写 engine-fault.txt${v016done:+（完工：${v016done}）}${v016prog:+（进度：${v016prog}）}" "$r"
 # 本轮回归 F2 反向：假 pi 退 1 输出 billing 超时文本判 timeout_zero、不写 engine-fault.txt、不改写超时类
 f2nbad=""
 for m in f2neg1 f2neg2 f2neg3; do

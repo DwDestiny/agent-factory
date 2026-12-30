@@ -3768,6 +3768,67 @@ rm -rf "$D55"
 [ "$a$b" = 00 ] || { echo "--55 a=$a b=$b--"; echo "$fo55"; }
 ok "其他免费引擎 fac 直接落盘 cooldown：free_day_tripped/select_engine 幂等同步 free-streak 3 列（同 until 不双计、第 2 个 until 达阈值降居健康订阅、老 2 列兼容跨日重数） $a$b" $(( a | b ))
 
+# 55b. v016 试跑运行时 T07：免费引擎的冷却原因不是额度限流时，不涨 free-streak（当日限流计数），落盘和读到两条路一个口径
+#     ① enginefault.record_failure 真写 cooldown/<家>（「<kind>：<详情>」，kind 取 enginefault.FAULT_KINDS 全集：下架/登录失效/上游故障/起不来/timeout_zero）
+#        → 检查/选人路径同步 free-streak 时不计数（free_day_tripped 仍 False、计数 0）
+#     ② quota.write_cooldown 给免费引擎写同样的原因（探测 quota95 回写旧原因那条路）→ 只记 last_until 不计数，之后再读到同一份也不补计
+#     ③ 真的额度限流照涨：原因里带时间戳（…1734983402）的额度用完也记 1——402 按整词认，不被当成非额度；手动/手动冷却不数
+#     （负向核对：_sync_free_cooldown_streak 去掉原因判断，①里每行变 True 1，红；原因判断退回裸子串标记表、不认 enginefault 前缀，
+#       登录失效/起不来/下架 行变 False 1，红；write_cooldown 去掉原因判断无条件累加，wc 变 1 True 1 2，红；
+#       402 退回裸子串，ts 行变 False 0，红；额度用完也不数，wc 末位变 0、ts 仍 0，红）
+D55B="$T/freenonquota55b"; DH55B="$D55B/h"
+mkdir -p "$DH55B/engines"
+printf '#!/usr/bin/env bash\n# 收费：免费\necho 0 > "$3/rc"\n' > "$DH55B/engines/fr"
+printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$DH55B/engines/s1"
+chmod +x "$DH55B/engines/"*
+fn55b="$(FAC_HOME="$DH55B" FAC_ENGINES='fr s1' FAC_DYN_PICK=off python3 - "$H" <<'PY55B'
+import os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts"); import enginefault, quota
+home = os.environ["FAC_HOME"]; now = time.time()
+cd = os.path.join(home, "cooldown"); os.makedirs(cd, exist_ok=True)
+def cnt(): return quota._free_day_count("fr", now)
+def reset():
+    for p in (os.path.join(home, "free-streak", "fr"), os.path.join(cd, "fr")):
+        try: os.remove(p)
+        except OSError: pass
+    enginefault.write_state("fr", enginefault.default_state("fr"))
+def reason():
+    return open(os.path.join(cd, "fr"), encoding="utf-8").read().split(" ", 1)[1].strip()
+print("kinds", sorted(enginefault.FAULT_KINDS) == sorted(("下架", "登录失效", "上游故障", "起不来", "timeout_zero")),
+      all(k + "：" in quota._FAULT_KIND_PREFIXES for k in enginefault.FAULT_KINDS))
+for kind, detail in (("下架", " CLI 已下架"), ("登录失效", "401 Unauthorized"), ("上游故障", "HTTP 402 wallet_required at 1734983402"),
+                     ("起不来", "exit 127 command not found")):
+    reset()
+    enginefault.record_failure("fr", "fr", "j1", kind, detail); enginefault.record_failure("fr", "fr", "j2", kind, detail)
+    print(kind, reason().startswith(kind + "："), quota.free_day_tripped("fr", now), cnt())
+reset()
+for j in ("tz1", "tz2", "tz3"): enginefault.record_failure("fr", "fr", j, "timeout_zero", "零产出")
+print("timeout_zero", reason().startswith("timeout_zero："), quota.free_day_tripped("fr", now), cnt())
+reset()
+quota.write_cooldown("fr", int(now) + 600, "上游故障：HTTP 402 wallet_required")
+w1 = (cnt(), quota.free_day_tripped("fr", now))
+quota.write_cooldown("fr", int(now) + 700, "timeout_zero：连续超时零产出暂避")
+w2 = cnt()
+quota.write_cooldown("fr", int(now) + 800, "手动维护")
+w3 = cnt()
+quota.write_cooldown("fr", int(now) + 900, "额度用完")
+w4 = cnt()
+print("wc", w1[0], w1[1], w2, w3, w4)
+reset()
+quota.write_cooldown("fr", int(now) + 900, "额度用完，1734983402 后恢复")
+print("wcts", quota._free_day_count("fr", now), quota.free_day_tripped("fr", now))
+reset()
+open(os.path.join(cd, "fr"), "w", encoding="utf-8").write("%d 额度用完，1734983402 后恢复\n" % int(now + 900))
+print("ts", quota._free_day_count("fr", now), quota.free_day_tripped("fr", now), quota._free_day_count("fr", now))
+PY55B
+)"; a=$?
+has "$fn55b" 'kinds True True' && has "$fn55b" '下架 True False 0' && has "$fn55b" '登录失效 True False 0' \
+  && has "$fn55b" '上游故障 True False 0' && has "$fn55b" '起不来 True False 0' && has "$fn55b" 'timeout_zero True False 0' \
+  && has "$fn55b" 'wc 0 False 0 0 1' && has "$fn55b" 'wcts 1 False' && has "$fn55b" 'ts 0 False 1'; b=$?
+rm -rf "$D55B"
+[ "$a$b" = 00 ] || { echo "--55b a=$a b=$b--"; echo "$fn55b"; }
+ok "v016 T07 非额度冷却不涨免费日计数：enginefault 真写的下架/登录失效/上游故障/起不来/timeout_zero 冷却和 write_cooldown 写的同类原因都不计 free-streak（两条路同一口径），额度用完照涨；402 按整词认，原因带时间戳的额度用完照计 $a$b" $(( a | b ))
+
 # 56. #188 第二阶段：同角色净耗时平手裁决（role_speed_tiebreak）与 (engine, host) 单点场所故障避让（place_fault_avoid）
 #     - 仅同一角色（作者/审查/验收）近 24h rc==0 样本的 max(0, wall_s - queued_s) 中位数；样本 <5 中性；
 #       同档平手时净耗时快者胜出，但健康分差 >=8 时高分者先、绝不靠速度反超；3 家同档（100/500s、95/100s、91.4/50s）

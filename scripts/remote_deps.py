@@ -12,7 +12,7 @@ import os
 import re
 import sys
 
-SKIP_DIRS = {"node_modules", ".git", "_tmp", "_ref", "dist", "build", "vendor", "__pycache__"}
+SKIP_DIRS = {"node_modules", ".git", "_tmp", "_ref", "dist", "build", "vendor", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache"}
 NODE_LOCKS = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock")
 PY_LOCKS = ("requirements-dev.txt", "requirements.txt")
 
