@@ -2305,9 +2305,10 @@ dd_prep slash3 FAC_TOOLS_DIR=///
 # 相对 PATH 项里的 v99 节点绝不能被 try_node 选中写进 node-bin
 dd_prep relpath FAC_TOOLS_DIR="$DD_REMOTE/emptytools" DP_REMOTE_PATH="relonly:$DPSYS"
 [ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/relonly-node-ran" ] || dd_r=1
-# 空 PATH：外层解码仍可用 base64，内层脚本 PATH 为空；兜底后 ~/.local/bin 不以 : 结尾
+# 空 PATH：外层解码仍可用 sh（跑 sh -c '...'）、base64、bash，内层脚本 PATH 为空；兜底后 ~/.local/bin 不以 : 结尾
 mkdir -p "$DD_DECODE"
 ln -sf "$(command -v base64)" "$DD_DECODE/base64"
+ln -sf "$(command -v sh)" "$DD_DECODE/sh"   # 非交互 ssh 的默认 PATH 一定有 sh：rsh_t 解码串外层的 sh -c '...' 靠它
 printf '#!/bin/sh\nPATH=\nexport PATH\nexec %s "$@"\n' "$(command -v bash)" > "$DD_DECODE/bash"
 chmod +x "$DD_DECODE/bash"
 dd_prep empty FAC_TOOLS_DIR="$DD_REMOTE/emptytools" DP_SYSBIN="$DD_DECODE"
