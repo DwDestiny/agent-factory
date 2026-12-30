@@ -426,6 +426,7 @@ for a in "$@"; do
   [ "${#a}" -gt "$maxa" ] && maxa="${#a}"
   last="$a"
 done
+[ -n "${BIG_CAP:-}" ] && printf '%s' "$last" > "$BIG_CAP"
 printf '%s\t%s\n' "$nf" "$maxa" >> "$BIG_ARGS_META"
 if [ "$maxa" -gt 131072 ]; then
   echo "/bin/bash: Argument list too long" >&2
@@ -442,9 +443,9 @@ if [ -n "${BIG_MUX_COUNT:-}" ]; then
   fi
 fi
 if [ "$nf" = 1 ]; then
-  bash -c "$last" </dev/null
+  "${BIG_LOGIN_SH:-bash}" -c "$last" </dev/null
 else
-  bash -c "$last"
+  "${BIG_LOGIN_SH:-bash}" -c "$last"
 fi
 E
 REAL_B64="$(command -v base64)"
@@ -504,6 +505,25 @@ big_cnt2="$(wc -l < "$BIGD/cnt2" | tr -d ' ')"
 [ "$big_mksock" = 0 ] && [ "$big_rc2" = 0 ] && [ "$big_cnt2" = 2 ] && [ ! -e "$BIGSOCK" ] && cmp -s "$BIGD/expect.sha" "$BIGD/out2" && grep -q 'ssh 本机复用套接字故障' "$BIGD/err2"; r_big2=$?
 [ "$r_big2" = 0 ] || { echo "--4v2-mux mk=$big_mksock rc2=$big_rc2 cnt=$big_cnt2--"; cat "$BIGD/err2" 2>/dev/null; head -3 "$BIGD/out2" "$BIGD/expect.sha" 2>/dev/null; }
 ok "rsh_t mux 重试携带完整 stdin：首次退 255 报 mux 错并消耗 stdin 后，清掉坏 sock 重试第 2 次仍完整送达 >150KB 脚本并校验通过" "$r_big2"
+
+# 4v3. rsh_t 解码串外层包 sh -c '...'：远端登录壳是 csh/tcsh/fish 时不认 POSIX 的 $(...) 与 if 语法，登录壳那一层只能有 sh -c '…'，
+#      解码逻辑全在单引号里交给 sh；单参 < 256B、单引号外的登录壳层不含裸 if / $( ；登录壳换成 POSIX sh 实跑，stdin 的 base64 完整送达执行
+BIG_CAP="$BIGD/rcmd.cap"
+: > "$BIGD/meta3"
+env PATH="$BIGB:$PATH" BIG_LIB="$BIGD/rsh_lib.sh" BIG_SCRIPT="$BIGD/big.sh" BIG_ARGS_META="$BIGD/meta3" BIG_CAP="$BIG_CAP" BIG_LOGIN_SH=/bin/sh \
+  FAC_HOST=bigh FAC_PLACE_CONN= FAC_PLACE_CONNECT= FAC_JOB=bigj FAC_ENGINE=enga FAC_WORKTREE="$T/r" FAC_BRIEF="$T/body" FAC_OUT="$BIGD/out" FAC_PROJECT_ROOT="$T/r" FAC_BASE=main FAC_SSH_TIMEOUT=15 \
+  bash "$BIGD/run_rsh.sh" > "$BIGD/out3" 2> "$BIGD/err3"; big_rc3=$?
+big_max3="$(awk 'NR==1{print $2}' "$BIGD/meta3")"
+big_cmd3="$(cat "$BIG_CAP" 2>/dev/null)"
+big_pre3="${big_cmd3%%\'*}"; big_post3="${big_cmd3##*\'}"
+big_nostri3="${big_cmd3//\'/}"; big_nq3=$(( ${#big_cmd3} - ${#big_nostri3} ))
+big_r3=0
+[ "$big_rc3" = 0 ] && cmp -s "$BIGD/expect.sha" "$BIGD/out3" || big_r3=1
+[ "$big_nq3" = 2 ] && [ "$big_pre3" = "sh -c " ] && [ -z "$big_post3" ] || big_r3=1
+case "$big_pre3$big_post3" in *"if "*|*'$('*) big_r3=1;; esac
+[ -n "$big_max3" ] && [ "$big_max3" -lt 256 ] && [ "${#big_cmd3}" -lt 256 ] || big_r3=1
+[ "$big_r3" = 0 ] || { echo "--4v3-rcmd rc=$big_rc3 max=$big_max3 len=${#big_cmd3} quotes=$big_nq3 pre=[$big_pre3] post=[$big_post3]--"; cat "$BIGD/err3" 2>/dev/null; head -3 "$BIGD/out3" "$BIGD/expect.sha" 2>/dev/null; }
+ok "rsh_t 解码串外层包 sh -c '...'：传给 ssh 的远程命令以 sh -c ' 开头、单引号共 ${big_nq3} 个且引号外不含裸 if / \$( ，单参 ${big_max3}B < 256B；登录壳换成 POSIX sh 实跑，stdin 的 base64 完整送达执行并校验通过" "$big_r3"
 
 # 4w. places.py 冷却判定：本机 mux 特征先豁免，真实 Connection refused（无近期心跳、主控不忙）照旧冷却
 #     （负向核对：撤掉 log_is_local_mux_failure 豁免，前三条 cool 变 True，红；放宽到 Connection refused，最后一条 cool 变 False，红）

@@ -289,10 +289,10 @@ mux_clean_sock() {
   rm -f -- "$p" || { echo "ssh 本机复用套接字清理失败：$p" >&2; return 1; }
 }
 mux_err_tmp() { mktemp "${TMPDIR:-/tmp}/fac-mux-err.XXXXXX" 2>/dev/null || mktemp /tmp/fac-mux-err.XXXXXX 2>/dev/null; }
-rsh_t() {   # rsh_t <秒> <脚本>：这条远程命令自己的上限；脚本经 stdin 传 base64（不拼进 ssh 命令行，避开 Linux 128KB MAX_ARG_STRLEN）；stdout 原样透传，stderr 落受控临时文件，只有本机 mux 故障才清掉坏套接字重试 1 次
+rsh_t() {   # rsh_t <秒> <脚本>：这条远程命令自己的上限；脚本经 stdin 传 base64（不拼进 ssh 命令行，避开 Linux 128KB MAX_ARG_STRLEN）；解码串包在 sh -c '...' 里（远端登录壳是 csh/tcsh/fish 也不碰 $(...) 与 if 语法）；stdout 原样透传，stderr 落受控临时文件，只有本机 mux 故障才清掉坏套接字重试 1 次
   local t="$1" script="$2" b64 rc errf retried rcmd
   b64=$(printf '%s\n' "$script" | base64 | tr -d '\n')
-  rcmd="if [ \"\$(printf 'YQ==' | base64 -d 2>/dev/null)\" = a ]; then base64 -d; else base64 -D; fi | bash"
+  rcmd="sh -c 'if [ \"\$(printf YQ== | base64 -d 2>/dev/null)\" = a ]; then base64 -d; else base64 -D; fi | bash'"
   errf="$(mux_err_tmp)" || errf=""
   if [ -z "$errf" ]; then
     timeout "$t" ssh "${SSHSTDIN[@]}" "$H" "$rcmd" <<< "$b64"
