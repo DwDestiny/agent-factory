@@ -8,6 +8,15 @@ land; has "$(cat "$T/o")" 没有验收回执; ok "没验收不合" $?
 mkdir -p _tmp/factory/a1; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n需要：无界面\n## 照样要能用的\n没有收紧\n' > _tmp/factory/a1/brief.md
 acc() { FAKE_VERDICT="$1" bash "$F" accept a1 "$2" "$X" 60 > "$T/o" 2>&1; }
 rcp() { bash "$F" receipt "$X" "$@" > "$T/o" 2>&1; }
+# fac receipt 先核目录在不在、是不是 git 工作树，再去算改动：以前不存在的目录也往下算，算出来是空的就误报“这个分支相对 beta 没有改动”（rel-016-ga 外审低项 #1）。
+# 不存在的目录报“工作树不存在”、在但不是 git 的空目录报“不是 git 工作树”，都退 2、不提“没有改动”；真工作树照旧往下走到查验收记录
+# （负向核对：拿掉 receipt 里核对目录和 git 工作树的两行，前两条红，第三条变成报“没有改动”）
+bash "$F" receipt /nonexistent-v017-wt-xyz a1 > "$T/o" 2>&1; rw_na=$?; has "$(cat "$T/o")" '工作树不存在：/nonexistent-v017-wt-xyz'; rw_nb=$?; has "$(cat "$T/o")" 没有改动; rw_nc=$?
+mkdir -p "$T/plain-empty"; bash "$F" receipt "$T/plain-empty" a1 > "$T/o" 2>&1; rw_nd=$?; has "$(cat "$T/o")" "不是 git 工作树：$T/plain-empty"; rw_ne=$?
+bash "$F" receipt "$X" a1 > "$T/o" 2>&1; rw_nf=$?; has "$(cat "$T/o")" 没有这件验收; rw_ng=$?
+[ "$rw_na" -ne 0 ] && [ "$rw_nb" = 0 ] && [ "$rw_nc" -ne 0 ] && [ "$rw_nd" -ne 0 ] && [ "$rw_ne" = 0 ] && [ "$rw_nf" -ne 0 ] && [ "$rw_ng" = 0 ]; rw_r=$?
+[ "$rw_r" = 0 ] || echo "--receipt 工作树核对 ${rw_na}${rw_nb}${rw_nc}/${rw_nd}${rw_ne}/${rw_nf}${rw_ng}：$(head -1 "$T/o")--"
+ok "fac receipt 先核工作树：不存在的目录报“工作树不存在”、在但不是 git 的空目录报“不是 git 工作树”，都退 2 且不提“没有改动”；真工作树照旧走到查验收记录" "$rw_r"
 # 验收任务书没写界面要不要、项目也没声明：fac accept 不建验收工作树、不派、不记回执，说清写哪一行
 mkdir -p _tmp/factory/ax; printf '# 验收\n资源：cpu=0.1 mem=0.1。\n## 照样要能用的\n没有收紧\n' > _tmp/factory/ax/brief.md
 FAC_AUTHOR=enga bash "$F" accept ax enga "$X" 60 > "$T/o" 2>&1; a=$?
