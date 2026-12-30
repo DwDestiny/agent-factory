@@ -166,13 +166,40 @@ def case(files, rc=1):
     return enginefault.classify(d, rc, time.time())
 assert case({"engine-fault.txt": "下架 明说模型不存在\n"})["kind"] == "下架"
 assert case({"stderr.txt": "HTTP 404 model_not_found: no such model\n"})["kind"] == "下架"
+got_down_same = case({"stderr.txt": "try_files /$1 =404;\nError: HTTP 404 - model foo does not exist\n"})
+assert got_down_same and got_down_same["kind"] == "下架" and "model foo does not exist" in got_down_same["detail"] and "try_files" not in got_down_same["detail"], got_down_same
+got_down_block = case({"stderr.txt": 'HTTP/1.1 404 Not Found\n{\n  "error": {\n    "message": "The model foo does not exist"\n  }\n}\n'})
+assert got_down_block and got_down_block["kind"] == "下架" and "does not exist" in got_down_block["detail"], got_down_block
 assert case({"stderr.txt": "HTTP 502 Bad Gateway from upstream\n"})["kind"] == "上游故障"
+assert case({"stderr.txt": "HTTP/1.1 503 Service Unavailable\n"})["kind"] == "上游故障"
 assert case({"driver-remote.log": "模型出错：This model is unavailable right now. Please retry in a moment or switch models.\n"})["kind"] == "上游故障"
 assert case({"stderr.txt": "HTTP 401 Unauthorized: invalid api key\n"})["kind"] == "登录失效"
+assert case({"stderr.txt": "openai.AuthenticationError: Error code: 401 - invalid_api_key\n"})["kind"] == "登录失效"
 assert case({"stderr.txt": "HTTP 403 Forbidden\n"})["kind"] == "登录失效"
 assert case({}, 1)["kind"] == "起不来"   # 本机工人一个字没写、一步没干就退
 assert case({"stderr.txt": "task failed for a task reason\n"}) is None   # 认不出照旧环境失败，不乱换工人
 assert case({"stderr.txt": "HTTP 502 Bad Gateway\n", "envfail": "远程连不上\n"}) is None   # 机器的毛病照旧换场所
+
+# Issue #250 负例 A：跨行分散的 model + 不存在 + Nginx try_files =404 不得误判为下架
+fp_nginx = "model: gpt-x\n正在检查路由配置\n目标文件不存在\nlocation / {\n  try_files /$1 =404;\n}\n"
+assert case({"stderr.txt": fp_nginx}) is None, case({"stderr.txt": fp_nginx})
+assert case({"stderr.txt": "model: gpt-x\n", "relay.log": "HTTP 404 Not Found\n文件不存在\n"}) is None
+assert case({"stderr.txt": "HTTP 404 Not Found: https://example.invalid/asset.js\n"}) is None
+assert case({"stderr.txt": "```\nHTTP 404 model_not_found: demo\nHTTP 401 Unauthorized\nHTTP 502 Bad Gateway\n```\n"}) is None
+assert case({"stderr.txt": "修复了 HTTP 404 model_not_found 误判并补充了测试\n"}) is None
+
+# 负例 B：diff / 单测 / 配置 / 讨论语境中的 401/403/5xx 不得误判为登录失效或上游故障
+fp_code_test = (
+    "diff --git a/routes.ts b/routes.ts\n"
+    "+ return res.status(401).json({ error: 'unauthorized' })\n"
+    "- error_page 502 503 504 /50x.html;\n"
+    "test_403_forbidden PASS\n"
+    "503 FEATURE_NOT_ENABLED\n"
+    "测试验证：功能未开启时返回 503 FEATURE_NOT_ENABLED\n"
+    "Updated authentication middleware and fetched upstream/beta\n"
+    "allocated 512 MB buffer\n"
+)
+assert case({"stderr.txt": fp_code_test}) is None, case({"stderr.txt": fp_code_test})
 
 # 冷却时长本身：下架一次 24 小时；上游故障两件起 15 分钟，试用再倒逐次翻倍，到 4 小时封顶
 r = enginefault.record_failure("efsev", "eng", "j1", "下架", "404")
