@@ -166,13 +166,83 @@ def case(files, rc=1):
     return enginefault.classify(d, rc, time.time())
 assert case({"engine-fault.txt": "下架 明说模型不存在\n"})["kind"] == "下架"
 assert case({"stderr.txt": "HTTP 404 model_not_found: no such model\n"})["kind"] == "下架"
+got_down_same = case({"stderr.txt": "try_files /$1 =404;\nError: HTTP 404 - model foo does not exist\n"})
+assert got_down_same and got_down_same["kind"] == "下架" and "model foo does not exist" in got_down_same["detail"] and "try_files" not in got_down_same["detail"], got_down_same
+assert case({"stderr.txt": "Error: HTTP 404 - model test_model does not exist\n"})["kind"] == "下架"
+assert case({"stderr.txt": "HTTP 404: models/gemini-x is not found for API version v1beta\n"})["kind"] == "下架"
+got_down_block = case({"stderr.txt": 'HTTP/1.1 404 Not Found\n{\n  "error": {\n    "type": "not_found_error",\n    "message": "The model foo does not exist. See docs for supported models."\n  }\n}\n'})
+assert got_down_block and got_down_block["kind"] == "下架" and "does not exist" in got_down_block["detail"], got_down_block
+got_down_http_blank = case({"stderr.txt": 'HTTP/1.1 404 Not Found\nContent-Type: application/json\nAccess-Control-Allow-Origin: *\n\n{"error":{"message":"The model foo does not exist"}}\n'})
+assert got_down_http_blank and got_down_http_blank["kind"] == "下架" and "does not exist" in got_down_http_blank["detail"], got_down_http_blank
 assert case({"stderr.txt": "HTTP 502 Bad Gateway from upstream\n"})["kind"] == "上游故障"
+assert case({"stderr.txt": "HTTP/1.1 503 Service Unavailable\n"})["kind"] == "上游故障"
+assert case({"stderr.txt": "openai.error.ServiceUnavailableError: The server had an error while processing your request\n"})["kind"] == "上游故障"
+assert case({"stderr.txt": "HTTP/1.1 507 Insufficient Storage\n"})["kind"] == "上游故障"
+assert case({"relay.log": "status=507 upstream storage full\n"})["kind"] == "上游故障"
+assert case({"relay.log": "line=primary error=ConnectionRefusedError\n"})["kind"] == "上游故障"
+assert case({"relay.log": "2026-12-30T01:00:00Z line=primary error=gaierror\n"})["kind"] == "上游故障"
+assert case({"stderr.txt": "Error: all upstream lines failed\n"})["kind"] == "上游故障"
+assert case({"relay.log": "line=review status=503 kind=rate reset=0\n"})["kind"] == "上游故障"
 assert case({"driver-remote.log": "模型出错：This model is unavailable right now. Please retry in a moment or switch models.\n"})["kind"] == "上游故障"
 assert case({"stderr.txt": "HTTP 401 Unauthorized: invalid api key\n"})["kind"] == "登录失效"
+assert case({"stderr.txt": "Error: invalid_api_key. Please review your API key.\n"})["kind"] == "登录失效"
+assert case({"stderr.txt": "HTTP 401 Unauthorized: token signature could not be verified\n"})["kind"] == "登录失效"
+assert case({"stderr.txt": '{"error":{"status":"401","message":"Request rejected"}}\n'})["kind"] == "登录失效"
+assert case({"relay.log": "line=test status=401 kind=rate reset=0\n"})["kind"] == "登录失效"
+assert case({"stderr.txt": "openai.AuthenticationError: Error code: 401 - invalid_api_key\n"})["kind"] == "登录失效"
 assert case({"stderr.txt": "HTTP 403 Forbidden\n"})["kind"] == "登录失效"
 assert case({}, 1)["kind"] == "起不来"   # 本机工人一个字没写、一步没干就退
 assert case({"stderr.txt": "task failed for a task reason\n"}) is None   # 认不出照旧环境失败，不乱换工人
+assert case({"stderr.txt": "xml.etree.ElementTree.ParseError: not well-formed (invalid token): line 1, column 6\n"}) is None   # XML 解析术语 invalid token 不得误判登录失效
 assert case({"stderr.txt": "HTTP 502 Bad Gateway\n", "envfail": "远程连不上\n"}) is None   # 机器的毛病照旧换场所
+
+# Issue #250 负例 A：跨行分散的 model + 不存在 + Nginx try_files =404 不得误判为下架
+fp_nginx = "model: gpt-x\n正在检查路由配置\n目标文件不存在\nlocation / {\n  try_files /$1 =404;\n}\n"
+assert case({"stderr.txt": fp_nginx}) is None, case({"stderr.txt": fp_nginx})
+assert case({"stderr.txt": "model: gpt-x\n", "relay.log": "HTTP 404 Not Found\n文件不存在\n"}) is None
+assert case({"stderr.txt": "HTTP 404 Not Found: https://example.invalid/asset.js\n"}) is None
+assert case({"stderr.txt": "```\nHTTP 404 model_not_found: demo\nHTTP 401 Unauthorized\nHTTP 502 Bad Gateway\n```\n"}) is None
+assert case({"stderr.txt": "修复了 HTTP 404 model_not_found 误判并补充了测试\n"}) is None
+
+# 负例 B：diff / 单测 / 配置 / 讨论语境中的 401/403/5xx 不得误判为登录失效或上游故障
+fp_code_test = (
+    "diff --git a/routes.ts b/routes.ts\n"
+    "+ return res.status(401).json({ error: 'unauthorized' })\n"
+    "- error_page 502 503 504 /50x.html;\n"
+    "test_403_forbidden PASS\n"
+    "503 FEATURE_NOT_ENABLED\n"
+    "测试验证：功能未开启时返回 503 FEATURE_NOT_ENABLED\n"
+    "Updated authentication middleware and fetched upstream/beta\n"
+    "allocated 512 MB buffer\n"
+)
+assert case({"stderr.txt": fp_code_test}) is None, case({"stderr.txt": fp_code_test})
+
+got_hdr404 = case({"stderr.txt": 'HTTP/1.1 404 Not Found\nReport-To: {"group":"cf-nel"}\nNEL: {"report_to":"cf-nel"}\nLocation: /v1\nSet-Cookie: sid=404\nContent-Type: application/json\n\n{"type":"error","error":{"type":"not_found_error","message":"model: claude-3-7-sonnet"}}\n'})
+assert got_hdr404 and got_hdr404["kind"] == "下架", got_hdr404
+got_anthropic_one = case({"stderr.txt": 'Error code: 404 - {"type":"error","error":{"type":"not_found_error","message":"model: claude-3-7-sonnet"}}\n'})
+assert got_anthropic_one and got_anthropic_one["kind"] == "下架", got_anthropic_one
+got_anthropic_pretty = case({"stderr.txt": 'HTTP/1.1 404 Not Found\n{\n  "type": "error",\n  "error": {\n    "type": "not_found_error",\n    "message": "model: claude-3-7-sonnet"\n  }\n}\n'})
+assert got_anthropic_pretty and got_anthropic_pretty["kind"] == "下架", got_anthropic_pretty
+t_fences = time.monotonic()
+unclosed = "".join("```lang%d\n" % i for i in range(2000))
+assert case({"stderr.txt": unclosed}) is None
+assert time.monotonic() - t_fences < 0.5
+t_big = time.monotonic()
+big_line = "permission denied .toBe(" * 2100
+assert case({"stderr.txt": big_line}) is None
+assert time.monotonic() - t_big < 0.5
+assert case({"stderr.txt": '  "status": 401,\n'}) is None
+assert case({"stderr.txt": '  "code": 401,\n'}) is None
+assert case({"stderr.txt": '  "status": 500,\n'}) is None
+assert case({"stderr.txt": '{"error":{"status":401,"message":"Invalid API key"}}\n'})["kind"] == "登录失效"
+assert case({"stderr.txt": "client.go:142: HTTP 502 Bad Gateway\n"})["kind"] == "上游故障"
+assert case({"stderr.txt": "runner.zsh:12: command not found: codex\n"})["kind"] == "起不来"
+assert case({"stderr.txt": "HTTP 502 Bad Gateway\n"}, rc=0) is None
+got_explicit_rc0 = case({"stderr.txt": "HTTP 502 Bad Gateway\n", "engine-fault.txt": "上游故障 明说\n"}, rc=0)
+assert got_explicit_rc0 and got_explicit_rc0["kind"] == "上游故障", got_explicit_rc0
+got_relay404 = case({"stderr.txt": "Error: model claude-3-7-sonnet does not exist\n", "relay.log": "2026-12-30T01:00:00Z line=primary status=404 kind=rate reset=0\n"})
+assert got_relay404 and got_relay404["kind"] == "下架", got_relay404
+assert case({"stderr.txt": "Error: model claude-3-7-sonnet does not exist\n", "relay.log": "line=primary status=402 kind=billing reset=0\n"}) is None
 
 # 冷却时长本身：下架一次 24 小时；上游故障两件起 15 分钟，试用再倒逐次翻倍，到 4 小时封顶
 r = enginefault.record_failure("efsev", "eng", "j1", "下架", "404")
