@@ -361,10 +361,7 @@ _STRONG_FAULT_HEAD_RE = re.compile(
 )
 _RELAY_RECORD_RE = re.compile(r"(?i)^line=\S+\s+(?:status=\d{3}\b|error=[A-Za-z_]\w*)")
 _JSON_FIELD_LINE_RE = re.compile(r'^\s*["\'][A-Za-z0-9_.-]+["\']\s*:\s*')
-_HTTP_KV_HEADER_RE = re.compile(
-    r"(?i)^(?:content-type|content-length|transfer-encoding|connection|date|server|"
-    r"cache-control|location|retry-after|vary|etag|x-[a-z0-9-]+)\s*:"
-)
+_HTTP_HEADER_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*:\s*")
 
 _MODEL_NOT_FOUND_RE = re.compile(r"(?i)\bmodel[_ -]?not[_ -]?found(?:error|exception)?\b")
 _HTTP_404_CTX_RE = re.compile(
@@ -515,7 +512,9 @@ def _match_down_stream(lines):
             is_http_resp = bool(re.match(r"(?i)^HTTP(?:/\d(?:\.\d)?)?\s+404\b", _TS_PREFIX_RE.sub("", line).lstrip()))
             in_json = "{" in line
             blank_skipped = False
-            for j in range(i + 1, min(n, i + 8)):
+            header_lines = 0
+            body_lines = 0
+            for j in range(i + 1, min(n, i + 28)):
                 nxt_raw = lines[j]
                 nxt = nxt_raw.strip()
                 if not nxt:
@@ -528,17 +527,22 @@ def _match_down_stream(lines):
                 if "{" in nxt:
                     in_json = True
                 json_field = bool(in_json and _JSON_FIELD_LINE_RE.match(nxt))
+                if is_http_resp and not in_json and not blank_skipped and _HTTP_HEADER_LINE_RE.match(nxt) and header_lines < 20:
+                    header_lines += 1
+                    continue
                 if not json_field and _is_discussion_line(nxt_raw):
                     break
                 if json_field and (_REPORT_DONE_CN_RE.search(nxt) or (not _NEGATED_DONE_EN_RE.search(nxt) and _HEAD_REPORT_TAIL_EN_RE.search(nxt))):
                     break
                 if _MODEL_NOT_FOUND_RE.search(nxt) or (_MODEL_WORD_RE.search(nxt) and _NOT_FOUND_WORD_RE.search(nxt)):
                     return "{} {}".format(line, nxt)
-                if _HTTP_KV_HEADER_RE.match(nxt) or nxt in ("{", "}", "},"):
+                if nxt in ("{", "}", "},") or json_field:
+                    body_lines += 1
+                    if body_lines >= 8:
+                        break
                     continue
-                if json_field:
-                    continue
-                if j >= i + 2:
+                body_lines += 1
+                if body_lines >= 2:
                     break
     return ""
 
