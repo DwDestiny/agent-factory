@@ -900,13 +900,53 @@ skill_links_commit() { local r="$1" sk name d l p paths=()
   git -C "$r" diff --cached --quiet -- "${paths[@]}" 2>/dev/null && return 0
   git -C "$r" commit -q -m "fix(skills): 补齐 .claude/.agent 验收 skill 相对软链接" -- "${paths[@]}" >/dev/null 2>&1 || return 1
   return 0; }
-skill_links_check() { local r="$1" d sk name l missing=0
+# fail-closed：.claude/.agent 或它们的 skills 缺了、换成断链/绝对路径/越出仓库的软链都拦（以前静默 continue 退 0）；
+# 只认相对软链且解析后落在仓库 $r 里的真目录（.claude/skills -> ../.agents/skills）；.agents/skills 下一个真技能目录都没有才放行
+skill_links_check() { local r="$1" d sk name l missing=0 real=0 tgt bad rp
   [ -n "$r" ] && [ -d "$r" ] || return 0
   [ -d "$r/.agents/skills" ] || return 0
+  for sk in "$r"/.agents/skills/*; do
+    if [ -d "$sk" ] && [ ! -L "$sk" ]; then real=1; break; fi
+  done
+  [ "$real" = 1 ] || return 0
   for d in .claude .agent; do
-    [ ! -L "$r/$d" ] || continue
-    [ ! -L "$r/$d/skills" ] || continue
-    [ -d "$r/$d/skills" ] || continue
+    l="$r/$d"
+    if [ -L "$l" ]; then
+      bad=0; tgt="$(readlink "$l" 2>/dev/null)"
+      if [ -z "$tgt" ] || [ "${tgt#/}" != "$tgt" ] || [ ! -d "$l" ]; then
+        bad=1
+      else
+        rp="$(cd "$l" 2>/dev/null && pwd -P)"
+        case "$rp/" in "$(cd "$r" 2>/dev/null && pwd -P)"/*) ;; *) bad=1 ;; esac
+      fi
+      if [ "$bad" = 1 ]; then
+        echo "skill_links_check：$d 是非法或断链软链接" >&2
+        missing=1
+        continue
+      fi
+      continue
+    fi
+    l="$r/$d/skills"
+    if [ -L "$l" ]; then
+      bad=0; tgt="$(readlink "$l" 2>/dev/null)"
+      if [ -z "$tgt" ] || [ "${tgt#/}" != "$tgt" ] || [ ! -d "$l" ]; then
+        bad=1
+      else
+        rp="$(cd "$l" 2>/dev/null && pwd -P)"
+        case "$rp/" in "$(cd "$r" 2>/dev/null && pwd -P)"/*) ;; *) bad=1 ;; esac
+      fi
+      if [ "$bad" = 1 ]; then
+        echo "skill_links_check：$d/skills 是非法或断链软链接" >&2
+        missing=1
+        continue
+      fi
+      continue
+    fi
+    if [ ! -d "$l" ]; then
+      echo "skill_links_check：缺少目录 $d/skills" >&2
+      missing=1
+      continue
+    fi
     for sk in "$r"/.agents/skills/*; do
       [ -d "$sk" ] && [ ! -L "$sk" ] || continue
       name="${sk##*/}"

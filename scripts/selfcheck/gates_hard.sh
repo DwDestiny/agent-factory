@@ -396,6 +396,26 @@ rm -f "$SC/.claude/skills"; mv "$SC/.claude/skills.bak" "$SC/.claude/skills"
 [ "$r" = 0 ] || { echo "--skill_links_check a=$a b=$b c=$c/$c2 d=$d e=$e/$e2 f=$f--"; printf '%s\n' "$o2" "$o4"; }
 ok "skill_links 覆盖全部技能目录（split-demo 也补链）；skill_links_check 放行齐全/已存在真目录/父目录软链接，拦住缺失和错指向（${a}${b}${c}${d}${e}${f}）" $r
 
+# 12b2. v0.16 发版前体验 T01：skill_links_check fail-closed——.claude/skills 整目录被删、换成绝对路径软链/断链软链/越出仓库的相对软链，
+#       .claude 本身换成绝对/断链软链，一律退非 0 并报 skill_links_check（以前静默 continue 退 0）；
+#       .agents/skills 下一个真技能目录都没有（空目录）才放行；合法相对软链 ../.agents/skills 照旧放行（见 12b f）
+skc2() { bash -c '. "$1"; skill_links_check "$2"' _ "$T/skchk.sh" "$1"; }
+S="$SC/.claude/skills"; mv "$S" "$T/skills.bak"
+g1="$(skc2 "$SC" 2>&1)"; g1r=$?; has "$g1" 'skill_links_check：缺少目录 .claude/skills'; g1m=$?
+ln -s "$SC/.agents/skills" "$S"; g2="$(skc2 "$SC" 2>&1)"; g2r=$?; has "$g2" 'skill_links_check：.claude/skills 是非法或断链软链接'; g2m=$?; rm -f "$S"
+ln -s ../nonexistent "$S"; g3="$(skc2 "$SC" 2>&1)"; g3r=$?; has "$g3" 'skill_links_check：.claude/skills 是非法或断链软链接'; g3m=$?; rm -f "$S"
+mkdir -p "$T/skout/skills"; ln -s ../../skout/skills "$S"; g4="$(skc2 "$SC" 2>&1)"; g4r=$?; has "$g4" 'skill_links_check：.claude/skills 是非法或断链软链接'; g4m=$?; rm -f "$S"
+rmdir "$SC/.claude"
+ln -s "$SC/.agents" "$SC/.claude"; g5="$(skc2 "$SC" 2>&1)"; g5r=$?; has "$g5" 'skill_links_check：.claude 是非法或断链软链接'; g5m=$?; rm -f "$SC/.claude"
+ln -s ../nope "$SC/.claude"; g6="$(skc2 "$SC" 2>&1)"; g6r=$?; has "$g6" 'skill_links_check：.claude 是非法或断链软链接'; g6m=$?; rm -f "$SC/.claude"
+mkdir "$SC/.claude"; mv "$T/skills.bak" "$S"
+SB="$T/skbare"; rm -rf "$SB"; mkdir -p "$SB/.agents/skills"; g7="$(skc2 "$SB" 2>&1)"; g7r=$?
+g8="$(skc2 "$SC" 2>&1)"; g8r=$?
+g=""; for i in 1 2 3 4 5 6; do eval "gr=\$g${i}r gm=\$g${i}m"; [ "$gr" != 0 ] && [ "$gm" = 0 ] || g="$g $i"; done
+[ -z "$g" ] && [ "$g7r" = 0 ] && [ "$g8r" = 0 ]; r=$?
+[ "$r" = 0 ] || { echo "--skill_links_check fail-closed bad=$g bare=$g7r restored=$g8r--"; printf '%s\n' "$g1" "$g2" "$g3" "$g4" "$g5" "$g6"; }
+ok "skill_links_check fail-closed：删 .claude/skills、换成绝对路径/断链/越出仓库软链、.claude 换成绝对/断链软链 全拦（退非 0 并报 skill_links_check）；没有真技能目录才放行；补回后照旧退 0" $r
+
 # 12c. fac ready 软链硬闸：缺 .agent/skills/<name> 相对软链拦下；补回或 .claude/skills/<name> 是真目录时放行（与 skill_links_check 同口径）
 RG="$T/rdygate"; rm -rf "$RG" "$T/rdygate.git"; mkdir -p "$RG"; (cd "$H" && tar -c --exclude=.git --exclude=_tmp .) | tar -x -C "$RG"
 git init -q --bare "$T/rdygate.git"
