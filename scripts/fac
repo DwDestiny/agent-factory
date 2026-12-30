@@ -3246,6 +3246,9 @@ receipt)
   # 开验收回执。绑改动内容指纹：变基后仍有效，改了内容就作废；代码另核上下文指纹。只认真跑过的验收，或用户本人的原话。
   tmp_root_ok
   wt="$(wtpath "${1:?工作树}")"; a="${2:?验收活名，或 --user 用户原话}"
+  # 目录不在、或者不是 git 工作树：先说清，不算改动（算出来是空的，会误报“没有改动”）
+  [ -d "$wt" ] || die "工作树不存在：${wt}"
+  [ "$(git -C "$wt" rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || die "不是 git 工作树：${wt}"
   receipt_parts "$wt" ""; id="$R_ZERO"; [ -n "$id" ] || die "这个分支相对 $BASE 没有改动"
   if [ "$a" = --user ]; then who="用户：${3:?用户的原话}"
   else
