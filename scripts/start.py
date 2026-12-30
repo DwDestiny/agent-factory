@@ -2477,7 +2477,9 @@ def main(argv):
         if _write_codegraph_declined(codegraph_decline_file(), "用户选择暂不启用 CodeGraph"):
             print("已记：本机全局不再提示 CodeGraph（%s）" % codegraph_decline_file())
         return 0
-    _print_ui_migration_hint(root, as_json=as_json)
+    # --status 非 JSON 时迁移提示挪到状态摘要后面（见下），别把主状态摘要挤下去；其余入口照旧先提示
+    if as_json or not status:
+        _print_ui_migration_hint(root, as_json=as_json)
     if status:
         data, first_fail = evaluate(root, tier=tier, run_expensive=False, gate_mode=True, save=False, readonly=True)
         plan_map, plan_list = _plan_progress(root)
@@ -2504,6 +2506,7 @@ def main(argv):
             _print_step_warnings(data)
             if cg_prompt.get("needed"):
                 _print_codegraph_status(cg_prompt)
+            _print_ui_migration_hint(root, as_json=False)
         return 0
     cg_prompt = _codegraph_prompt(root)
     if issue_report is not None:

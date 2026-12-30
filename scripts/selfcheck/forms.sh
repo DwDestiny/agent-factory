@@ -258,6 +258,19 @@ for text, want_v in (("报告\n**结论：PASS**（5/5 判据通过）\n", "YES"
     r = prose(text)
     assert r["verdict"] == want_v and r["words"], (text, r)
 
+# 结论词两侧的残余加粗/反引号不进 words（**结论：PASS**、结论：**PASS**、带括号附注、整行加粗），结论照认；
+# 括号开头的（YES）含加粗写法仍保守判不了（负向核对：words 照旧取整段 val，前四条 words 带 ** 或 `，红；把（YES）也认成 YES，红）
+for text, want_w in (("报告\n**结论：PASS**\n", "PASS"),
+                     ("报告\n结论：**PASS**\n", "PASS"),
+                     ("报告\n结论：**PASS**（已复核）\n", "PASS（已复核）"),
+                     ("报告\n结论：`PASS`\n", "PASS"),
+                     ("报告\n**结论：PASS（已核）**\n", "PASS（已核）")):
+    r = prose(text)
+    assert r["verdict"] == "YES" and r["words"] == want_w and "**" not in r["words"] and "`" not in r["words"], (text, r)
+for text in ("报告\n结论：（YES）\n", "报告\n结论：**（YES）**\n"):
+    r = prose(text)
+    assert r["verdict"] == "判不了" and "（YES）" in r["words"], (text, r)
+
 # 结果表 PASS 对散文 NO/FAIL/NOT_VERIFIED 照旧报冲突；括号 PASS 与表 PASS 零冲突
 # （负向核对：括号附注没认成 PASS，零冲突三条变冲突，红；不认 FAIL/NOT_VERIFIED，冲突三条变 None，红）
 for text in ("报告\n结论：NO\n", "报告\n结论：FAIL\n", "报告\n结论：NOT_VERIFIED\n"):
@@ -307,7 +320,7 @@ guard = collect_unlaunched("unlaunched-valid-form", worker_rc=75, prose_verdict=
 assert guard["source"] == "form" and guard["valid"] is True and guard["status"] == "PASS", guard
 os.unlink(evp)
 PYF2B
-ok "新1/新25/新80/新76 空 stdout 收口：0 字节/全空白 stdout 强制 valid=false；无表空轮 collect/mark-prose 不落 prose、mark-prose 不重复追加空输出错误、非空散文兜底不变；括号结论与 rc=75/not-sent/envfail 未派出强制 source=none/valid=false、mark-prose 不翻案" $?
+ok "新1/新25/新80/新76 空 stdout 收口：0 字节/全空白 stdout 强制 valid=false；无表空轮 collect/mark-prose 不落 prose、mark-prose 不重复追加空输出错误、非空散文兜底不变；括号结论（结论词两侧残余加粗、反引号不进 words）与 rc=75/not-sent/envfail 未派出强制 source=none/valid=false、mark-prose 不翻案" $?
 
 # f3. A2 立即拒：少编号、没证据、枚举错、编号不认识、测试项手写、FAIL 夹在 PASS 里、记完后代码又改；
 #     每次退出非零并写清怎么补/能选什么（负向核对：哪一条照常收下，对应 rc 变 0，红）

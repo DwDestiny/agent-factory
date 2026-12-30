@@ -7,7 +7,8 @@
 #      scan 对要出门的文件查常见密钥模式：私钥头、常见 token / API key 值、token/API key 赋值（键名可带 JSON/JS/YAML 引号）、带口令的 URL userinfo。
 #      赋值认完整成对引号里的字面量（引号前同种引号未闭合时视为外层字符串的闭合引号，跳过），
 #      以及配置/纯文本和 shell 脚本（.sh/.bash/.zsh 或 #! 指向 sh/bash/zsh/dash/ksh，含 /usr/bin/env [选项] 写法）里
-#      不含表达式特征的无引号字面量，排除占位/表达式；已知密钥前缀（除 npm_ 纯小写标识符外）不因 fake/example 等占位词放行；
+#      不含表达式特征的无引号字面量，排除占位/表达式（全大写常量名；对称包一层的 [[..]]/{{..}}/<..> 外壳只在其内有占位词且每段可读时算占位，
+#      包着随机全大写高熵串的不算、夹了占位词也不放行）；已知密钥前缀（除 npm_ 纯小写标识符外）不因 fake/example 等占位词放行；
 #      shell 引号字面量闭合后紧跟任意字符（拼接/重定向/参数）仍拦；
 #      私钥头连注释行也拦（只跳过 re.compile/PATTERNS 正则模式定义行）；
 #      仓库级扫描（--rev 或根目录有 .git）只跳过真正的测试/自检夹具路径，支持 .factory/sanitize-allow 与行内 fac-sanitize-ok；
@@ -69,6 +70,12 @@ DATA_CF_BEACON_RE = re.compile(r"data-cf-beacon\s*=\s*(['\"])(\{.*?\})\1", re.DO
 BEACON_TOKEN_RE = re.compile(r"^[0-9a-fA-F]{32}$")
 BEACON_TOKEN_KV_RE = re.compile(r'(?P<kv>"token"\s*:\s*"[0-9a-fA-F]{32}")')
 UPPER_CONST_RE = re.compile(r"^[A-Z]{2,}(?:_[A-Z]{2,})+$")
+UPPER_CONST_WRAP_RE = re.compile(r"^(?:\[\[(.*)\]\]|\{\{(.*)\}\}|<(.*)>)$")
+WRAP_PLACEHOLDER_WORDS = frozenset(
+    "SENTINEL PLACEHOLDER EXAMPLE SAMPLE DUMMY FAKE MOCK TEST DEMO STUB FIXTURE REDACTED MASKED "
+    "REPLACE CHANGE YOUR HERE TODO TBD DEFAULT TEMPLATE UNSET EMPTY".split())
+WRAP_CONSONANT_RUN_RE = re.compile(r"[^AEIOUY]{4,}")
+WRAP_VOWEL_RUN_RE = re.compile(r"[AEIOU]{3,}")
 LOWER_IDENT_RES = (
     ("_", re.compile(r"^[a-z]+(?:_[a-z]+)+$")),
     ("-", re.compile(r"^[a-z]+(?:-[a-z]+)+$")),
@@ -382,7 +389,34 @@ def _is_shell_file(path, text):
     return False
 
 
+def _wrap_inner(v):
+    m = UPPER_CONST_WRAP_RE.match(v)
+    if not m:
+        return ""
+    return next(g for g in m.groups() if g is not None)
+
+
+def _is_wrap_placeholder(inner):
+    # 包壳占位两道门槛都要过：按 _ 分段后至少一段是占位词；每段（4 字以上）可读——没有 4 连辅音、3 连元音，元音占比不低于 1/4
+    segs = inner.split("_")
+    if not any(seg in WRAP_PLACEHOLDER_WORDS for seg in segs):
+        return False
+    for seg in segs:
+        if len(seg) < 4:
+            continue
+        if WRAP_CONSONANT_RUN_RE.search(seg) or WRAP_VOWEL_RUN_RE.search(seg):
+            return False
+        if sum(c in "AEIOUY" for c in seg) / len(seg) < 0.25:
+            return False
+    return True
+
+
 def _is_upper_const_name(v):
+    # 对称包一层外壳的全大写占位（[[UPPER_CONST]]、{{UPPER_CONST}}、<UPPER_CONST>）只看壳里；壳不对称、夹多层或壳里带别的字符的原样不认。
+    # 包壳的门槛比未包壳常量名严（见 _is_wrap_placeholder）：随机全大写高熵串包一层壳不算占位
+    inner = _wrap_inner(v)
+    if inner:
+        return bool(UPPER_CONST_RE.match(inner)) and _is_wrap_placeholder(inner)
     if not UPPER_CONST_RE.match(v):
         return False
     for seg in v.split("_"):
@@ -420,6 +454,10 @@ def _secret_value(v):
         return False
     if KEY_PREFIX_FULL_RE.match(v):
         return True
+    # 包壳且壳里是全大写常量名的值：是不是占位只认收紧后的壳内判法，不吃下面的通用占位词放行（[[PLACEHOLDER_<随机高熵段]] 这种夹带照样拦）
+    inner = _wrap_inner(v)
+    if inner and UPPER_CONST_RE.match(inner):
+        return not _is_upper_const_name(v)
     if PLACEHOLDER_WORD_RE.search(v):
         return False
     if HEX_LONG_RE.match(v):
