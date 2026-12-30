@@ -3272,6 +3272,104 @@ case "$smax_out" in *SMAXOK*) smax_ok=0;; (*) smax_ok=1;; esac
 [ "$smax_rc$smax_ok" = 00 ] || { echo "--单拍多发·helper--"; printf '%s\n' "$smax_out" | tail -20; }
 ok "单拍多发：FAC_DISPATCH_STEP_MAX 默认 3、钳位 1..8、坏值回默认；份额槽位按份额权重分单拍槽位 max(1, share_cap - running) 与单拍上限取 min；暂停 0；health_score.py 纳入热重载" $(( smax_rc | smax_ok ))
 
+# --- 越界钳位可见提示：FAC_DISPATCH_STEP_MAX 越界（0 / -1 / 99）钳到 1 / 1 / 8、写坏（abc）回默认 3，各往 stderr 提示恰好一行；
+#     合法 1..8、空串、纯空白、没设不出声；同一个原值一进程只提一次（常驻循环不刷屏），换了新值照提。
+#     project_share_cap 对调用方显式传的 step_max 走同一套钳位（0 / -5→1、99→8、认不出→3），单项目拿满 sm、结果不超 sm；
+#     多项目按目录名去重、当前项目一定算一份、没在排的不占份、权重写坏/非正/NaN 按 1、每家下限 1；
+#     running 到了或超过份额时单项目、多项目都至少 1 且不超 sm（环境变量钳到 1、钳到 8 各核一遍）
+#     （负向：钳位不提示 / 同值每拍重提 / 显式 step_max=99 绕过 8 的边界（基线回 99）/ 写坏的 step_max 直接抛 ValueError，各断言红）
+smaxc_out="$(python3 - "$H/scripts" <<'PYSMAXC' 2>&1
+import contextlib, io, os, sys
+sys.path.insert(0, sys.argv[1]); import dispatch
+os.environ.pop("FAC_DISPATCH_STEP_MAX", None)
+def cap(raw):
+    """设 FAC_DISPATCH_STEP_MAX、读一次单拍上限，回 (上限, 这一行的 stderr)。"""
+    err = io.StringIO()
+    if raw is None:
+        os.environ.pop("FAC_DISPATCH_STEP_MAX", None)
+    else:
+        os.environ["FAC_DISPATCH_STEP_MAX"] = raw
+    with contextlib.redirect_stderr(err):
+        n = dispatch.step_max_cap()
+    return n, err.getvalue()
+# 没设、空串、纯空白：默认 3，不出声
+for raw in (None, "", "   "):
+    n, err = cap(raw)
+    assert n == 3 and err == "", (raw, n, err)
+# 合法 1..8：原样生效，不出声
+for v in range(1, 9):
+    n, err = cap(str(v))
+    assert n == v and err == "", (v, n, err)
+# 越界 0 / -1 / 99：钳到 1 / 1 / 8，stderr 恰好一行“越界”提示，带变量名、原值、钳到的值、范围
+for raw, want in (("0", 1), ("-1", 1), ("99", 8)):
+    n, err = cap(raw)
+    assert n == want, (raw, n)
+    assert err.count("\n") == 1 and "FAC_DISPATCH_STEP_MAX" in err and "越界" in err and raw in err, (raw, err)
+    assert "钳位到 %d" % want in err and "1..8" in err, (raw, err)
+# 非法 abc：回默认 3，stderr 恰好一行“认不出”提示
+n, err = cap("abc")
+assert n == 3, n
+assert err.count("\n") == 1 and "FAC_DISPATCH_STEP_MAX" in err and "认不出" in err and "abc" in err, err
+assert "默认 3" in err and "1..8" in err, err
+# 同一个原值再读不出声（常驻循环不刷屏）；换一个新值照提示
+_, err2 = cap("99")
+assert err2 == "", err2
+n, err3 = cap("-5")
+assert n == 1 and err3.count("\n") == 1 and "越界" in err3 and "-5" in err3, (n, err3)
+os.environ.pop("FAC_DISPATCH_STEP_MAX", None)
+# 调用方显式传的 step_max 走同一套钳位：0 / -5 钳到 1，99 钳到 8，认不出回默认 3，"5" 照用，None 读环境变量；单项目拿满 sm
+for sm, want in ((0, 1), (-5, 1), (99, 8), ("abc", 3), ("5", 5), (None, 3), (8, 8), (1, 1)):
+    got = dispatch.project_share_cap({}, "/x/pa", sm)
+    assert got == want, (sm, got, want)
+assert dispatch.project_share_cap({}, "/x/pa", 0, projects=["/x/pa"]) == 1
+assert dispatch.project_share_cap({}, "/x/pa", 99, projects=["/x/pa"]) == 8
+# 多项目按目录名去重（同一路径写两遍、别的目录下同名都算一个项目）：sm=8 等份各 4，不去重会算成 2
+assert dispatch.project_share_cap({}, "/x/pa", 8, projects=["/x/pa", "/x/pb", "/x/pa"]) == 4
+assert dispatch.project_share_cap({}, "/x/pa", 8, projects=["/x/pa", "/y/pa", "/x/pb"]) == 4
+assert dispatch.project_share_cap({}, "/x/pb", 8, projects=["/x/pa", "/x/pb", "/x/pa"]) == 4
+# 当前项目不在 projects 里也一定算一份：pa 权重 9、pb 没写按 1，总 10 → floor(8×0.9)=7，不超 sm；反过来 pb 只分到下限 1
+assert dispatch.project_share_cap({"pa": 9}, "/x/pa", 8, projects=["/x/pb"]) == 7
+assert dispatch.project_share_cap({"pa": 9}, "/x/pb", 8, projects=["/x/pa"]) == 1
+# 这一轮只有 pb 一家在排：没在排的 pa 权重再大也不占份，pb 拿满
+assert dispatch.project_share_cap({"pa": 9}, "/x/pb", 8, projects=["/x/pb"]) == 8
+# 权重写坏、非正、NaN 都按 1：等份各 1；2:1 时 pa 2、pb 1；总份额拆开恰好是 sm
+assert dispatch.project_share_cap({"pa": "x", "pb": None}, "/x/pa", 3, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.project_share_cap({"pa": 0, "pb": -3}, "/x/pb", 3, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.project_share_cap({"pa": float("nan"), "pb": 2}, "/x/pa", 3, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.project_share_cap({"pa": float("nan"), "pb": 2}, "/x/pb", 3, projects=["/x/pa", "/x/pb"]) == 2
+assert dispatch.project_share_cap({"pa": 2, "pb": 1}, "/x/pa", 3, projects=["/x/pa", "/x/pb"]) == 2
+assert dispatch.project_share_cap({"pa": 2, "pb": 1}, "/x/pb", 3, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.project_share_cap({}, "/x/pa", 8, projects=["/x/pa", "/x/pb"]) + dispatch.project_share_cap({}, "/x/pb", 8, projects=["/x/pa", "/x/pb"]) == 8
+# 份不够分时每家下限 1（sm=1 两家、sm=2 三家都各 1）；三家分 8 各 2，总和不超 sm
+assert dispatch.project_share_cap({}, "/x/pa", 1, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.project_share_cap({}, "/x/pa", 2, projects=["/x/pa", "/x/pb", "/x/pc"]) == 1
+three = [dispatch.project_share_cap({}, r, 8, projects=["/x/pa", "/x/pb", "/x/pc"]) for r in ("/x/pa", "/x/pb", "/x/pc")]
+assert three == [2, 2, 2], three
+# projects 空/只给了 weights：按 weights 里的项目名分
+assert dispatch.project_share_cap({"pa": 2, "pb": 1}, "/x/pa", 3) == 2
+assert dispatch.project_share_cap({"pa": 2, "pb": 1}, "/x/pb", 3, projects=[]) == 1
+# step_max_for：在跑的到了或超过份额，单项目、多项目都至少 1 且不超过 sm
+assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 3}}) == 1
+assert dispatch.step_max_for("/x/pb", {"pb": 2}, {"/x/pb": {"inflight": 2}}, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.step_max_for("/x/pb", {"pb": 2}, {"/x/pb": {"inflight": 9}}, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.step_max_for("/x/pa", {"pb": 2}, {"/x/pa": {"inflight": 7}}, projects=["/x/pa", "/x/pb"]) == 1
+# 环境变量钳到 1 时单拍最多 1、钳到 8 时按份额放大，多项目同一口径；暂停照旧 0
+os.environ["FAC_DISPATCH_STEP_MAX"] = "1"
+assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 0}}) == 1
+assert dispatch.step_max_for("/x/pb", {"pb": 2}, {"/x/pb": {"inflight": 0}}, projects=["/x/pa", "/x/pb"]) == 1
+assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 0}}, True) == 0
+os.environ["FAC_DISPATCH_STEP_MAX"] = "99"
+assert dispatch.step_max_for("/x/pa", {}, {"/x/pa": {"inflight": 0}}) == 8
+assert dispatch.step_max_for("/x/pa", {"pb": 2}, {"/x/pa": {"inflight": 0}}, projects=["/x/pa", "/x/pb"]) == 2
+assert dispatch.step_max_for("/x/pb", {"pb": 2}, {"/x/pb": {"inflight": 4}}, projects=["/x/pa", "/x/pb"]) == 1
+os.environ.pop("FAC_DISPATCH_STEP_MAX", None)
+print("SMAXCLAMPOK")
+PYSMAXC
+)"; smaxc_rc=$?
+case "$smaxc_out" in *SMAXCLAMPOK*) smaxc_ok=0;; (*) smaxc_ok=1;; esac
+[ "$smaxc_rc$smaxc_ok" = 00 ] || { echo "--越界钳位提示·helper--"; printf '%s\n' "$smaxc_out" | tail -20; }
+ok "单拍上限钳位提示：FAC_DISPATCH_STEP_MAX 越界/写坏往 stderr 提示一行、同值不刷屏、合法值静默；显式 step_max 同口径钳位不绕边界；多项目按目录名去重、当前项目必算一份、份额下限 1 且不超单拍上限" $(( smaxc_rc | smaxc_ok ))
+
 reset_disp
 mkdir -p "$pa"; qj "$pa" a1; qj "$pa" a2; qj "$pa" a3; qj "$pa" a4
 python3 "$DPY" --root "$pa" join >/dev/null

@@ -59,7 +59,9 @@ def auto_rework_rounds(raw=None):
     if n == 1:
         return 1
     if n >= 2:
-        return MAX_AUTO_REWORK   # >2 钳位 2
+        if n > MAX_AUTO_REWORK:
+            print("提示：FAC_AUTO_REWORK={!r} 超过上限 {}，已钳位为 {} 轮（支持 0|1|2、off/false、on/true）".format(raw, MAX_AUTO_REWORK, MAX_AUTO_REWORK), file=sys.stderr)
+        return MAX_AUTO_REWORK   # >2 钳位 2（提示一行；正好 2、on、true、yes 不出声）
     print("警告：FAC_AUTO_REWORK={!r} 认不出，退回默认 {} 轮（支持 0|1|2、off/false、on/true）".format(raw, DEFAULT_AUTO_REWORK), file=sys.stderr)
     return DEFAULT_AUTO_REWORK
 

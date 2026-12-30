@@ -637,22 +637,49 @@ def weight_of(weights, root):
     return w if w > 0 else 1.0
 
 
+_WARNED_STEP_MAX = set()   # 常驻调度每拍都读 FAC_DISPATCH_STEP_MAX：同一个原值一进程只提示一次；换了新值是新键，照提示
+
+
+def _step_max_hint(raw, line):
+    if raw in _WARNED_STEP_MAX:
+        return
+    _WARNED_STEP_MAX.add(raw)
+    print(line, file=sys.stderr)
+
+
 def step_max_cap():
-    """单拍上限：FAC_DISPATCH_STEP_MAX（缺省 3），钳位 1..8；写坏的按缺省。"""
+    """单拍上限：FAC_DISPATCH_STEP_MAX（缺省 3），钳位 1..8；写坏的按缺省。
+    越界、写坏都往 stderr 提示一行（同一个原值一进程只提一次）；合法值和空值不出声。"""
     raw = os.environ.get("FAC_DISPATCH_STEP_MAX")
     if raw is None or not str(raw).strip():
         return STEP_MAX
     try:
         n = int(str(raw).strip())
     except (TypeError, ValueError):
+        _step_max_hint(raw, "警告：FAC_DISPATCH_STEP_MAX={!r} 认不出，退回默认 {}（支持 {}..{}）".format(raw, STEP_MAX, STEP_MAX_MIN, STEP_MAX_MAX))
+        return STEP_MAX
+    if STEP_MAX_MIN <= n <= STEP_MAX_MAX:
+        return n
+    clamped = max(STEP_MAX_MIN, min(STEP_MAX_MAX, n))
+    _step_max_hint(raw, "提示：FAC_DISPATCH_STEP_MAX={!r} 越界，已钳位到 {}（范围 {}..{}）".format(raw, clamped, STEP_MAX_MIN, STEP_MAX_MAX))
+    return clamped
+
+
+def _clamp_step_max(sm):
+    """调用方显式给的单拍上限也收进 1..8（与环境变量同一个口径）：是整数就钳位，0、负数、超大都拦在边界上；认不出的按缺省。"""
+    try:
+        n = int(str(sm).strip()) if isinstance(sm, str) else int(sm)
+    except (TypeError, ValueError, OverflowError):
         return STEP_MAX
     return max(STEP_MAX_MIN, min(STEP_MAX_MAX, n))
 
 
 def project_share_cap(weights, root, step_max=None, projects=None):
-    """项目份额槽位：单拍上限按各项目份额权重分给本项目的那一份（floor，至少 1 份）。
-    只有一个项目时就是整个单拍上限；两个等份项目时各 1 份，保持跨项目份额公平。"""
-    sm = step_max_cap() if step_max is None else int(step_max)
+    """项目份额槽位：单拍上限按各项目份额权重分给本项目的那一份（floor，至少 1 份，不超过单拍上限）。
+    只有一个项目时就是整个单拍上限；两个等份项目时各 1 份，保持跨项目份额公平。
+    step_max 没给读环境变量；显式给了也照 1..8 钳位，调用方传 0、负数、超大绕不过边界。
+    参与分的项目按目录名去重，当前项目一定算在份里；权重写坏、非正的按 1 算。"""
+    sm = step_max_cap() if step_max is None else _clamp_step_max(step_max)
     names = set()
     if projects:
         for x in projects:
@@ -668,7 +695,7 @@ def project_share_cap(weights, root, step_max=None, projects=None):
     w = weight_of(weights, root)
     try:
         share = (w / total) if total > 0 else 1.0
-        return max(1, int(math.floor(sm * share + 1e-9)))
+        return max(1, min(sm, int(math.floor(sm * share + 1e-9))))
     except (TypeError, ValueError, OverflowError):
         return max(1, sm)
 
@@ -688,7 +715,8 @@ def project_running_count(root, info):
 
 
 def step_max_for(root, weights, info, paused=False, projects=None):
-    """这一步给这个项目最多派几件：暂停 0；否则 min(FAC_DISPATCH_STEP_MAX, max(1, share_cap - running))。"""
+    """这一步给这个项目最多派几件：暂停 0；否则 min(单拍上限, max(1, share_cap - running))。
+    结果落在 1..单拍上限：在跑的没到份额就补到份额，到了或超了也至少给 1（份额管公平，不封死项目），单项目、多项目同一口径。"""
     if paused:
         return 0
     sm = step_max_cap()
