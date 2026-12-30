@@ -1213,6 +1213,8 @@ RY="$T/rdy"; git init -q --bare "$T/rdy.git"; git clone -q "$T/rdy.git" "$RY" 2>
   printf -- '---\nname: verify-rdy\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-rdy/SKILL.md
   printf '# 功能地图\n- [流程](flow.md)\n' > .agents/skills/verify-rdy/features/README.md
   printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-rdy/features/flow.md
+  # 有真技能目录就得有 .claude/.agent 的相对软链（skill_links_check 这块 fail-closed，缺了 fac ready 先拦软链）；这条验的不是软链，夹具补齐
+  mkdir -p .claude/skills .agent/skills; ln -s ../../.agents/skills/verify-rdy .claude/skills/verify-rdy; ln -s ../../.agents/skills/verify-rdy .agent/skills/verify-rdy
   git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
   mkdir -p .factory; printf '| 版本 | 状态 |\n|---|---|\n| 0.15 | 在做 |\n' > .factory/versions.md
   git worktree add -q -b hotfix "$RY-hf" HEAD && cd "$RY-hf" && perl -pi -e 's/0\.15\.0/0.14.1/g' SKILL.md package.json && git commit -qam 'hotfix 0.14.1' )
@@ -1327,12 +1329,21 @@ bash "$F" repo > "$T/repook.out" 2>&1; d=$?
 [ "$a" = 2 ] && has "$(cat "$T/cidot.out")" '主检出不支持 `fac ci <工作树>`' && has "$(cat "$T/cidot.out")" '本地预检请用 `fac ci check`' && ! has "$(cat "$T/cidot.out")" '_tmp/.' \
   && [ "$a2" = 2 ] && has "$(cat "$T/cidot2.out")" 'fac ci check' && ! has "$(cat "$T/cidot2.out")" '_tmp/.' \
   && [ "$a3" = 2 ] && has "$(cat "$T/ciunk.out")" '未知的 ci 子命令或不存在的工作树' && ! has "$(cat "$T/ciunk.out")" '主检出不支持' \
-  && [ "$b" = 2 ] && has "$(cat "$T/repobad.out")" 'fac repo 固定体检当前仓库，不收目录参数：/tmp/bogus' && has "$(cat "$T/repobad.out")" 'python3 scripts/repo-check.py <目录>' \
+  && [ "$b" = 2 ] && has "$(cat "$T/repobad.out")" 'fac repo 固定体检当前仓库，不收目录参数：/tmp/bogus' && has "$(cat "$T/repobad.out")" "$H/scripts/repo-check.py <目录>" && ! has "$(cat "$T/repobad.out")" 'python3 scripts/repo-check.py' \
   && [ "$b2" = 2 ] && has "$(cat "$T/repobad2.out")" '不收目录参数：/tmp/bogus' \
   && [ "$c" = 0 ] && has "$(cat "$T/repohelp.out")" '用法：repo-check.py' \
   && ! has "$(cat "$T/repook.out")" '不收目录参数' && has "$(cat "$T/repook.out")" '体检'; r=$?
 [ "$r" = 0 ] || { echo "--fac ci/repo a=$a a2=$a2 a3=$a3 b=$b b2=$b2 c=$c d=$d--"; cut -c1-200 "$T/cidot.out" "$T/repobad.out"; tail -2 "$T/repook.out"; }
 ok "v015b2-garden-gates：fac ci . / ./ 报“主检出不支持”并提示 fac ci check、输出里没有 _tmp/.，别的工作树照旧报未知；fac repo 多余目录参数（含夹在选项后的）退 2 并指路 repo-check.py，--help 等选项透传，不带多余参数照旧体检当前仓（退出码照旧由体检结果定）" "$r"
+# v0.16 发版前体验 T04：fac repo 报错里的路径给绝对路径（外部业务仓可直接复制运行）；fac agents 一家工人都没有时点明「0 家，不足两家」并给绝对路径的 engines/README.md，
+#     不再只说「至少装两个」；只有一家时照旧报「本机候选不足两家」（plan.sh 的工人检测认「不足两家」这个词）
+FAC_ENGINES=nosuchengine bash "$F" agents > "$T/agents0.out" 2>&1; e0=$?
+FAC_ENGINES=enga bash "$F" agents > "$T/agents1.out" 2>&1; e1=$?
+[ "$e0" = 0 ] && has "$(cat "$T/agents0.out")" '当前未发现可用工人（0 家，不足两家）' && has "$(cat "$T/agents0.out")" "见 $H/scripts/engines/README.md" \
+  && ! has "$(cat "$T/agents0.out")" '本机候选不足两家' && ! has "$(cat "$T/agents0.out")" '照 scripts/engines/README.md' \
+  && [ "$e1" = 0 ] && has "$(cat "$T/agents1.out")" '本机候选不足两家' && ! has "$(cat "$T/agents1.out")" '0 家'; r2=$?
+[ "$r2" = 0 ] || { echo "--fac agents 0/1 家 e0=$e0 e1=$e1--"; grep -n '不足两家\|README' "$T/agents0.out" "$T/agents1.out" | cut -c1-240; }
+ok "fac repo 指路给绝对路径的 repo-check.py；fac agents 0 家时报「当前未发现可用工人（0 家，不足两家）」并指绝对路径 engines/README.md，1 家照旧「本机候选不足两家」" "$r2"
 
 # 35. v015b2-garden-gates：fac swept 列挂账清单——写着“待园丁 PR”没有提交号/PR 号、最近 ≥3 次巡园段落都点名的类；默认只提醒退 0 照记巡园时间，
 #     FAC_SWEPT_STRICT=1 退 1 不记；有 PR 号的不列（负向核对：把挂账条目补上 PR 号就不再列）

@@ -260,6 +260,8 @@ printf -- '---\nname: verify-ft\ndescription: d\n---\n## 启动\nx\n## 体检\nx
 printf '# 功能地图\n- [流程](flow.md)\n- [别的](other.md)\n' > .agents/skills/verify-ft/features/README.md
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/flow.md
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/other.md
+# 有真技能目录就得有 .claude/.agent 的相对软链（skill_links_check 这块 fail-closed，缺了 fac ready 先拦软链）；这条验的不是软链，夹具补齐
+mkdir -p .claude/skills .agent/skills; ln -s ../../.agents/skills/verify-ft .claude/skills/verify-ft; ln -s ../../.agents/skills/verify-ft .agent/skills/verify-ft
 git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 legacy_start_ready local
 
@@ -458,6 +460,61 @@ printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好�
 [ -z "$t238_bad" ] && [ "$t238_lp" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--#238 bad=$t238_bad line_proves_pass=$t238_lp--"; printf '%s\n' "$o"; }
 ok "#238 合法通过日志不误判：空错误 JSON/零计数/能力名里的失败报错/核验通过/EXIT:0 在证据正文和 verdict 行两边都 VERIFIED；EXIT:1 冒号等号、复数 errors/failures、未核验通过等负例照旧 INCONCLUSIVE" $r
+# v0.16 发版前体验 T02：line_proves_pass 严格否定与 ANSI 清洗——
+# 无冒号/等号的 exit code 1 PASS、returned exit code 1 PASS 漏拦；同行混合终结否定词 exit 0; NOT_VERIFIED、PASS INCONCLUSIVE、BLOCKED exit 0、exit 0 判不了 漏拦；
+# 英文否定 not passed / tests not passed / not verified、零分子分数 0/10 tests passed、后置零计数 tests passed: 0 / 通过 0 / 成功 0 漏拦；
+# ANSI 颜色转义 \x1b[32mrc=0\x1b[0m、\x1b[32mPASS\x1b[0m 误判 False。rc=0 PASS、exit 0 passed、退出 0 通过、10 passed、0 errors passed 照常为 True
+# （负向核对：不剥 ANSI，两条颜色正例必红；不放宽 exit code 分隔符、不加 NOT_VERIFIED/判不了/not passed 否定、不加零分数/后置零计数，对应负例必红）
+FT16_NEG=(
+  'exit code 1 PASS' 'returned exit code 1 PASS' 'return code 2' 'Process exit code 1'
+  'exit 0; NOT_VERIFIED' 'PASS NOT_VERIFIED' 'exit 0 INCONCLUSIVE' 'exit 0 判不了' 'BLOCKED exit 0' 'VERIFIED INCONCLUSIVE'
+  'not passed' 'tests not passed' 'not verified' 'Test run not succeeded' 'not ok'
+  '0/10 tests passed' '0/3 passed' 'tests passed: 0' 'passed=0' '通过 0' '成功 0' 'verified: 0'
+)
+FT16_POS=(
+  $'\x1b[32mrc=0\x1b[0m' $'\x1b[32mPASS\x1b[0m' $'\x1b[1;32mcli_exec\x1b[0m：\x1b[32m过\x1b[0m，退出 0'
+  'exit code 0 PASS' 'exit code: 0' 'returned exit code 0 ok' '10 passed' 'passed: 10' 'tests passed: 10' '10/10 tests passed' '通过 10' '成功 3 项'
+  'rc=0 PASS' 'exit 0 passed' '退出 0 通过' '0 errors passed' 'unblocked exit 0' 'note: exit 0 passed'
+)
+python3 - "$H" "${FT16_POS[@]}" -- "${FT16_NEG[@]}" <<'PY16'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+args = sys.argv[2:]
+i = args.index("--")
+pos, neg = args[:i], args[i + 1:]
+bad = [s for s in pos if not fulltest.line_proves_pass(s)] + [s for s in neg if fulltest.line_proves_pass(s)]
+if bad:
+    raise SystemExit("line_proves_pass 判错：%r" % bad)
+PY16
+t16_lp=$?
+t16_bad=""
+# 证据正文/verdict 行端到端抽样：ANSI 颜色的 rc=0 要 VERIFIED，exit code 1 PASS、0/10 tests passed、exit 0; NOT_VERIFIED 要 INCONCLUSIVE
+FT16_POS2=( $'\x1b[32mrc=0\x1b[0m' $'\x1b[32mPASS\x1b[0m' 'exit code 0 PASS' 'tests passed: 10' )
+FT16_NEG2=( 'exit code 1 PASS' 'returned exit code 1 PASS' '0/10 tests passed' 'exit 0; NOT_VERIFIED' 'BLOCKED exit 0' 'tests not passed' '通过 0' )
+for body in "${FT16_POS2[@]}"; do
+  printf '%s\n' "$body" > "$FTT1/cli_exec-pay-test.txt"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t16_a=$?
+  o2="$(python3 "$FTMW" --root "$FT" verify-must-walk "$FTT1" --must-walk "$T/ft-mw-t1.json" 2>&1)"; t16_b=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$t16_a" = 0 ] && [ "$t16_b" = 0 ] || t16_bad="$t16_bad [证据+:$body rc=$t16_a/$t16_b]"; done
+for body in "${FT16_NEG2[@]}"; do
+  printf '%s\n' "$body" > "$FTT1/cli_exec-pay-test.txt"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t16_a=$?
+  o2="$(python3 "$FTMW" --root "$FT" verify-must-walk "$FTT1" --must-walk "$T/ft-mw-t1.json" 2>&1)"; t16_b=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && [ "$t16_a" -ne 0 ] && [ "$t16_b" -ne 0 ] || t16_bad="$t16_bad [证据-:$body rc=$t16_a/$t16_b]"; done
+rm -f "$FTT1/cli_exec-pay-test.txt"; printf '证据\n' > "$FTT1/1.txt"
+for line in $'\x1b[32mrc=0\x1b[0m' 'exit code 0 PASS' 'tests passed: 10'; do
+  printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\ncli_exec：%s\n' "$line" > "$FTT1/verdict"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t16_c=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$t16_c" = 0 ] || t16_bad="$t16_bad [verdict+:$line rc=$t16_c]"; done
+for line in 'exit code 1 PASS' '0/10 tests passed' 'exit 0; NOT_VERIFIED' 'tests not passed' '成功 0'; do
+  printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\ncli_exec：%s\n' "$line" > "$FTT1/verdict"
+  o="$(bash "$F" fulltest check "$FTT1" --round tok-t1 --account tester@example.invalid --must-walk "$T/ft-mw-t1.json" 2>&1)"; t16_c=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && [ "$t16_c" -ne 0 ] || t16_bad="$t16_bad [verdict-:$line rc=$t16_c]"; done
+printf 'VERIFIED\n轮次：tok-t1\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FTT1/verdict"; rm -f "$FTT1/1.txt"
+[ -z "$t16_bad" ] && [ "$t16_lp" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--T02 bad=$t16_bad line_proves_pass=$t16_lp--"; printf '%s\n' "$o"; }
+ok "T02 line_proves_pass 严格否定与 ANSI 清洗：exit code 1、同行 NOT_VERIFIED/INCONCLUSIVE/BLOCKED/判不了、not passed、0/10 passed、passed: 0 都判 False；带颜色的 rc=0/PASS 照常判 True，rc=0 PASS、exit 0 passed、10 passed 零退化" $r
 # 返工第 2 轮：scripts/fulltest.py 的可执行位（100755）不能丢，不经 python3 直接跑 --help 退 0
 "$FTMW" --help > "$T/ft-help.out" 2>&1; t1_x=$?
 [ -x "$FTMW" ] && [ "$t1_x" = 0 ] && has "$(cat "$T/ft-help.out")" 'check'; t1_y=$?
@@ -860,6 +917,8 @@ mkdir -p .agents/skills/verify-ft/features
 printf -- '---\nname: verify-ft\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > .agents/skills/verify-ft/SKILL.md
 printf '# 功能地图\n- [流程](flow.md)\n' > .agents/skills/verify-ft/features/README.md
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > .agents/skills/verify-ft/features/flow.md
+# 有真技能目录就得有 .claude/.agent 的相对软链（skill_links_check 这块 fail-closed，缺了 fac ready 先拦软链）；这条验的不是软链，夹具补齐
+mkdir -p .claude/skills .agent/skills; ln -s ../../.agents/skills/verify-ft .claude/skills/verify-ft; ln -s ../../.agents/skills/verify-ft .agent/skills/verify-ft
 git add -A; git commit -qm init; git push -q origin HEAD:main; git fetch -q
 mkdir -p .factory _tmp/factory/rel .factory/trial
 legacy_start_ready local
