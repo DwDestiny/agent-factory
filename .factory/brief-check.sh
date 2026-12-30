@@ -3,7 +3,8 @@
 # 拦截本仓历史高频返工项：判据缺箭头、判据依赖“作者报告”、判据用远端无分支的 origin/<branch> 两点 diff、改主桶文稿未写 gates_hard 复验、
 # 判据里 --only 引用了不存在的自检节名（新35）；判据节别名、→ 两侧空格容错与空判据拦截与 scripts/forms.py 同口径（新18/41/45）；
 # 判据调本仓脚本的样子和真实 CLI 对不上（新92）；时限不够跑点名的长自检节（新78）；发版活正文点名不存在的仓内路径（新68）；主桶余量不足只提醒不拦（新26）；
-# 发版/体验文档活正文引用的提交不在目标工作树 HEAD 祖先链里（新115）；主桶余量 < 500 B 提醒先做零信息损失精简（新113）；地盘点名自检节脚本提醒实测校准估时（新97）。
+# 发版/体验文档活正文引用的提交不在目标工作树 HEAD 祖先链里（新115）；主桶余量 < 500 B 提醒先做零信息损失精简（新113）；
+# 新115/新113 看正文和地盘、不看判据，任务书没有判据节也照查；地盘点名自检节脚本提醒实测校准估时（新97）。
 set -eu
 brief="${1:-}"
 role="${3:-${FAC_ROLE:-}}"
@@ -23,6 +24,7 @@ python3 - "$brief" "$proj_root" <<'PY'
 import difflib, fnmatch, os, re, subprocess, sys
 
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+root = sys.argv[2]   # 项目根：判据里的路径/节名核验、发版活的提交祖先链核验、主桶余量统计都用它
 errs = []
 warns = []
 
@@ -153,7 +155,6 @@ if crit_body:
         if "gates_hard" not in crit_body and "gates_hard" not in text:
             errs.append("地盘触及主桶文字（SKILL.md / references/ / assets/templates/）：请在判据里明确跑 `--only gates_hard` 核对 38,000 字节预算")
     # 新35：判据里 selfcheck --only <节名/编号> 必须是真实分片表里的节（作者活与返工活都走这里）
-    root = sys.argv[2]
     common = os.path.join(root, "scripts", "selfcheck", "common.sh")
     table = ""
     if os.path.isfile(common):
@@ -344,51 +345,6 @@ if crit_body:
         spans = "\n".join(m.group(1) for m in re.finditer(r"`([^`\n]+)`", prose))
         ghost_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts/[A-Za-z0-9_/*?\[\]-]+\.(?:sh|py)|\.agents/skills/[A-Za-z0-9_./*?\[\]-]+))")
         check_paths(spans, ghost_re, "发版活正文（反引号里）点名的仓库路径不存在")
-    # 新115：发版/体验文档活（地盘含 CHANGELOG.md 或 .factory/trial/）正文（围栏代码块外）写了「提交 <sha>」或「commit <sha>」：
-    # 引用的提交必须在目标工作树的 HEAD 祖先链里，任一不在就硬拦——文档写「已修」而分支里还没合进那次提交，多半是切片没合就先写了说明。
-    # 目标工作树和 pump._brief_tree_root 同口径：头部 工作树： 点名的树（相对项目根或绝对路径）在且有 .git 就用它，没点名或树不在看当前仓库根。
-    # 查不出算拦（拦截类缺省）：提交不存在、不是 git 仓库、git 起不来都退非 0，回执里写明是哪一种。
-    if "CHANGELOG.md" in territory or ".factory/trial" in territory:
-        tree = root
-        p = named_tree if os.path.isabs(named_tree) else os.path.join(root, named_tree)
-        if named_tree and os.path.exists(os.path.join(p, ".git")):
-            tree = os.path.realpath(p)
-        prose = "\n".join(l for l, fenced in zip(lines, fence_of) if not fenced)
-        sha_re = re.compile(r"(?:提交|commit)[：:\s`]*([0-9a-f]{7,40})(?![0-9a-fA-F])")
-        bad = []
-        for sha in dict.fromkeys(m.group(1) for m in sha_re.finditer(prose)):
-            try:
-                pr = subprocess.run(["git", "-C", tree, "merge-base", "--is-ancestor", sha, "HEAD"],
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
-                rc, err = pr.returncode, (pr.stderr or "").strip()
-            except (OSError, subprocess.SubprocessError, ValueError) as e:
-                rc, err = 128, str(e)
-            if rc == 0:
-                continue
-            if rc == 1:
-                why = "不在 HEAD 祖先链里（还没合入）"
-            elif "Not a valid object name" in err or "Not a valid commit name" in err or "bad revision" in err or "unknown revision" in err:
-                why = "这个仓库里没有这个提交"
-            else:
-                why = "核验没跑成（%s）" % ((err.splitlines() or ["git 退 %d" % rc])[-1][:160])
-            bad.append("%s：%s" % (sha, why))
-        if bad:
-            errs.append("发版/体验文档活正文引用的提交在目标工作树 {} 里核不过（git merge-base --is-ancestor <提交> HEAD）：{}。"
-                        "先合入依赖提交或变基到含该提交的基线再入队；判据里加一条 git merge-base --is-ancestor <提交> HEAD 核验".format(tree, "；".join(bad)))
-    # 新26/新113：地盘动主桶而主桶余量不足 500 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据。
-    # 新113：回执写明当前字节数与余量，先做零信息损失精简或把示例挪到 assets/examples/，别靠调额度
-    touches_main, _touches_plan = _territory_buckets(territory)
-    if touches_main:
-        bskip = re.compile(r"/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$")
-        bfiles = []
-        for sub in ("references", "assets/templates"):
-            for dp, _dirs, fns in os.walk(os.path.join(root, sub)):
-                bfiles += [os.path.join(dp, fn) for fn in fns if fn.endswith(".md")]
-        bfiles = [x for x in bfiles if not bskip.search("/" + os.path.relpath(x, root).replace(os.sep, "/"))] + [os.path.join(root, "SKILL.md")]
-        total = sum(os.path.getsize(x) for x in bfiles if os.path.isfile(x))
-        left = 38000 - total
-        if left < 500:
-            warns.append("主桶文字（SKILL.md + references/ + assets/templates/）现在 %d / 38000 字节，只剩 %d B（不足 500 B），这份任务书的地盘又动了它：先做零信息损失精简（先删后加），或把示例挪到 assets/examples/；别调额度，改完跑 --only gates_hard" % (total, max(0, left)))
     # 新26（plan 桶）：地盘动 plan 桶而 plan 桶余量不足 500 B：只提醒不拦。算法和 text.sh 同一份数据
     _touches_main, touches_plan = _territory_buckets(territory)
     if touches_plan:
@@ -467,6 +423,53 @@ if crit_body:
             msg = "时限 %g 分钟不够跑判据点名的自检节 %s（分片表估时 %d 秒，至少留 2 倍 ≈ %d 分钟）：放宽 时限：，或把这条换成只跑相关方法/单测（不整节跑）" % (limit_min, sec["name"], sec["est"], need)
             if msg not in errs:
                 errs.append(msg)
+# 新115：发版/体验文档活（地盘含 CHANGELOG.md 或 .factory/trial/）正文（围栏代码块外）写了「提交 <sha>」或「commit <sha>」：
+# 引用的提交必须在目标工作树的 HEAD 祖先链里，任一不在就硬拦——文档写「已修」而分支里还没合进那次提交，多半是切片没合就先写了说明。
+# 这条看的是正文不是判据：任务书没有判据节也照查（以前包在 if crit_body: 里，没判据节就整段绕过）。
+# 目标工作树和 pump._brief_tree_root 同口径：头部 工作树： 点名的树（相对项目根或绝对路径）在且有 .git 就用它，没点名或树不在看当前仓库根。
+# 查不出算拦（拦截类缺省）：提交不存在、不是 git 仓库、git 起不来都退非 0，回执里写明是哪一种。
+if "CHANGELOG.md" in territory or ".factory/trial" in territory:
+    tree = root
+    p = named_tree if os.path.isabs(named_tree) else os.path.join(root, named_tree)
+    if named_tree and os.path.exists(os.path.join(p, ".git")):
+        tree = os.path.realpath(p)
+    prose = "\n".join(l for l, fenced in zip(lines, fence_of) if not fenced)
+    sha_re = re.compile(r"(?:提交|commit)[：:\s`]*([0-9a-f]{7,40})(?![0-9a-fA-F])")
+    bad = []
+    for sha in dict.fromkeys(m.group(1) for m in sha_re.finditer(prose)):
+        try:
+            pr = subprocess.run(["git", "-C", tree, "merge-base", "--is-ancestor", sha, "HEAD"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+            rc, err = pr.returncode, (pr.stderr or "").strip()
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            rc, err = 128, str(e)
+        if rc == 0:
+            continue
+        if rc == 1:
+            why = "不在 HEAD 祖先链里（还没合入）"
+        elif "Not a valid object name" in err or "Not a valid commit name" in err or "bad revision" in err or "unknown revision" in err:
+            why = "这个仓库里没有这个提交"
+        else:
+            why = "核验没跑成（%s）" % ((err.splitlines() or ["git 退 %d" % rc])[-1][:160])
+        bad.append("%s：%s" % (sha, why))
+    if bad:
+        errs.append("发版/体验文档活正文引用的提交在目标工作树 {} 里核不过（git merge-base --is-ancestor <提交> HEAD）：{}。"
+                    "先合入依赖提交或变基到含该提交的基线再入队；判据里加一条 git merge-base --is-ancestor <提交> HEAD 核验".format(tree, "；".join(bad)))
+# 新26/新113：地盘动主桶而主桶余量不足 500 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据。
+# 新113：回执写明当前字节数与余量，先做零信息损失精简或把示例挪到 assets/examples/，别靠调额度
+# 这条看的是地盘不是判据：任务书没有判据节也照查（以前包在 if crit_body: 里，没判据节就不提醒）。
+touches_main, _touches_plan = _territory_buckets(territory)
+if touches_main:
+    bskip = re.compile(r"/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$")
+    bfiles = []
+    for sub in ("references", "assets/templates"):
+        for dp, _dirs, fns in os.walk(os.path.join(root, sub)):
+            bfiles += [os.path.join(dp, fn) for fn in fns if fn.endswith(".md")]
+    bfiles = [x for x in bfiles if not bskip.search("/" + os.path.relpath(x, root).replace(os.sep, "/"))] + [os.path.join(root, "SKILL.md")]
+    total = sum(os.path.getsize(x) for x in bfiles if os.path.isfile(x))
+    left = 38000 - total
+    if left < 500:
+        warns.append("主桶文字（SKILL.md + references/ + assets/templates/）现在 %d / 38000 字节，只剩 %d B（不足 500 B），这份任务书的地盘又动了它：先做零信息损失精简（先删后加），或把示例挪到 assets/examples/；别调额度，改完跑 --only gates_hard" % (total, max(0, left)))
 # 新96：地盘触及写共享目录的核心脚本，正文却没写消费方/兼容口径；或明确要在 queue/cooldown 落非标准旁支文件却没写扫描方/排除口径——只提醒不拦
 shared_writers = ("scripts/pump.py", "scripts/quota.py", "scripts/fulltest.py", "scripts/engines/", "scripts/proto_store.py")
 def territory_tokens():
