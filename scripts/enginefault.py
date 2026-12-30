@@ -380,7 +380,7 @@ _HTTP_404_HEADER_RE = re.compile(
     r"^\s*404\s+(?:not\s+found|error|client\s+error)\b|"
     r"[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?404[\"']?(?=\s*[,}\]]|$))"
 )
-_MODEL_WORD_RE = re.compile(r"(?i)\bmodel\b|模型")
+_MODEL_WORD_RE = re.compile(r"(?i)\bmodels?\b|模型")
 _NOT_FOUND_WORD_RE = re.compile(r"(?i)\b(?:not\s+found|does\s+not\s+exist)\b|不存在")
 
 _AUTH_401_CTX_RE = re.compile(

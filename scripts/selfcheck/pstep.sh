@@ -169,6 +169,7 @@ assert case({"stderr.txt": "HTTP 404 model_not_found: no such model\n"})["kind"]
 got_down_same = case({"stderr.txt": "try_files /$1 =404;\nError: HTTP 404 - model foo does not exist\n"})
 assert got_down_same and got_down_same["kind"] == "下架" and "model foo does not exist" in got_down_same["detail"] and "try_files" not in got_down_same["detail"], got_down_same
 assert case({"stderr.txt": "Error: HTTP 404 - model test_model does not exist\n"})["kind"] == "下架"
+assert case({"stderr.txt": "HTTP 404: models/gemini-x is not found for API version v1beta\n"})["kind"] == "下架"
 got_down_block = case({"stderr.txt": 'HTTP/1.1 404 Not Found\n{\n  "error": {\n    "type": "not_found_error",\n    "message": "The model foo does not exist"\n  }\n}\n'})
 assert got_down_block and got_down_block["kind"] == "下架" and "does not exist" in got_down_block["detail"], got_down_block
 assert case({"stderr.txt": "HTTP 502 Bad Gateway from upstream\n"})["kind"] == "上游故障"
