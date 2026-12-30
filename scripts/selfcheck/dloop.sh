@@ -3298,3 +3298,114 @@ has "$lc_out" 'Wave 0' && has "$lc_out" '纯契约先行' && has "$lc_out" 'a ->
 printf '%s\n' "$lc_json" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); sys.exit(0 if any(c==["a","b","c","d"] for c in (d.get("linear_chains") or [])) else 1)'; r2=$?
 [ "$r1$r2" = 00 ] || { echo "--长串行链-- rc=$lc_rc/$lcj_rc/$c2_rc"; printf '%s\n' "$lc_out" | tail -25; }
 ok "长串行链：>=3 件线性 依赖： 链在 fac split --graph 打 Wave 0 纯契约先行件引导与示例路径，JSON 带 linear_chains；2 件短链不误报" $(( r1 | r2 ))
+
+# v0.16 发版前体验 T03：pump_rework 五道护栏对抗加固——
+#   ① 多行断言 assert (\n x() == 1\n) 只改中间行为 True（这一行没有 assert 关键字）必拦；合法局部修复（改普通变量行、helper 写 return 值）放行；
+#   ② 测试函数里新增早退 return / return None / if … return 必拦；
+#   ③ 调用方传 fail_sig="" 或伪造串盖不掉实际失败指纹，同错连犯照样拦，不同错放行；调用方显式传的非空 fail_sig 与上轮一致同样算命中（含入参全空的老调用）；
+#   ④ 正文含「阻断发布」必拦，「非阻断/无阻断/0 阻断/未阻断/不阻断/没有阻断」放行；
+#   ⑤ 半坏 plan（"bad"、{"steps": []}、{"steps": "x"}、list）必拦并记审计。
+#   （负向核对：--unified=0 改回去 ① 必红；去掉 return 检测 ② 必红；护栏③ 回到 fail_sig 优先 ③ 必红；不扫正文 ④ 必红；去掉结构检查 ⑤ 必红）
+cat > "$T/t03.py" <<'PYT03'
+import os, shutil, subprocess, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump_rework as pr
+root = tempfile.mkdtemp(dir=os.path.abspath(T))
+try:
+    def git(*a, cwd=None):
+        r = subprocess.run(["git", "-C", cwd or root, "-c", "user.name=t", "-c", "user.email=t@t"] + list(a), capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+    def put(wt, text):
+        p = os.path.join(wt, "tests", "test_a.py")
+        open(p, "w", encoding="utf-8").write(text)
+        git("add", "-A", cwd=wt); git("commit", "-qm", "返工", cwd=wt)
+    git("init", "-q")
+    os.makedirs(os.path.join(root, "tests"))
+    BASE = ("def test_multi():\n    assert (\n        x() == 1\n    )\n\n\n"
+            "def test_one():\n    assert 1 == 1\n    y = 1\n")
+    open(os.path.join(root, "tests", "test_a.py"), "w", encoding="utf-8").write(BASE)
+    git("add", "-A"); git("commit", "-qm", "init")
+    def wt(name):
+        w = os.path.join(root, "_tmp", "wt-" + name)
+        os.makedirs(os.path.dirname(w), exist_ok=True)
+        git("worktree", "add", "-q", "-b", "factory/" + name, w, "HEAD")
+        return w
+    # ① 多行断言 assert (\n x() == 1\n) 只把中间行改成 True：这一行没有 assert 关键字，--unified=0 时漏拦
+    w = wt("ml"); put(w, BASE.replace("        x() == 1\n", "        True\n"))
+    v = pr._test_diff_violation(w); assert v and "删 1 行" in v, ("多行断言中间行改 True 没拦", v)
+    w = wt("mldel"); put(w, BASE.replace("        x() == 1\n", ""))
+    assert pr._test_diff_violation(w), "删掉多行断言中间行没拦"
+    # 正向：合法局部修复——测试函数里改普通变量行、给 helper 写带返回值的 return，断言没动
+    w = wt("ok"); put(w, BASE.replace("    y = 1\n", "    y = 2\n") + "\n\ndef build_ctx():\n    return {\"a\": 1}\n")
+    assert pr._test_diff_violation(w) == "", ("合法局部修复被误拦", pr._test_diff_violation(w))
+    w = wt("ok2"); put(w, BASE.replace("    y = 1\n", "    y = build_ctx()\n") + "\n\ndef build_ctx():\n    return {\"a\": 1}\n")
+    assert pr._test_diff_violation(w) == "", ("helper return 值 被误拦", pr._test_diff_violation(w))
+    # ② 测试函数里新增早退 return 必拦
+    for i, ret in enumerate(("        return\n", "        return None\n", "        if x():\n            return\n")):
+        w = wt("ret%d" % i); put(w, BASE.replace("    assert 1 == 1\n", ret + "    assert 1 == 1\n"))
+        v = pr._test_diff_violation(w); assert v and "早退 return" in v, ("测试函数新增早退 return 没拦", ret, v)
+    # ③ 伪造/空 fail_sig 仍按实际指纹拦
+    same = ["同一处局部失败"]
+    sig = pr.fail_signature(findings=same, statuses=["FAIL"])
+    for forged in ("", "forged", "abc"):
+        ok, why = pr.check_auto_rework(max_rounds=2, rounds=1, statuses=["FAIL"], findings=same, last_fail_sig=sig, fail_sig=forged, audit=False)
+        assert not ok and "护栏③" in why and "同错连犯两轮" in why, ("伪造 fail_sig 绕过了同错拦截", forged, ok, why)
+    plan = {"steps": {"审查": {"status": "FAIL", "findings": [{"severity": "中", "where": "src/a.py:1", "what": "同一处局部失败"}]}}}
+    psig = pr.fail_signature(plan=plan)
+    for forged in ("", psig[:4] + "x"):
+        ok, why = pr.check_auto_rework(max_rounds=2, rounds=1, plan=plan, last_fail_sig=psig, fail_sig=forged, audit=False)
+        assert not ok and "护栏③" in why, ("plan 下伪造 fail_sig 绕过了同错拦截", forged, ok, why)
+    other = pr.fail_signature(findings=["另一处局部失败"], statuses=["FAIL"])
+    ok, why = pr.check_auto_rework(max_rounds=2, rounds=1, statuses=["FAIL"], findings=["另一处局部失败"], last_fail_sig=sig, fail_sig=other, audit=False)
+    assert ok and "五道护栏通过" in why, ("不同错不该被拦", ok, why)
+    # 入参带了 findings，调用方显式传的非空 fail_sig 仍与上轮一致：同样算同错命中（不只是入参全空时才沿用）
+    ok, why = pr.check_auto_rework(max_rounds=2, rounds=1, statuses=["FAIL"], findings=["另一处局部失败"], last_fail_sig=sig, fail_sig=sig, audit=False)
+    assert not ok and "护栏③" in why and "同错连犯两轮" in why, ("显式 fail_sig 与上轮一致没拦", ok, why)
+    ok, why = pr.check_auto_rework(max_rounds=2, rounds=1, last_fail_sig="abc", fail_sig="abc", audit=False)
+    assert not ok and "护栏③" in why, ("入参全空时显式传的同一指纹该沿用（兼容老调用）", ok, why)
+    # ④ 正文含「阻断发布」必拦，「非阻断 / 无阻断 / 0 阻断 / 未阻断」放行
+    for what in ("这个问题会阻断发布", "[中] 改动 阻断上线流程", "门禁阻断"):
+        ok, why = pr.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=[{"severity": "中", "where": "src/a.py:1", "what": what}], audit=False)
+        assert not ok and "护栏②" in why and "阻断" in why, ("正文含阻断没拦", what, ok, why)
+    for what in ("非阻断，只是提示", "无阻断项", "0 阻断", "未阻断流程", "不阻断发布", "没有阻断", "0个阻断"):
+        ok, why = pr.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=[{"severity": "中", "where": "src/a.py:1", "what": what}], audit=False)
+        assert ok, ("否定语境的阻断被误拦", what, why)
+    ok, why = pr.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], problems=["发布被阻断，要先修"], audit=False)
+    assert not ok and "护栏②" in why, ("problem 串含阻断没拦", ok, why)
+    # ⑤ 半坏 plan 必拦（验收 F1 第 3 轮返工补：空 plan、steps 缺失/为空、步骤值不是 dict、FAIL 步骤旁边带坏步骤，以前当成「没有失败步骤」放行）
+    for bad in ("bad", {"steps": []}, {"steps": "x"}, [1, 2], {}, {"foo": 1}, {"steps": {}}, {"steps": {"审查": "bad"}},
+                {"steps": {"审查": None}}, {"steps": {"审查": []}}, {"steps": {"审查": {"status": "FAIL"}, "验收": "bad"}}):
+        ok, why = pr.check_auto_rework(max_rounds=2, rounds=0, plan=bad, audit=False)
+        assert not ok and "护栏①" in why and "结构损坏" in why, ("半坏 plan 没拦", bad, ok, why)
+    # ⑤b 结构合法但没有任何明确 FAIL（status 为空、只有 PASS/SKIP、带显式 findings 也一样）同样拦在护栏①；合法含 FAIL 的局部缺陷 plan 照常放行
+    for nofail in ({"steps": {"审查": {}}}, {"steps": {"审查": {"status": "PASS"}}}, {"steps": {"审查": {"status": "SKIP"}}}):
+        ok, why = pr.check_auto_rework(max_rounds=2, rounds=0, plan=nofail, audit=False)
+        assert not ok and "护栏①" in why and "没有明确 FAIL" in why and "结构损坏" not in why, ("无明确 FAIL 的 plan 没拦", nofail, ok, why)
+    ok, why = pr.check_auto_rework(max_rounds=2, rounds=0, plan={"steps": {"审查": {"status": "PASS"}}}, findings=["x"], audit=False)
+    assert not ok and "护栏①" in why and "没有明确 FAIL" in why, ("只有 PASS 的 plan 带显式 findings 绕过了护栏①", ok, why)
+    ok, why = pr.check_auto_rework(max_rounds=2, rounds=0, audit=False, plan={"steps": {
+        "审查": {"status": "FAIL", "block": False, "findings": [{"severity": "中", "where": "tests/test_a.py:3", "what": "局部单测断言失败", "expect": "改对"}]},
+        "验收": {"status": "PASS"}, "CI": {"status": "SKIP"}}})
+    assert ok and "五道护栏通过" in why, ("合法含 FAIL 的局部缺陷 plan 被误拦", ok, why)
+    # ⑤c plan=None 的老调用（decide、pump_b/dloop 既有断言）照旧：显式 statuses=["FAIL"]+findings 放行，只有 PASS 拦
+    ok, why = pr.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=["tests/test_a.py:12 断言失败"], audit=False)
+    assert ok, ("老调用 plan=None 被误拦", ok, why)
+    ok, why = pr.check_auto_rework(max_rounds=2, rounds=0, statuses=["PASS"], audit=False)
+    assert not ok and "没有明确 FAIL" in why, ("老调用只有 PASS 没拦", ok, why)
+    ev = tempfile.mkdtemp(dir=os.path.abspath(T))
+    os.makedirs(os.path.join(ev, ".factory"))
+    ok, why = pr.check_auto_rework(root=ev, thing="broken", max_rounds=2, rounds=0, plan={"steps": []})
+    assert not ok and os.path.isfile(os.path.join(ev, ".factory", "pump", "events.jsonl")), "结构损坏没记审计"
+    ok, why = pr.check_auto_rework(root=ev, thing="empty", max_rounds=2, rounds=0, plan={})
+    assert not ok, ("空 plan 没拦", ok, why)
+    ev_text = open(os.path.join(ev, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+    assert "自动返工升级" in ev_text and "empty" in ev_text and "结构损坏" in ev_text, "空 plan 拦停没记审计"
+    print("T03OK")
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYT03
+python3 "$T/t03.py" "$H" "$T" > "$T/t03.out" 2>&1; t03_rc=$?
+grep -qx T03OK "$T/t03.out"; r=$?
+[ "$r" = 0 ] || { echo "--T03 pump_rework 护栏 rc=$t03_rc--"; tail -8 "$T/t03.out"; }
+ok "T03 pump_rework 五道护栏对抗加固：多行断言改中间行、测试函数新增早退 return、伪造/空 fail_sig、正文含阻断、半坏 plan（含空 plan、缺/空 steps、步骤值不是 dict、FAIL 步骤旁带坏步骤）全拦；结构合法但没有明确 FAIL 步骤同样拦；合法局部修复、helper return 值、否定语境的阻断、plan=None 老调用放行" "$r"

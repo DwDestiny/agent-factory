@@ -900,13 +900,53 @@ skill_links_commit() { local r="$1" sk name d l p paths=()
   git -C "$r" diff --cached --quiet -- "${paths[@]}" 2>/dev/null && return 0
   git -C "$r" commit -q -m "fix(skills): 补齐 .claude/.agent 验收 skill 相对软链接" -- "${paths[@]}" >/dev/null 2>&1 || return 1
   return 0; }
-skill_links_check() { local r="$1" d sk name l missing=0
+# fail-closed：.claude/.agent 或它们的 skills 缺了、换成断链/绝对路径/越出仓库的软链都拦（以前静默 continue 退 0）；
+# 只认相对软链且解析后落在仓库 $r 里的真目录（.claude/skills -> ../.agents/skills）；.agents/skills 下一个真技能目录都没有才放行
+skill_links_check() { local r="$1" d sk name l missing=0 real=0 tgt bad rp
   [ -n "$r" ] && [ -d "$r" ] || return 0
   [ -d "$r/.agents/skills" ] || return 0
+  for sk in "$r"/.agents/skills/*; do
+    if [ -d "$sk" ] && [ ! -L "$sk" ]; then real=1; break; fi
+  done
+  [ "$real" = 1 ] || return 0
   for d in .claude .agent; do
-    [ ! -L "$r/$d" ] || continue
-    [ ! -L "$r/$d/skills" ] || continue
-    [ -d "$r/$d/skills" ] || continue
+    l="$r/$d"
+    if [ -L "$l" ]; then
+      bad=0; tgt="$(readlink "$l" 2>/dev/null)"
+      if [ -z "$tgt" ] || [ "${tgt#/}" != "$tgt" ] || [ ! -d "$l" ]; then
+        bad=1
+      else
+        rp="$(cd "$l" 2>/dev/null && pwd -P)"
+        case "$rp/" in "$(cd "$r" 2>/dev/null && pwd -P)"/*) ;; *) bad=1 ;; esac
+      fi
+      if [ "$bad" = 1 ]; then
+        echo "skill_links_check：$d 是非法或断链软链接" >&2
+        missing=1
+        continue
+      fi
+      continue
+    fi
+    l="$r/$d/skills"
+    if [ -L "$l" ]; then
+      bad=0; tgt="$(readlink "$l" 2>/dev/null)"
+      if [ -z "$tgt" ] || [ "${tgt#/}" != "$tgt" ] || [ ! -d "$l" ]; then
+        bad=1
+      else
+        rp="$(cd "$l" 2>/dev/null && pwd -P)"
+        case "$rp/" in "$(cd "$r" 2>/dev/null && pwd -P)"/*) ;; *) bad=1 ;; esac
+      fi
+      if [ "$bad" = 1 ]; then
+        echo "skill_links_check：$d/skills 是非法或断链软链接" >&2
+        missing=1
+        continue
+      fi
+      continue
+    fi
+    if [ ! -d "$l" ]; then
+      echo "skill_links_check：缺少目录 $d/skills" >&2
+      missing=1
+      continue
+    fi
     for sk in "$r"/.agents/skills/*; do
       [ -d "$sk" ] && [ ! -L "$sk" ] || continue
       name="${sk##*/}"
@@ -1731,9 +1771,12 @@ agents)
     awarn="${awarn}没有免费的工人：建议先装 OpenCode（不用登录，默认模型 opencode/deepseek-v4.1-flash-free）："$'\n'
     awarn="${awarn}  curl -fsSL https://opencode.ai/install | bash"$'\n'
     awarn="${awarn}  数据留存（官方说法）：OpenCode does not store any of your data（不存储你的任何数据）。"$'\n'
-    awarn="${awarn}建议至少装两个不同模型的免费工人（免费模型会突然下架）：另一个模型可以照 scripts/engines/README.md 的小脚本换，例如 opencode-ember（opencode/muse-ember-1.1-free）。"$'\n'
+    awarn="${awarn}建议至少装两个不同模型的免费工人（免费模型会突然下架）：另一个模型可以照 ${HERE}/engines/README.md 的小脚本换，例如 opencode-ember（opencode/muse-ember-1.1-free）。"$'\n'
   fi
-  if [ "$count" -lt 2 ]; then awarn="${awarn}本机候选不足两家：只有一家装好也能开工，验收用同家新开的会话（回执标“同家验收”，不给看作者报告，有别的模型换模型）；能再装一家免费的 opencode（不用登录）就不用同家。有第二家能用的照旧必须换家"$'\n'; fi
+  # 一家都没有时先指路装第一家（给绝对路径，在哪跑都能照着做）；「不足两家」这个词保留，plan.sh 的工人检测认它
+  if [ "$count" = 0 ]; then
+    awarn="${awarn}当前未发现可用工人（0 家，不足两家）：先装一家工人（见 ${HERE}/engines/README.md），或装免费的 opencode（不用登录）"$'\n'
+  elif [ "$count" -lt 2 ]; then awarn="${awarn}本机候选不足两家：只有一家装好也能开工，验收用同家新开的会话（回执标“同家验收”，不给看作者报告，有别的模型换模型）；能再装一家免费的 opencode（不用登录）就不用同家。有第二家能用的照旧必须换家"$'\n'; fi
   if [ "$aj" = 1 ]; then
     while IFS= read -r w; do [ -n "$w" ] && atable="${atable}"$'\n'"#warn"$'\t'"$w"; done <<<"$awarn"
     if [ "$count" -ge 2 ]; then en=true; else en=false; fi
@@ -2750,8 +2793,8 @@ trial)
   trial_check "$v" || exit 1; echo "发版前体验 ${v}：过了" ;;
 repo)
   # fac repo 固定体检当前仓库，选项原样透传（--graph/--graph-status/--graph-init/--arch/--json/-h/--help）；多余的目录参数当场报错退 2；
-  # 以前静默忽略、照查当前仓退 0，看着像查了别的目录。别的目录直接跑 python3 scripts/repo-check.py <目录>
-  for a in "$@"; do case "$a" in -*) ;; *) die "fac repo 固定体检当前仓库，不收目录参数：${a}。其他目录请直接跑：python3 scripts/repo-check.py <目录>；选项见 fac repo --help";; esac; done
+  # 以前静默忽略、照查当前仓退 0，看着像查了别的目录。别的目录直接跑 python3 "${HERE}/repo-check.py" <目录>（给的是绝对路径，外部业务仓可直接复制运行）
+  for a in "$@"; do case "$a" in -*) ;; *) die "fac repo 固定体检当前仓库，不收目录参数：${a}。其他目录请直接跑：python3 ${HERE}/repo-check.py <目录>；选项见 fac repo --help";; esac; done
   exec python3 "$HERE/repo-check.py" "$(git rev-parse --show-toplevel)" "$@" ;;
 ready)
   # 发版放行：体检过、另派的外人审判 YES、看的就是现在这个提交。

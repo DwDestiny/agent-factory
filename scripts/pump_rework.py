@@ -4,6 +4,7 @@ scripts/pump.py 的 finalize_one 只调这里的入口，别处不改。情况�
 退回旧做法（环境变量，缺省都走新的）：FAC_AUTO_REWORK=off（NO 照旧通知主控）、FAC_AUTO_ACCEPT=off（不自动生成验收）、
 FAC_AUTO_REVIEW=off（风险件也不自动生成审查）、FAC_NOVERDICT_RETRY=off（没结论照旧算没过记一轮）。
 Pos: 调度改造“泵接返工”。只做机械的事：抄报告里的“[级别] 文件:行 …”各行，不判断对错。"""
+import ast
 import fnmatch
 import hashlib
 import json
@@ -31,7 +32,7 @@ TEST_DELETE_RE = re.compile(
 BLOCK_SEVERITIES = ("阻断", "blocker", "critical", "high")
 TEST_ASSERT_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:assert\w*|ok\s|chk\b|expect\s*\(|def\s+test_|it\s*\(|test\s*\()")
-TEST_SKIP_RE = re.compile(r"skip|xfail|@pytest\.mark\.skip|it\.skip|test\.skip", re.I)
+TEST_SKIP_RE = re.compile(r"(?<![A-Za-z0-9_])skip|importorskip|xfail", re.I)   # sig_skip 这类标识符里的 skip 不算跳过标记
 
 
 def auto_rework_rounds(raw=None):
@@ -318,7 +319,17 @@ def _blocker_detail(plan=None, findings=None, problems=None, kwargs=None):
         sev = sev_of(x)
         if sev and sev.lower() in BLOCK_SEVERITIES:
             return "{} severity={}".format(src, sev)
+    # v0.16 发版前体验 T03：severity 只认句首 token 不够——正文（what/msg/text 或 problem 串）里写着「阻断发布」的也要拦，
+    # 「非阻断 / 无阻断 / 零阻断 / 不阻断 / 没有阻断 / 未阻断 / 0 个阻断 / 0 阻断」这类否定语境不算
+    for src, x in cands:
+        text = " ".join(str(x.get(k) or "") for k in ("what", "msg", "text")) if isinstance(x, dict) else str(x or "")
+        for m in re.finditer("阻断", text):
+            if not _NEG_BEFORE_BLOCK_RE.search(text[:m.start()]):
+                return "{} 正文含「阻断」：{}".format(src, text.strip()[:60])
     return ""
+
+
+_NEG_BEFORE_BLOCK_RE = re.compile(r"(?:非|无|零|不|没有|未|0\s*个?)\s*$")
 
 
 def _worktree_path(root, thing, plan=None, st=None, kwargs=None):
@@ -403,9 +414,85 @@ def _is_test_path(path):
     return fnmatch.fnmatch(base, "*_test.*") or fnmatch.fnmatch(base, "*.test.*") or fnmatch.fnmatch(base, "*.spec.*")
 
 
+# 测试文件里新增的裸早退（return / return None / return True / return False / return 0，可带行尾注释）：放在哪个函数里都拦
+_BARE_RETURN_RE = re.compile(r"^\s*return(?:\s*(?:None|True|False|0)?\s*(?:#.*)?)?$")
+# 任意 return 语句：只在 hunk 所在函数是测试函数时拦（fixture/helper 的 return 值 不在这里）
+_ANY_RETURN_RE = re.compile(r"^\s*return\b")
+
+
+def _test_def_kind(body):
+    """上下文行是不是函数/用例定义行：是就回 True（测试函数：def test_x、it(、test(、describe(）或 False（别的 def），不是回 None。"""
+    m = re.match(r"\s*def\s+(\w+)", body)
+    if m:
+        return m.group(1).startswith("test_")
+    if re.match(r"\s*(?:it|test|describe)\s*\(", body):
+        return True
+    return None
+
+
+def _paren_delta(body):
+    """一行里没配上的括号数（( [ 开、) ] 合）：先去掉字符串字面量和行尾注释再数。"""
+    s = re.sub(r"\"[^\"\n]*\"|'[^'\n]*'", "", body)
+    s = re.sub(r"\s#.*$", "", s)
+    return len(re.findall(r"[(\[]", s)) - len(re.findall(r"[)\]]", s))
+
+
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def _py_line_states(text, n):
+    """能当 Python 解析的文件：按语法树取每行是不是 assert 语句跨到的行、是不是在测试函数体里
+    （包住这一行的几层函数里取最里层，它叫 test_ 才算；测试函数里嵌套的 def 之后回到外层照样算）。
+    解析不了（语法错、别的语言）回 (None, None)，调用方退回按行判断。"""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None, None
+    asserts = [x for x in ast.walk(tree) if isinstance(x, ast.Assert)]
+    fns = [x for x in ast.walk(tree) if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    regions, in_tests = [], []
+    for i in range(1, n + 1):
+        regions.append(any(x.lineno <= i <= (x.end_lineno or x.lineno) for x in asserts))
+        hit = None
+        for f in fns:      # 包住这一行的函数里最里层的那个（起始行最大）
+            if f.lineno <= i <= (f.end_lineno or f.lineno) and (hit is None or f.lineno >= hit.lineno):
+                hit = f
+        in_tests.append(bool(hit and hit.name.startswith("test_")))
+    return regions, in_tests
+
+
+def _line_states(text):
+    """整份文件逐行算两样状态（不看 diff 上下文窗口）：返回 (regions, in_tests)。
+    regions[i]：第 i+1 行在多行断言区间里——assert 开了括号还没合上（含开头那行），或 Python assert 语句跨到的行；
+    in_tests[i]：第 i+1 行在测试函数体里——按 def/it(/test(/describe( 行起、缩回那一级止，
+    能当 Python 解析的再并上语法树的结果。读不到/解析不了的按行判断，偏严不偏松。"""
+    lines = text.split("\n")
+    regions, in_tests = [], []
+    depth, kind, ind = 0, None, -1
+    for body in lines:
+        hit = depth > 0 or bool(TEST_ASSERT_RE.search(body))
+        regions.append(hit)
+        if hit:
+            depth = max(0, depth + _paren_delta(body))
+        cur = _test_def_kind(body)
+        if cur is not None:
+            kind, ind = cur, len(body) - len(body.lstrip())
+        elif body.strip() and not body.lstrip().startswith("#") and len(body) - len(body.lstrip()) <= ind:
+            kind = None   # 缩回到 def 那一级：这个函数到此为止
+        in_tests.append(bool(kind))
+    py_regions, py_tests = _py_line_states(text, len(lines))
+    if py_regions is not None:
+        regions = [a or b for a, b in zip(regions, py_regions)]
+        in_tests = [a or b for a, b in zip(in_tests, py_tests)]
+    return regions, in_tests
+
+
 def _test_diff_violation(wt, base_ref=""):
     """护栏④真实 diff：检查工作树本轮返工范围（base_ref..HEAD；没给/无效就回退 HEAD^..HEAD）里
-    测试文件是否删除了任意断言/用例行（deleted_total > 0，一删一增改写也拦）或新增跳过标记。
+    测试文件是否删除了任意断言/用例行（deleted_total > 0，一删一增改写也拦；多行断言 assert ( … ) 区间里的行也算）、
+    新增跳过标记，或测试函数里新增早退 return / 测试文件里新增裸 return。
+    每行的状态按整份文件算（改前、改后各一份），hunk 里的行按自己的行号去查，不靠 diff 的上下文窗口：
+    离 assert ( 多远的多行断言、离 def 多深的 return 都一样看得到。
     工作树不存在、不是 git 仓、没有新提交都安全跳过返回空串。"""
     if not wt or not os.path.isdir(wt):
         return ""
@@ -441,7 +528,7 @@ def _test_diff_violation(wt, base_ref=""):
             return ""
         base = "HEAD^"
     rng = base + "..HEAD"
-    p = git("diff", "--name-only", "-z", rng)
+    p = git("diff", "--name-only", "-z", "--no-renames", rng)   # 不认改名：改名的测试文件两头都当测试文件查
     if not p or p.returncode != 0:
         return ""
     names = [x for x in (p.stdout or "").split("\0") if x]
@@ -450,29 +537,43 @@ def _test_diff_violation(wt, base_ref=""):
         return ""
     deleted_total = added_total = 0
     skip_hits = []
+    return_hits = []
+    def blob(rev):
+        p = git("show", rev + ":" + name)
+        return p.stdout if p and p.returncode == 0 else ""
+
     for name in test_names:
-        d = git("diff", "--no-color", "--unified=0", rng, "--", name)
+        d = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0", rng, "--", name)
         if not d or d.returncode != 0:
             continue
-        in_hunk = False
+        old_regions, _ = _line_states(blob(base))     # - 行查改前那份；+ 行查改后那份
+        _, new_tests = _line_states(blob(head))
+        o = n = 0          # 下一条 - / + 行在改前 / 改后文件里的行号（hunk 头给的起点，逐行往下数）
         for line in (d.stdout or "").splitlines():
-            if line.startswith("@@"):
-                in_hunk = True
+            m = _HUNK_RE.match(line)
+            if m:
+                o, n = int(m.group(1)), int(m.group(2))
                 continue
-            if not in_hunk:
+            if not o and not n:   # 第一个 hunk 头之前：--- / +++ 文件头
                 continue
-            if line.startswith("+"):
+            if line.startswith("-"):
+                if o - 1 >= len(old_regions) or old_regions[o - 1]:   # 行号对不上（内容读不到）算删了断言
+                    deleted_total += 1
+                o += 1
+            elif line.startswith("+"):
                 body = line[1:]
+                in_test = n - 1 >= len(new_tests) or new_tests[n - 1]   # 读不到内容算在测试函数里
+                n += 1
                 if TEST_SKIP_RE.search(body):
                     skip_hits.append("{}:{}".format(name, body.strip()[:80]))
                 if TEST_ASSERT_RE.search(body):
                     added_total += 1
-            elif line.startswith("-"):
-                body = line[1:]
-                if TEST_ASSERT_RE.search(body):
-                    deleted_total += 1
+                if (in_test and _ANY_RETURN_RE.match(body)) or _BARE_RETURN_RE.match(body):
+                    return_hits.append("{}:{}".format(name, body.strip()[:80]))
     if skip_hits:
         return "测试文件新增跳过标记（{}）".format("；".join(skip_hits[:3]))
+    if return_hits:
+        return "测试函数新增早退 return 跳过后续断言（{}）".format("；".join(return_hits[:3]))
     if deleted_total > 0:
         return "测试文件删除或改写了断言/用例行（删 {} 行，增 {} 行）".format(deleted_total, added_total)
     return ""
@@ -507,11 +608,13 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
                       last_fail_sig="", fail_sig=None, brief_text="", territory=None,
                       files=None, raw=None, audit=True, **kwargs):
     """五道硬护栏，返回 AutoReworkDecision(ok, reason)。任一不满足立即停自动返工并升级主控 AI 技术决策：
-    ① 轮次 < max_rounds 且仅含明确 FAIL（含 BLOCKED/ENV/判不了一律叫主控）；
+    ① 轮次 < max_rounds 且仅含明确 FAIL（含 BLOCKED/ENV/判不了一律叫主控；plan 为空、缺 steps、steps 为空、步骤值不是 dict
+       等半坏结构同样叫主控；结构合法但没有任何 FAIL 步骤——status 为空或只有 PASS/SKIP——也叫主控）；
     ② 仅限局部单测/lint/类型/代码小缺陷；步骤 block=True 或 finding severity 属阻断级（阻断/blocker/critical/high），
-       或 findings 触及契约/接口协议/.factory/goal.md/schema/扩地盘越界/外部凭据/安全权限，一律叫主控；
+       或 findings/problem 正文写着「阻断」（非阻断/无阻断/0 阻断 不算），或触及契约/接口协议/.factory/goal.md/schema/扩地盘越界/外部凭据/安全权限，一律叫主控；
     ③ 对比上轮失败指纹 last_fail_sig（只取 FAIL 步骤，忽略 PASS/SKIP），同错连犯两轮立刻叫主控换层；
-    ④ 锁死原地盘、禁删测试断言（含本轮返工起始基线..HEAD 真实 diff 的删除/改写断言、新增 skip 检查）；
+       指纹按 plan/findings/problems/statuses 实际算，调用方传的 fail_sig 盖不掉；调用方显式传的非空 fail_sig 与上轮一致也算同错；
+    ④ 锁死原地盘、禁删测试断言（含本轮返工起始基线..HEAD 真实 diff 的删除/改写断言、多行断言区间、新增 skip/早退 return 检查）；
     ⑤ 记 events.jsonl 审计，交卷后照跑全套跨家审查+验收+CI。"""
     # 参数兼容：也认 round_no/round 与把 plan 当第一个位置参数
     if isinstance(root, dict) and plan is None:
@@ -520,6 +623,15 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
         rounds = kwargs.get("round_no")
     if "round" in kwargs and not rounds:
         rounds = kwargs.get("round")
+    # v0.16 发版前体验 T03 + 验收 F1：plan 结构损坏一律 fail-closed，不往下当成「没有失败步骤」放行——
+    # 不是 dict、steps 缺失/不是 dict/是空 dict、任一步骤值不是 dict（字符串、None、list）都算
+    if plan is not None and (not isinstance(plan, dict) or not isinstance(plan.get("steps"), dict)
+                             or not plan.get("steps")
+                             or any(not isinstance(sv, dict) for sv in plan["steps"].values())):
+        broken = "护栏①：plan 结构损坏，不是明确 FAIL，停止自动返工，升级主控 AI 做技术决策"
+        if audit:
+            _audit(root, st, thing, "自动返工升级", "【主控技术决策·不甩给用户】{} 自动返工已停止：{}。请主控 AI 定技术方案/拆分/换层，不要转给用户。".format(thing or "活", broken))
+        return AutoReworkDecision(False, broken)
     rows, pstatuses, pfiles, pterr = _plan_rows(plan)
     raw_findings, raw_problems, raw_statuses = findings, problems, statuses
     if findings is None:
@@ -561,7 +673,10 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
     elif any(s.upper() in ("BLOCKED", "ENV", "STOPPED", "DROPPED") or s == "判不了" for s in status_vals + verdict_vals) \
             or re.search(r"\b(?:BLOCKED|ENV)\b|判不了", all_text):
         deny = "护栏①：结论含 BLOCKED/ENV/判不了，不是明确 FAIL，停止自动返工，升级主控 AI 做技术决策"
-    elif status_vals and not any(s.upper() == "FAIL" for s in status_vals) and not findings and not problems:
+    # 验收 F1：带 plan 的调用（结构已合法）必须至少有一个明确 FAIL 步骤——status_vals 为空（{"steps": {"审查": {}}}）
+    # 或只有 PASS/SKIP 都拦，不像老调用那样靠 findings/problems 非空放行；plan is None 的老调用（decide、自检）照旧
+    elif not any(s.upper() == "FAIL" for s in status_vals) \
+            and (plan is not None or (status_vals and not findings and not problems)):
         deny = "护栏①：没有明确 FAIL，停止自动返工，升级主控 AI 做技术决策"
 
     # ② 仅限局部单测/lint/类型/代码小缺陷；阻断级/敏感领域一律叫主控
@@ -579,11 +694,17 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
             deny = "护栏②：改动文件扩地盘越界（{} 不在原地盘 {}），升级主控 AI 做技术决策".format("、".join(outside[:5]), " ".join(territory[:5]))
 
     # ③ 同错连犯两轮（失败指纹）
+    # v0.16 发版前体验 T03 + 返工：按 plan/findings/problems/statuses 实际算出的指纹与上轮一致就拦，
+    # 调用方传的 fail_sig="" 或伪造串盖不掉（以前传个空串/别的串就绕过同错拦截）；
+    # 调用方显式传的非空 fail_sig 与上轮一致同样算命中（入参全空的老调用、传占位指纹的调用照常生效）
     if not deny:
-        cur_sig = fail_sig if fail_sig is not None else fail_signature(plan=plan, findings=raw_findings, problems=raw_problems, statuses=raw_statuses)
+        computed = fail_signature(plan=plan, findings=raw_findings, problems=raw_problems, statuses=raw_statuses)
         prev = last_fail_sig if last_fail_sig else stored_last_fail_sig(st, thing)
-        if prev and cur_sig and str(prev) == str(cur_sig):
-            deny = "护栏③：同错连犯两轮（失败指纹 {} 一致），立刻停止自动返工、升级主控 AI 换层/改方案".format(str(cur_sig)[:12])
+        same_computed = bool(computed) and str(prev) == str(computed)
+        same_explicit = fail_sig is not None and bool(str(fail_sig).strip()) and str(prev) == str(fail_sig)
+        if prev and (same_computed or same_explicit):
+            deny = "护栏③：同错连犯两轮（失败指纹 {} 一致），立刻停止自动返工、升级主控 AI 换层/改方案".format(
+                str(computed if same_computed else fail_sig)[:12])
 
     # ④ 锁死原地盘与禁删测试断言
     if not deny:
