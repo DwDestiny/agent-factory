@@ -308,6 +308,7 @@
 | issue #231 | `v0.15.0` 发版后真环境复验清单（spannercg / GitHub Pages / 远端故障注入） | 采纳 | 作为 `v0.15.0` 发版后真环境长尾复验跟踪单保留在 `0.16.0` 周期逐项核销关闭 | `0.16.0` | 无需问：发版后跟踪单 |
 | issue #232 | 大仓降级为 Tier 2 本机 `codegraph` 时拒绝自动建库，且首次 `init` 误受全局 5s 查询超时限制 | 采纳 | `0.16.0` Wave 1（`W1-C`）放开 `provider == "codegraph"` 在 Tier 2 下自动建库，并新增独立建库超时 `FAC_CODEGRAPH_INIT_TIMEOUT_S=300` | `0.16.0` Wave 1 | 用户 2026-12-28 批准排进新版本修复 |
 | issue #238 | `fulltest.py` 的 `line_proves_pass` 误把合法通过日志里的 `"error": null`、`0 报错`/`0 failed`、功能名短语（`失败回滚`）与 `核验通过`/`EXIT:0` 判成不通过，且 `EXIT:1`/复数 `errors`/`failures` 存在漏拦 | 采纳 | `0.16.0` Wave 2（`W2-E`，`v016-fulltest-line-proves-pass`）：在 `LINE_NEG_RE` 判定前剥离明确零错误/空错误字段与常见异常恢复功能短语，`LINE_POS_RE` 增认 `EXIT:0`/`核验通过`，`LINE_NEG_RE` 同步补齐 `EXIT:1` 与复数 `errors`/`failures` 拦截并保留既有全部 T01 负例 | `0.16.0` Wave 2 | 无需问：明确脚本规则误判 Bug（用户 2026-12-26：“Bug 就直接加进去热修，这种都不用问我”） |
+| issue #250 | `scripts/enginefault.py` 的 `infer_fault()` 跨行全文匹配把正常 Nginx `try_files /$1 =404;` 与代码/单测输出误判为模型 404 下架（`DOWN`）或 `401/403/5xx` 并误封引擎 24h | 采纳 | 整合社区贡献者 `@Pidan0` 的 PR `#251`（`v016-pr251-enginefault`）并补齐审查发现的 3 处边界（Cloudflare `Report-To`/`Location` 404 响应头顺序与 Anthropic 多行 `not_found_error`、线性围栏清洗与有界正则消除 200KB 日志 ReDoS、孤立缩进 JSON 属性防误封与 `client.go:142:` 报错保留），零破坏 `0.16` 402 分流并随 `0.16.0` 发出 | `0.16.0` 收口 | 无需问：严重线上误封引擎 24h Bug（用户 2026-12-26：“PR 192 号，我们直接自己修了给合并就行了。Bug 就直接加进去热修，这种都不用问我”） |
 
 ## 不放进任何版本的
 - #14 第 1、2 条（默认只在本机、本机放不下默认排队）：用户 2026-12-14 定了云端和远程默认可用，登记加授权即开启。
