@@ -390,18 +390,21 @@ def check_m2(root, do_probe=False, cache_only=False):
             ev += c.get("evidence") or []
             return {"status": "passed", "evidence": ev, "fingerprint": fp,
                     "summary": c.get("summary", "工人能用"), "warning": c.get("warning", "")}
+    # 一家都没有的说明，cache_only 和真核两条路说同一句：工人脚本目录是这次用的 FAC_HOME/engines，装法指到仓库 README 的绝对路径
+    none_detail = "一家都没有：没装工人（%s 没有脚本，FAC_ENGINES 也没定）。装一家：见 %s" % (
+        os.path.join(fac_home(), "engines"), os.path.join(HERE, "engines", "README.md"))
     if not do_probe:
         if cache_only:
             detail = "工人能用还没核过（机器上没有有效期内的结果）：先跑 fac start"
             if not cands:
-                detail = "一家都没有：没装工人（~/.config/factory/engines/ 没有脚本，FAC_ENGINES 也没定）。装一家：见 scripts/engines/README.md"
+                detail = none_detail
             return {"status": "failed", "evidence": ["M2 没核过"], "fingerprint": fp,
                     "detail": detail, "todo": "装一家能用的工人，再跑 fac start（会真派一句话的活）",
                     "command": "fac start", "expect": "至少一家真回了一句话"}
         return {"status": "failed", "evidence": ["M2 没核"], "fingerprint": fp, "detail": "还没核过", "todo": "跑 fac start", "command": "fac start", "expect": "至少一家真回话"}
     if not cands:
         return {"status": "failed", "evidence": ["一家都没有"], "fingerprint": fp,
-                "detail": "一家都没有：没装工人（~/.config/factory/engines/ 没有脚本，FAC_ENGINES 也没定）",
+                "detail": none_detail,
                 "todo": "至少装一家工人并登录，再跑 fac start；免费的 opencode 不用登录",
                 "command": "fac agents", "expect": "至少一家真回了一句话"}
     usable, failed = [], []
@@ -417,7 +420,7 @@ def check_m2(root, do_probe=False, cache_only=False):
     if not usable:
         if all(k == "login" for _, _, k in failed):
             detail = "装了但没登录：" + "；".join("%s（%s）" % (n, d) for n, d, _ in failed)
-            todo = "登录这些工人（看 scripts/engines/README.md 对应的 CLI），再跑 fac start"
+            todo = "登录这些工人（看 %s 对应的 CLI），再跑 fac start" % os.path.join(HERE, "engines", "README.md")
         elif all(k == "missing" for _, _, k in failed):
             detail = "装了但没登录（或缺命令）：" + "；".join("%s（%s）" % (n, d) for n, d, _ in failed)
             todo = "装上工人命令或登录，再跑 fac start"
