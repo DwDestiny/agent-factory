@@ -55,7 +55,7 @@ fac report [--all|--days N|--json|--period|--ver|--compare|--md]
 fac ui <子命令>…  双轨见 assets/design-team/dual-track.md
 fac dispatch
 fac patrol [--once|--fix|--json]
-fac adopt [--done [--force --reason <理由>]|--summary-all|--json]
+fac adopt [--patch [--dry-run]|--done [--force --reason <理由>]|--summary-all|--json]
 fac issue-report [list|show|send|dismiss|mode]
 fac board [--out|--serve]
 fac watch [静|总分]
