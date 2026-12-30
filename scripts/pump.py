@@ -147,6 +147,8 @@ CI_JOBS_JQ = ('.jobs[] | select(.conclusion!="success" and .conclusion!="skipped
               '| .name+" "+(.conclusion//"")+" "+(if .conclusion=="cancelled" and ($bad == 0) then "notrun" else "ran" end))')   # 取消的作业没有一步 failure/timed_out 就记 notrun（Set up job、checkout 跑过也算）；有失败步，或作业本身 failure/timed_out，照旧 ran。个数要写 == 0：jq 里 0|not 是 false
 CI_LOG_LINES = 100   # 失败日志摘录加末尾日志的总行预算（整份日志没超它就整份保留）
 CI_TAIL_LINES = 30    # 失败日志末尾固定留的行数，关键失败行摘录用预算里剩下的（见 ci_extract_failure_excerpt）
+CI_STUCK_TIMEOUT_S = 5400   # CI 那道起了这么久 out-ci 还没写 rc：当它悬死了，补写 rc 和 ENV 结果收口（巡园 新13：实测挂 3 小时）；FAC_CI_STUCK_TIMEOUT_S 改
+CI_PLACEHOLDER = "CI：本轮运行中，结果尚未写出。"   # ci_main 开跑先写进 out-ci/stdout.txt 的占位行；泵收活时它还在、rc 没落盘就是悬住了（ci_stuck_closing）
 
 
 def read_text(path):
@@ -1750,6 +1752,17 @@ def find_author_engine(root, thing, st):
     return " ".join(quota.collect_authors(root, thing=thing, st=st))
 
 
+_JUDGE_SUFFIX_RE = re.compile(r"^(.+?)-(?:审查|验收|走查|accept|review)(?:-r\d+)?$")
+
+
+def _spec_author_wt(root, spec):
+    """任务书头部“作者工作树：”的路径（相对项目根或绝对），规范成绝对路径；没写或写空的返回空串。"""
+    raw = str((spec or {}).get("author_wt") or (spec or {}).get("author_tree") or "").strip()
+    if not raw:
+        return ""
+    return os.path.normpath(raw if os.path.isabs(raw) else os.path.join(root, raw))
+
+
 def author_names(root, thing, spec, st):
     raw = []
     for x in (spec.get("author") or "").split():
@@ -1763,6 +1776,27 @@ def author_names(root, thing, spec, st):
     for x in vals:
         if x and x not in raw:
             raw.append(x)
+    # 主控手写的审验单（foo-验收-r2）只写了“作者工作树：”、没写“改动作者：”时，thing_of() 剥不掉 -rN，上面查不到作者；
+    # 点名的引擎一冷却就被改派回作者同家族，再被 fac accept 跨家硬闸拦停。从活名的 <base> 和作者工作树（wt-<活名>）两头反查，
+    # 和 fac accept 用 quota.collect_authors 同一口径；查的过程出错只当没查到，不挡选人
+    m = _JUDGE_SUFFIX_RE.match(str(thing or ""))
+    wt_path = _spec_author_wt(root, spec)
+    bases = [m.group(1) if m else ""]
+    wb = os.path.basename(wt_path) if wt_path else ""
+    if wb.startswith("wt-") and not wb.startswith("wt-acc-"):
+        bases.append(wb[3:])
+    for base in dict.fromkeys(bases):
+        if base and base != thing:
+            for x in (find_author_engine(root, base, st) or "").split():
+                if x and x not in raw:
+                    raw.append(x)
+    if wt_path and os.path.isdir(wt_path):
+        try:
+            for x in quota.collect_authors(root, wt=wt_path) or []:
+                if x and x not in raw:
+                    raw.append(x)
+        except Exception:
+            pass
     return raw
 
 
@@ -3724,6 +3758,70 @@ def prose_problems(out, limit=20):
     return rows
 
 
+BLANK_RESCUE_MARK = "【收口兜底】原 stdout 为空，已保留本轮已落盘结论/笔记"
+
+
+def blank_stdout_rescue(root, job, info, outcome):
+    """审验收活时 stdout.txt 是 0 字节/纯空白：主控复核（forms.py）会把它判成“工人 stdout 为空”的笼统 BLOCKED，工人已经交的真实 FAIL/NOT_VERIFIED
+    就被吞了（巡园 新25/新114）。先核同一轮 out 目录里已经落盘的结论，有就把一段兜底摘要写回 stdout.txt（返工单、主控看到的都是真结论），
+    返回 {"status": "FAIL" 或 "", "first": 结论首行, "kind": 来源}；一样都没有返回 None，照旧按空输出 BLOCKED 拦（空活拦截不放宽）。
+    只认这一轮：out 目录的 round 令牌要和这一轮发的一致，没有令牌的 verdict 不认。改判只往 FAIL 走（NOT_VERIFIED、结果表里有 FAIL 条目）：
+    VERIFIED、只有 notes 的只留摘要不改判，放行照旧走 fac accept 的机核。"""
+    out = outcome.get("out") or ""
+    sp = os.path.join(out, "stdout.txt")
+    if not out or not os.path.isfile(sp) or not forms.blank_stdout_file(sp):
+        return None
+    want = str(info.get("round") or "").strip()
+    if not want or read_text(os.path.join(out, "round")).strip() != want:
+        return None
+    res, _err = forms.load_json_file(os.path.join(out, forms.RESULT_NAME))
+    res = res if isinstance(res, dict) else {}
+    status, kind, first = "", "", ""
+    if res.get("source") == "form":
+        errs = [e for e in (res.get("errors") or []) if isinstance(e, str)]
+        items = [x for x in (res.get("items") or []) if isinstance(x, dict)]
+        if res.get("status") in ("PASS", "FAIL") and res.get("valid") is True:
+            status, kind = res["status"], "结果表"
+        elif res.get("status") == "BLOCKED" and forms.has_blank_stdout_error(errs) \
+                and all(forms.has_blank_stdout_error([e]) for e in errs) and any(x.get("status") == "FAIL" for x in items):
+            status, kind = "FAIL", "结果表（被空输出盖成 BLOCKED，条目里有 FAIL）"   # 只因 stdout 为空被复核打回的表：条目里的 FAIL 是工人真交的
+        if kind:
+            first = "结论：{}".format(status or res.get("status"))
+            if res.get("why"):
+                first += "；" + compact(str(res["why"]), 200)
+    cands = []
+    rec = accept_record(root, job)
+    if rec:
+        cands.append(os.path.join(rec.get("evidence") or "", "verdict"))
+    cands += [os.path.join(out, n) for n in ("verdict", "verdict.txt", "verdict.md", os.path.join("evidence", "verdict"))]
+    verdict = ""
+    for p in cands:
+        if not p or os.path.islink(p) or not os.path.isfile(p):
+            continue
+        text = read_text(p)
+        words = text.split()
+        if words and words[0] in ("NOT_VERIFIED", "VERIFIED") and want in text:
+            verdict = words[0]
+            cands = [p]
+            break
+    notes = os.path.join(out, "notes.md")
+    has_notes = os.path.isfile(notes) and not os.path.islink(notes) and bool(read_text(notes).strip())
+    if not kind and not verdict and not has_notes:
+        return None
+    lines = [BLANK_RESCUE_MARK]
+    if kind:
+        lines.append(first)
+    if verdict:
+        lines.append("verdict：{}（带这一轮令牌）".format(verdict))
+        if not kind:
+            status = "FAIL" if verdict == "NOT_VERIFIED" else ""
+            first = first or "结论：{}".format(verdict)
+    if has_notes:
+        lines.append("断之前记下的：{}（不算完整报告）".format(os.path.relpath(notes, root)))
+    forms.atomic_write(sp, "\n".join(lines) + "\n")
+    return {"status": status, "first": first or BLANK_RESCUE_MARK, "kind": kind or ("verdict" if verdict else "notes.md")}
+
+
 def step_result(root, role, outcome, acc):
     """这一道的结论，只从 out 目录的 result.json 读（forms.py 一处认）。作者自己交的表不算：这里读的是审查、验收人自己的。
     PASS 往下走；FAIL 进合并结论；没写结论、证据没拉回、令牌不对、老式报告的“判不了”都是 ENV（自动重跑）；
@@ -5440,7 +5538,7 @@ def ci_main(root, thing):
         p = (archived.get("files") or {}).get(name, "")
         if p and os.path.isfile(p):
             archived_logs.append(os.path.relpath(p, root))
-    placeholder = "CI：本轮运行中，结果尚未写出。\n"
+    placeholder = CI_PLACEHOLDER + "\n"
     if archived_logs:
         placeholder += "上一轮日志已归档：{}\n".format("、".join(archived_logs))
     try:
@@ -5976,6 +6074,11 @@ def finalize_one(root, st, job, children, step_mode=False):
         x = plan["steps"].setdefault(step, {"job": job, "status": "", "tries": 0, "source": "队列里已有的"})
         acc = accept_outcome(root, job, info) if role == "验收" else None
         r = step_result(root, role, outcome, acc)
+        rescue = blank_stdout_rescue(root, job, info, outcome)
+        if rescue and rescue["status"] == "FAIL" and r["status"] in ("BLOCKED", "ENV"):
+            r["status"] = "FAIL"   # 空输出盖掉的真 FAIL 收回来：返工单、叫醒按真结论走
+            r["why"] = r["why"] or "原 stdout 为空，按本轮已落盘的 {} 收口".format(rescue["kind"])
+            r.setdefault("rescued", rescue["kind"])
         x.update({"out": r["out"], "evidence": r["evidence"], "why": r["why"], "findings": r["findings"], "problems": r["problems"], "block": r["block"],
                   "conflict": r.get("conflict", "")})
         if r["status"] == "ENV":
@@ -6112,6 +6215,45 @@ def resolve_launching(root, st, leases):
         st["inflight"].pop(job, None)   # 没起来过：撤掉，任务书还在队列里，这轮照重派
 
 
+def ci_stuck_timeout_s():
+    return ci_env_float("FAC_CI_STUCK_TIMEOUT_S", CI_STUCK_TIMEOUT_S)
+
+
+def ci_stuck_closing(root, st, job, info, children):
+    """CI 那道悬住了：out-ci 没写 rc、stdout 还停在占位行，而起它的进程已经不在了，或者起了超过 CI_STUCK_TIMEOUT_S 还没写。
+    补写 rc（进程没了 3、超时 124）和一份 ENV 结果表（source=factory，说明“CI 轮运行中异常中断/超时未收工”），交给 finalize_ci 照“没跑成”
+    自动重跑/收口，不再无限挂在 inflight。还在跑、没超时的不碰；out-ci 已经写出结论的也不碰（那是正收到一半）。
+    超时的先按进程号+启动时间确认是这一支，再尽力停掉整组。返回这次补写的原因（空串是没补）。"""
+    out = os.path.join(root, "_tmp", "factory", job, "out-ci")
+    if os.path.isfile(os.path.join(out, "rc")):
+        return ""
+    _rc, status = forms.result_status(os.path.join(out, forms.RESULT_NAME))
+    if _rc == 0 and status:
+        return ""
+    if not read_text(os.path.join(out, "stdout.txt")).lstrip().startswith(CI_PLACEHOLDER):
+        return ""
+    alive = child_or_process_alive(info, children)
+    try:
+        started = float(info.get("started") or 0)
+    except (TypeError, ValueError):
+        started = 0.0
+    over = bool(started) and time.time() - started > ci_stuck_timeout_s()
+    if alive and not over:
+        return ""
+    pid = int(info.get("pid") or 0)
+    if alive:
+        _stop_ci_group(pid, info.get("proc_start", ""), wait_s=2.0)
+        rc, why = 124, "CI 轮运行中超过 {} 秒还没写出结果，按超时收尾（已尽力终止本地进程 {}）：不算没过，自动重跑".format(int(ci_stuck_timeout_s()), pid)
+    else:
+        rc, why = 3, "CI 轮运行中异常中断未收工：本地进程 {} 已不在运行，out-ci 没写 rc 和结果表：不算没过，自动重跑".format(pid)
+    wt = author_tree(root, info.get("thing") or owner_of(job))
+    sha = _wt_head_sha(wt) if wt and os.path.isdir(wt) else ""
+    round_id = read_text(os.path.join(out, "round")).strip() or ("ci-" + sha[:12] if sha else "")
+    ci_write(out, job, round_id, sha, "ENV", why, "泵收活时补写：out-ci 原先只有占位行、没有 rc", [], rc=rc)
+    print("收：{}（CI）悬住了，补写 rc={} 和 ENV 结果：{}".format(job, rc, compact(why, 160)), flush=True)
+    return why
+
+
 def finalize_finished(root, st, children, step_mode=False):
     """看在跑的活哪件结束了，逐件收。--step 里任何一件的错不中止整轮：叫醒按级别兜，别的异常写事件“这件处理出错”。
     返回项目级停试的原因（没有是空）；老泵里叫醒直接抛出去，不会走到返回。"""
@@ -6129,6 +6271,8 @@ def finalize_finished(root, st, children, step_mode=False):
             continue
         if entry.get("launching"):
             continue   # “要派”还没接上进程或证据：resolve_launching 每轮重核，不收不丢不重派
+        if entry.get("ci"):
+            ci_stuck_closing(root, st, job, entry, children)   # 悬住的 CI（没 rc、进程没了或超时）：补写 rc 和 ENV 结果，下面照常收
         if job in lease_jobs or child_or_process_alive(entry, children):
             if step_mode:
                 wrapup_stuck(root, st, job)

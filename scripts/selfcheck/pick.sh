@@ -667,6 +667,28 @@ print(pump.choose_engine(root, "authorj-验收", {"role": "验收", "engine": "e
 PYAU
 )"; a=$?
 [ "$(printf '%s\n' "$au_out" | sed -n 1p)" = engc ] && [ "$(printf '%s\n' "$au_out" | sed -n 2p)" = engc ] && [ "$(printf '%s\n' "$au_out" | sed -n 3p)" = engc ] && [ "$(printf '%s\n' "$au_out" | sed -n 4p)" = engd ]; b=$?
+
+# 49b. 主控手写的验收单 hwfoo-验收-r2：只写“作者工作树：_tmp/wt-hwfoo”、没写“改动作者：”；pi2 那家（hwpi）写过 wt-hwfoo，点名的 hwdev 在冷却，另有健康异家 hwzc
+#     → author_names 从活名 <base> 和作者工作树反查到 hwpi 是作者，choose_engine 严格避开它选 hwzc（巡厂 12-30 17:23：反查漏了就被改派回作者同家、被 fac accept 跨家硬闸拦停）
+#     （负向核对：author_names 不按 -rN 活名和作者工作树反查，avoid_fams 为空，选到 hwpi，红）
+for _f in hwpi hwzc hwdev; do printf '#!/usr/bin/env bash\n# 同一家：%s\n# 收费：订阅\n' "$_f" > "$EN/$_f"; chmod +x "$EN/$_f"; done
+bash "$F" wt hwfoo >/dev/null 2>&1; echo hwfoo > _tmp/wt-hwfoo/change; git -C _tmp/wt-hwfoo add change; git -C _tmp/wt-hwfoo commit -qm hwfoo
+mkdir -p _tmp/factory/hwfoo/out-hwpi; printf '0\n' > _tmp/factory/hwfoo/out-hwpi/rc; printf '实跑\n' > _tmp/factory/hwfoo/out-hwpi/stdout.txt
+mkdir -p "$CF/cooldown"; echo "$(( $(date +%s)+1800 )) 额度用完" > "$CF/cooldown/hwdev"
+hw_out="$(FAC_ENGINES='hwpi hwzc hwdev' python3 - "$H" "$PWD" <<'PYHW'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
+root = sys.argv[2]
+print(" ".join(pump.author_names(root, "hwfoo-验收-r2", {"role": "验收", "author_wt": "_tmp/wt-hwfoo"}, {})))
+print(pump.choose_engine(root, "hwfoo-验收-r2", {"role": "验收", "engine": "hwdev", "engine_reason": "用户点名", "author_wt": "_tmp/wt-hwfoo"}, {}))
+PYHW
+)"; hwa=$?
+rm -f "$CF/cooldown/hwdev" "$EN/hwpi" "$EN/hwzc" "$EN/hwdev"
+git worktree remove --force _tmp/wt-hwfoo 2>/dev/null; git branch -qD factory/hwfoo 2>/dev/null
+rm -rf _tmp/factory/hwfoo _tmp/factory/hwfoo-验收-r2
+[ "$(printf '%s\n' "$hw_out" | sed -n 1p)" = hwpi ] && [ "$(printf '%s\n' "$hw_out" | sed -n 2p)" = hwzc ]; hwb=$?
+[ "$hwa$hwb" = 00 ] || echo "--49b a=$hwa b=$hwb out=$(printf '%s' "$hw_out" | tr '\n' ' ')--"
+ok "手写验收单 hwfoo-验收-r2 只写作者工作树：从活名和 wt-hwfoo 反查到作者 hwpi，点名 hwdev 冷却时改派健康异家 hwzc，不回作者同家 $hwa$hwb" $(( hwa | hwb ))
 mkdir -p "$CF/cooldown" "$CF/near-limit"; echo "$(( $(date +%s)+900 )) 额度" > "$CF/cooldown/enga"; echo "$(date +%s) 最近限流" > "$CF/near-limit/engb"
 named="$(FAC_ENGINES='enga engb' python3 - "$H" "$PWD" <<'PYNM'
 import sys
