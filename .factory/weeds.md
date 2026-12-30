@@ -152,6 +152,7 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·规矩：任务书每条给独立可提交改动点；驱动/泵收尾用 git log <base>..HEAD 核提交数并与任务书条目数比对，不足即提示或阻断；工人每完成一条立即 commit（同一函数多处改也分次提交或先改结构） | v015b3-ci-fail-log（zcode）2026-12-27：常设规则与任务书明写"任务书有多条要改的：每做完一条就提交一次，不要攒到最后一起提交"；本件 6 条改在同一个函数并合成为 1 个提交（stdout 第 5 点自认"6 条改在同一个函数里，合成了 1 个提交，没有逐条提交"），raw 仅 1 次提交；其余守规（无禁用命令、未改版本号/验收测试、其余节交 CI 如实说） | 无 | 待拔根 |
 | 过程差评·要求：完成 A1-A3 后必须 form submit | v015b3-ci-text-fixes（pi-beam）2026-12-27：result.json source=none status=BLOCKED "工人没交结果表" | 无 | 待拔根 |
 | 过程差评·规矩：交活前必须 form submit | v015b3-ci-text-fixes（pi-beam）2026-12-27：未交 result 表，stdout 仍报 PASS | 无 | 待拔根 |
 | 过程差评·要求：报告写“已清理”前实跑 bash .agents/skills/verify-factory/ctl clean "$FACTORY_ROOT" 并把输出存进证据，或不要声称已清理 | v016-remote-codegraph-验收（pi）2026-12-29：stdout 末尾称“夹具已清理”，但 raw.ndjson 69 条 bash 无 ctl clean；r2 证据 evidence-1229-143903-200115 只有 ctl-setup.out/ctl-check.out，r3 证据 evidence-1229-160934-582246 才有 ctl-clean.txt 清掉 r2 遗留夹具；其余 A1(229s 24/82/60)/A2 全过、F1 轻、must-real 2 条、verdict VERIFIED 齐 | 无 | 待拔根 |
@@ -929,6 +930,19 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 2. **随 `0.16.0` 发版文档切片收口与后续园丁项**：
    - 5 页验收地图已随 PR `#249` 同步，剩余地图轻项（`dispatch-room.md:16` 覆盖指针、402 冷却行、#250 回归行）并入 `v0.16.0` 正式版发版文档切片一次补齐。
    - 排入 `0.17` 园丁跟进：`.factory/brief-check.sh` 主桶余量与祖先链门禁、无表轮次强拦截复查。
+
+## 第五十三次巡园 2026-12-30（garden-sweep-1230-1625，pi2）
+
+窗口自 `2026-12-30 07:27:20` 起 `beta` 4 提交（`58152654`、`080c08d0`、`31d650df`、`daeb97fc`），主桶 `37,821/38,000 B`（余 `179 B`，`v0.16.0` 发版切片切版本号后回落至 `37,814 B`）、`plan` 桶 `14,784/16,000 B`（余 `1,216 B`），保留占用 0；3 件 9 行过程打分（`v015-site-cf-beacon-验收`、`v015-beta1-docs-ver-验收` 全过；`v015b3-ci-fail-log` 6 条改动合成 1 个提交违反逐条提交规矩，由 `fac swept` 入账）。
+
+1. **新提 `新115` 与复发去向（全部排入 `0.17` 园丁/Wave 1）**：
+   - **`新115`（发版文档与 `fac trial` 缺修复提交祖先链机核）**：`.factory/brief-check.sh` 与 `fac trial` 增 `git merge-base --is-ancestor` 核对，防文档声称已修但分支未含提交。
+   - **`新97` 复发（`common.sh` 自检分片估时滞后）**：`gates2c` 估 81s 实测 >360s 致验收 A1 超时；新节/扩写须实测校准估时并由 `brief-check.sh`/`ctl` 拦截超预算整节。
+   - **`新25`/`新114`/`新13` 复发（空 `stdout.txt` 与 CI 无 `rc` 悬置）**：驱动 cutoff/超时固化 `verdict`/`notes` 摘要防空输出吞掉有效结论；CI 轮「运行中」超时自动转失败/重派；远程登录壳 `csh`/`tcsh`/`fish` 约束登记进 `portability.py` / `remote.sh` 回归表。
+2. **地图同步状态**：
+   - `fulltest.md`、`accept-verdict.md`、`dispatch-room.md` 的 T01–T03 细节已由 `v016-ga-release-docs` 同步；
+   - 其余 4 页（`health-score.md` T06/#250、`remote-lifecycle.md` T07/#258、`patrol.md` #250、`prose-gates.md` `gates2c` 估时）排入 `0.17` 园丁 PR 一并补齐。
+
 
 
 
