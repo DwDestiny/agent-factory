@@ -132,15 +132,23 @@ if [ -n "${DRIVER_REMOTE_HOME:-}" ]; then
   [ ! -f "$HOME/loadavg" ] || export FAC_LOADAVG="$(cat "$HOME/loadavg")"   # 这台假远程机的负载钉住：<假远程家目录>/loadavg 在就按它读（runner 记验收起止负载用；主控机设的不传过来）
   [ -f "$rh/down" ] && exit 255
   case "$last" in
-  *base64*)
+  '(echo '*base64*)
     b64=$(printf '%s\n' "$last" | sed -n 's/^(echo \([^ ]*\).*/\1/p')
     # 顺手扫那两条远程命令（20c）：带了 SSH_LOG_TIMEOUT 就记下外层 timeout 给了几秒（ssh 的父进程就是它）；带了 SSH_HANG_SWEEP 就装死
-    case "$(printf '%s' "$b64" | base64 -d 2>/dev/null)" in *sweep_*)
+    case "$(printf '%s' "$b64" | base64 -d 2>/dev/null || printf '%s' "$b64" | base64 -D 2>/dev/null)" in *sweep_*)
       [ -z "${SSH_LOG_TIMEOUT:-}" ] || ps -o args= -p "$PPID" >> "$SSH_LOG_TIMEOUT"
       [ -z "${SSH_HANG_SWEEP:-}" ] || sleep 1000;;
     esac
     if printf '%s' "$b64" | base64 -d 2>/dev/null | grep -q 'FACPROBE1'; then FAKE_PROBE_HOME="$rh" exec "$FR" "$last"; fi   # 探测也在这个家里跑：和 prepare 看到的是同一份 config
-    printf '%s' "$b64" | base64 -d | bash;;
+    (printf '%s' "$b64" | base64 -d 2>/dev/null || printf '%s' "$b64" | base64 -D) | bash;;
+  *base64*)
+    # remote.sh 通过 stdin 传 base64（避开 Linux 128KB MAX_ARG_STRLEN）；照真机行为：带 -n 时 stdin 为空
+    if [ "$nf" = 1 ]; then b64=""; else b64="$(cat)"; fi
+    case "$(printf '%s\n' "$b64" | base64 -d 2>/dev/null || printf '%s\n' "$b64" | base64 -D 2>/dev/null)" in *sweep_*)
+      [ -z "${SSH_LOG_TIMEOUT:-}" ] || ps -o args= -p "$PPID" >> "$SSH_LOG_TIMEOUT"
+      [ -z "${SSH_HANG_SWEEP:-}" ] || sleep 1000;;
+    esac
+    printf '%s\n' "$b64" | bash -c "$last";;
   *) bash -c "$last";;
   esac
   exit $?
@@ -404,6 +412,98 @@ ok "SSH mux 清理安全边界：普通文件、软链接（指向真套接字�
 cntref=$(wc -l < "$MUXD/c-ref" | tr -d ' '); cntrc1=$(wc -l < "$MUXD/c-rc1" | tr -d ' ')
 [ "$crc" != 0 ] && [ "$e1rc" != 0 ] && [ "$cntref" = 1 ] && [ "$cntrc1" = 1 ] && ! grep -q 'ssh 本机复用套接字故障' "$MUXD/ref.stderr" && ! grep -q 'ssh 本机复用套接字故障' "$MUXD/rc1.stderr"; r=$?
 ok "非 mux 错误不重跑：退 1 或退 255 但只是 Connection refused 时 rsh_t 都只调用 1 次假 ssh，绝不把非幂等远程命令跑第二遍" "$r"
+
+# 4v2. rsh_t 超 150KB 脚本经 stdin 传输（避开 Linux 128KB MAX_ARG_STRLEN）+ 兼容 base64 -D + mux 重试仍完整携带 stdin
+#      负向对照：按旧写法把 base64 塞进单个命令行参数会超过 131072 字节；严格假 ssh 模拟 Linux 128KB 单参数硬限与 -n 吞 stdin
+BIGD="$T/rshbig"; BIGB="$BIGD/bin"; BIGDB="$BIGD/b64d-only"; mkdir -p "$BIGB" "$BIGDB"
+cat > "$BIGB/ssh" <<'E'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-G" ]; then printf 'controlpath %s\ncontrolmaster auto\n' "${BIG_MUX_CP:-none}"; exit 0; fi
+case " $* " in *" -O exit "*) exit 0;; esac
+nf=0; maxa=0; last=""
+for a in "$@"; do
+  [ "$a" = "-n" ] && nf=1
+  [ "${#a}" -gt "$maxa" ] && maxa="${#a}"
+  last="$a"
+done
+printf '%s\t%s\n' "$nf" "$maxa" >> "$BIG_ARGS_META"
+if [ "$maxa" -gt 131072 ]; then
+  echo "/bin/bash: Argument list too long" >&2
+  exit 126
+fi
+if [ -n "${BIG_MUX_COUNT:-}" ]; then
+  echo x >> "$BIG_MUX_COUNT"
+  if [ -S "${BIG_MUX_CP:-/nonexistent}" ]; then
+    # 模拟首次连接已消耗 stdin 却报 mux 故障退 255：验证 rsh_t 重试时重新喂入完整 stdin
+    cat >/dev/null
+    echo 'mm_send_fd: sendmsg(2): Broken pipe' >&2
+    echo 'mux_client_request_session: send fds failed' >&2
+    exit 255
+  fi
+fi
+if [ "$nf" = 1 ]; then
+  bash -c "$last" </dev/null
+else
+  bash -c "$last"
+fi
+E
+REAL_B64="$(command -v base64)"
+cat > "$BIGDB/base64" <<E
+#!/bin/sh
+if [ "\${1:-}" = "-d" ]; then exit 1; fi
+if [ "\${1:-}" = "-D" ]; then
+  if printf 'YQ==' | "$REAL_B64" -D >/dev/null 2>&1; then exec "$REAL_B64" -D; else exec "$REAL_B64" -d; fi
+fi
+exec "$REAL_B64" "\$@"
+E
+chmod +x "$BIGB/ssh" "$BIGDB/base64"
+python3 - "$BIGD/big.sh" "$BIGD/expect.sha" <<'PYBIG'
+import hashlib, sys
+body = "".join("# payload line %06d %s\n" % (i, "x" * 64) for i in range(2000))
+digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+script = body + "printf 'BIGOK:%%s\\n' %s\n" % digest
+assert len(script.encode("utf-8")) > 150 * 1024, len(script)
+open(sys.argv[1], "w", encoding="utf-8").write(script)
+open(sys.argv[2], "w", encoding="utf-8").write("BIGOK:%s\n" % digest)
+PYBIG
+# 提取 remote.sh 中从开头到 rsh() 定义为止的真实实现（截在 alive() 之前），零复制直接测 rsh_t
+sed -n '1,/^rsh() {/p' "$H/scripts/drivers/remote.sh" > "$BIGD/rsh_lib.sh"
+cat > "$BIGD/run_rsh.sh" <<'ERUN'
+#!/usr/bin/env bash
+set -- probe
+. "$BIG_LIB"
+mux_detect
+script="$(cat "$BIG_SCRIPT")"
+rsh_t 15 "$script"
+ERUN
+chmod +x "$BIGD/run_rsh.sh"
+# 负向对照：验证旧写法单参数字节数确实超过 Linux MAX_ARG_STRLEN（131072）
+old_b64_len="$(python3 -c 'import base64,sys; b=base64.b64encode((open(sys.argv[1],"rb").read()+b"\n")).decode(); print(len("(echo %s | base64 -d 2>/dev/null || echo %s | base64 -D) | bash" % (b, b)))' "$BIGD/big.sh")"
+# 正向 1：>150KB 脚本经 rsh_t 正常执行且单参数远小于 128KB、不带 -n
+: > "$BIGD/meta1"
+env PATH="$BIGB:$PATH" BIG_LIB="$BIGD/rsh_lib.sh" BIG_SCRIPT="$BIGD/big.sh" BIG_ARGS_META="$BIGD/meta1" \
+  FAC_HOST=bigh FAC_PLACE_CONN= FAC_PLACE_CONNECT= FAC_JOB=bigj FAC_ENGINE=enga FAC_WORKTREE="$T/r" FAC_BRIEF="$T/body" FAC_OUT="$BIGD/out" FAC_PROJECT_ROOT="$T/r" FAC_BASE=main FAC_SSH_TIMEOUT=15 \
+  bash "$BIGD/run_rsh.sh" > "$BIGD/out1" 2> "$BIGD/err1"; big_rc1=$?
+big_nf1="$(awk 'NR==1{print $1}' "$BIGD/meta1")"; big_max1="$(awk 'NR==1{print $2}' "$BIGD/meta1")"
+# 正向 1b：远端仅支持 base64 -D（不支持 -d）时同样完整还原执行（macOS/Ubuntu 双平台均真测 -D 回退路径）
+: > "$BIGD/meta1d"
+env PATH="$BIGB:$BIGDB:$PATH" BIG_LIB="$BIGD/rsh_lib.sh" BIG_SCRIPT="$BIGD/big.sh" BIG_ARGS_META="$BIGD/meta1d" \
+  FAC_HOST=bigh FAC_PLACE_CONN= FAC_PLACE_CONNECT= FAC_JOB=bigj FAC_ENGINE=enga FAC_WORKTREE="$T/r" FAC_BRIEF="$T/body" FAC_OUT="$BIGD/out" FAC_PROJECT_ROOT="$T/r" FAC_BASE=main FAC_SSH_TIMEOUT=15 \
+  bash "$BIGD/run_rsh.sh" > "$BIGD/out1d" 2> "$BIGD/err1d"; big_rc1d=$?
+cmp -s "$BIGD/expect.sha" "$BIGD/out1d"; big_cmp1d=$?
+[ "$old_b64_len" -gt 131072 ] && [ "$big_rc1" = 0 ] && cmp -s "$BIGD/expect.sha" "$BIGD/out1" && [ "$big_nf1" = 0 ] && [ -n "$big_max1" ] && [ "$big_max1" -lt 1024 ] && [ "$big_rc1d" = 0 ] && [ "$big_cmp1d" = 0 ]; r_big1=$?
+[ "$r_big1" = 0 ] || { echo "--4v2-big old=$old_b64_len rc1=$big_rc1 nf=$big_nf1 max=$big_max1 rc1d=$big_rc1d/$big_cmp1d--"; cat "$BIGD/err1" "$BIGD/err1d" 2>/dev/null; head -3 "$BIGD/out1" "$BIGD/expect.sha" 2>/dev/null; }
+ok "rsh_t 超 150KB 脚本经 stdin 传输：旧写法单参数 ${old_b64_len}B > 131072B，新写法单参数仅 ${big_max1}B 且不带 -n，完整执行校验通过并兼容 base64 -D" "$r_big1"
+# 正向 2：mux 重试仍携带完整 >150KB stdin（首次消费 stdin 后报 mux 错退 255，清理坏 sock 重试第 2 次仍完整还原执行）
+BIGSOCK="$BIGD/mux.ctl"; mux_sock "$BIGSOCK"; big_mksock=$?
+: > "$BIGD/meta2"; : > "$BIGD/cnt2"
+env PATH="$BIGB:$PATH" BIG_LIB="$BIGD/rsh_lib.sh" BIG_SCRIPT="$BIGD/big.sh" BIG_ARGS_META="$BIGD/meta2" BIG_MUX_CP="$BIGSOCK" BIG_MUX_COUNT="$BIGD/cnt2" \
+  FAC_HOST=bigh FAC_PLACE_CONN= FAC_PLACE_CONNECT= FAC_JOB=bigj FAC_ENGINE=enga FAC_WORKTREE="$T/r" FAC_BRIEF="$T/body" FAC_OUT="$BIGD/out" FAC_PROJECT_ROOT="$T/r" FAC_BASE=main FAC_SSH_TIMEOUT=15 \
+  bash "$BIGD/run_rsh.sh" > "$BIGD/out2" 2> "$BIGD/err2"; big_rc2=$?
+big_cnt2="$(wc -l < "$BIGD/cnt2" | tr -d ' ')"
+[ "$big_mksock" = 0 ] && [ "$big_rc2" = 0 ] && [ "$big_cnt2" = 2 ] && [ ! -e "$BIGSOCK" ] && cmp -s "$BIGD/expect.sha" "$BIGD/out2" && grep -q 'ssh 本机复用套接字故障' "$BIGD/err2"; r_big2=$?
+[ "$r_big2" = 0 ] || { echo "--4v2-mux mk=$big_mksock rc2=$big_rc2 cnt=$big_cnt2--"; cat "$BIGD/err2" 2>/dev/null; head -3 "$BIGD/out2" "$BIGD/expect.sha" 2>/dev/null; }
+ok "rsh_t mux 重试携带完整 stdin：首次退 255 报 mux 错并消耗 stdin 后，清掉坏 sock 重试第 2 次仍完整送达 >150KB 脚本并校验通过" "$r_big2"
 
 # 4w. places.py 冷却判定：本机 mux 特征先豁免，真实 Connection refused（无近期心跳、主控不忙）照旧冷却
 #     （负向核对：撤掉 log_is_local_mux_failure 豁免，前三条 cool 变 True，红；放宽到 Connection refused，最后一条 cool 变 False，红）
