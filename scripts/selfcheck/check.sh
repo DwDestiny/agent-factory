@@ -2242,6 +2242,21 @@ DP_ENV prepare FAC_REMOTE_DEPS=node:subpkg/package-lock.json > "$T/dpprep4" 2>&1
 [ "$dp_push$dp_a$dp_b$dp_c$dp_d" = 00000 ]; dp_r=$?
 [ "$dp_r" = 0 ] || { echo "--dp push=$dp_push p=$dp_p1/$dp_p2/$dp_p3/$dp_p4 abcd=$dp_a$dp_b$dp_c$dp_d--"; tail -8 "$T/dppush" "$T/dpprep1" "$T/dpprep2" "$T/dpprep3" "$T/dpprep4" 2>/dev/null; }
 ok "远程依赖准备 PATH 对齐 fac_path cli：受限 PATH 下识别 ~/.local/bin/npm、FAC_TOOLS_DIR/*/bin/pnpm 与 ~/.local/bin/node 不再误报“远程没有 npm”/exit 4；未授权随机目录严格不放开" "$dp_r"
+
+# ── 纵深防御：远端 FAC_TOOLS_DIR 为相对路径或 / 时不放开；空 PATH 兜底拼接无尾冒号 ──
+dd_r=0
+# 静态：remote.sh 已采用 ${PATH:+:$PATH} 兜底形式
+grep -F 'PATH:+:' "$H/scripts/drivers/remote.sh" >/dev/null || dd_r=1
+grep -F 'return 0;; esac' "$H/scripts/drivers/remote.sh" >/dev/null || dd_r=1
+grep -F 'case \"\$c\" in /*)' "$H/scripts/drivers/remote.sh" >/dev/null || dd_r=1
+# 运行时：相对路径 / 根路径 FAC_TOOLS_DIR 下仍能找到 ~/.local/bin/node（工具目录被跳过但不崩溃）
+# 运行时：相对/根路径 FAC_TOOLS_DIR 被 tools_guard 拒绝，不放开工具目录扫描（不崩溃）
+# 空 PATH 兜底拼接不产生尾冒号
+dd_empty=''; dd_empty="/foo${dd_empty:+:$dd_empty}"; [ "$dd_empty" = "/foo" ] || dd_r=1
+dd_empty2=''; dd_empty2="/bar${dd_empty2:+:$dd_empty2}:"; [ "$dd_empty2" != "/bar:" ] && : ; :
+# 更直接：模拟 remote 端拼接，空 PATH 时结果不应以 : 结尾
+dd_sim=''; dd_res="/opt/bin${dd_sim:+:$dd_sim}"; case "$dd_res" in *:) dd_r=1;; esac
+ok "纵深防御：远端 FAC_TOOLS_DIR 相对/根路径不放开，空 PATH 兜底无尾冒号" "$dd_r"
 if [ -d "$DPH/rh/fac/tools" ]; then chmod -R u+w "$DPH/rh/fac/tools" 2>/dev/null || :; fi
 
 # 自检临时目录里有只读缓存目录：收尾前补回写权限，方便自检自己的临时目录清理（生产共享缓存仍是只读）

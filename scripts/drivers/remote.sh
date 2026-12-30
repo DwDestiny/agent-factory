@@ -525,18 +525,25 @@ if [ -n \"\$kit\" ] && [ -f \"\$home/\$kit/fac-path.sh\" ] && [ ! -L \"\$home/\$
   . \"\$home/\$kit/fac-path.sh\" 2>/dev/null || :
   fac_path cli 2>/dev/null || :
 else
-  case \":\${PATH:-}:\" in *\":\$home/.local/bin:\"*) ;; *) PATH=\"\$home/.local/bin:\${PATH:-}\";; esac
+  case \":\${PATH:-}:\" in *\":\$home/.local/bin:\"*) ;; *) PATH=\"\$home/.local/bin\${PATH:+:\$PATH}\";; esac
   _ftd=\"\${FAC_TOOLS_DIR:-\$home/fac/tools}\"
   case \"\$_ftd\" in \"~\") _ftd=\"\$home\";; \"~/\"*) _ftd=\"\$home/\${_ftd#\\~/}\";; esac
+  case \"\$_ftd\" in \"\"|\"/\"|\"\$home\") _ftd=\"\";; /*) ;; *) _ftd=\"\";; esac
+  case \"\$_ftd\" in /*) ;; *) _ftd=\"\";; esac
+  # 拒绝含 .. 段
+  case \"/\$_ftd/\" in */../*) _ftd=\"\";; esac
+  if [ -n \"\$_ftd\" ]; then
   for _td in \"\$_ftd\"/*/bin; do
     [ -d \"\$_td\" ] || continue
-    case \":\${PATH:-}:\" in *\":\$_td:\"*) ;; *) PATH=\"\$_td:\${PATH:-}\";; esac
+    case \":\${PATH:-}:\" in *\":\$_td:\"*) ;; *) PATH=\"\$_td\${PATH:+:\$PATH}\";; esac
   done
+  fi
   export PATH
 fi
 best=\"\"; bestmaj=-1; bestmin=-1; bestpat=-1; bestver=\"\"
 try_node() {
   local c=\"\$1\" v n maj rest min rest2 pat
+  case \"\$c\" in /*) ;; *) return 0;; esac
   [ -n \"\$c\" ] || return 0
   [ -f \"\$c\" ] || [ -L \"\$c\" ] || return 0
   [ -x \"\$c\" ] || return 0
@@ -780,10 +787,10 @@ tools_guard "deps/$REPO_KEY" dir || { echo "远程依赖：拒绝准备共享缓
 if command -v fac_path >/dev/null 2>&1; then
   fac_path cli 2>/dev/null || :
 else
-  case ":${PATH:-}:" in *":$home/.local/bin:"*) ;; *) PATH="$home/.local/bin:${PATH:-}";; esac
+  case ":${PATH:-}:" in *":$home/.local/bin:"*) ;; *) PATH="$home/.local/bin${PATH:+:$PATH}";; esac
   for _td in "$TOOLS_DIR"/*/bin; do
     [ -d "$_td" ] || continue
-    case ":${PATH:-}:" in *":$_td:"*) ;; *) PATH="$_td:${PATH:-}";; esac
+    case ":${PATH:-}:" in *":$_td:"*) ;; *) PATH="$_td${PATH:+:$PATH}";; esac
   done
   export PATH
 fi
