@@ -528,10 +528,9 @@ else
   case \":\${PATH:-}:\" in *\":\$home/.local/bin:\"*) ;; *) PATH=\"\$home/.local/bin\${PATH:+:\$PATH}\";; esac
   _ftd=\"\${FAC_TOOLS_DIR:-\$home/fac/tools}\"
   case \"\$_ftd\" in \"~\") _ftd=\"\$home\";; \"~/\"*) _ftd=\"\$home/\${_ftd#\\~/}\";; esac
+  _ftd=\"\${_ftd%/}\"
   case \"\$_ftd\" in \"\"|\"/\"|\"\$home\") _ftd=\"\";; /*) ;; *) _ftd=\"\";; esac
-  case \"\$_ftd\" in /*) ;; *) _ftd=\"\";; esac
-  # 拒绝含 .. 段
-  case \"/\$_ftd/\" in */../*) _ftd=\"\";; esac
+  case \"/\$_ftd/\" in */../*|*/./*) _ftd=\"\";; esac
   if [ -n \"\$_ftd\" ]; then
   for _td in \"\$_ftd\"/*/bin; do
     [ -d \"\$_td\" ] || continue
