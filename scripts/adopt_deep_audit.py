@@ -308,8 +308,20 @@ def inspect_place_parity(fac_home, skill_dir=None, root=None):
         return []
     skill = skill_dir or SKILL_DIR
     with _scoped_fac(fac_home, skill):
+        try:
+            all_places = places.read_places()
+        except OSError as e:
+            return [{
+                "kind": "place_parity",
+                "place": "",
+                "type": "",
+                "missing_engines": [],
+                "available_engines": [],
+                "detail": "读取场所登记（places/hosts）失败，跳过多场所能力对齐：{}".format(_safe(e)),
+                "suggestion": "检查 <FAC_HOME>/places 与 hosts 文件读权限后重试",
+            }]
         remote_places = [
-            p for p in places.read_places()
+            p for p in all_places
             if p.get("type") not in _NON_DISPATCH_PLACE_TYPES and p.get("enabled")
         ]
         if not remote_places:

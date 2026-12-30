@@ -392,9 +392,29 @@ if [ "$(id -u)" != 0 ]; then
     bash "$F" adopt --root "$P6E" --patch --json > "$AP_BASE/p6e.json" 2> "$AP_BASE/p6e.err"; r6e_run=$?
   chmod 644 "$P6E/.git/info/exclude"
 
-  python3 - "$AP_BASE" "$P6E" <<'PYAP6'
+  # 6c) 不可读 <FAC_HOME>/places（mode 000）绝不让 fac adopt --json 抛 Traceback 崩掉
+  H6P="$AP_BASE/h6_unreadable_places"; mkdir -p "$H6P/dispatch"
+  printf 'node-x host node-x\n' > "$H6P/places"
+  chmod 000 "$H6P/places"
+  FAC_HOME="$H6P" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+    bash "$F" adopt --root "$P6E" --json > "$AP_BASE/p6p.json" 2> "$AP_BASE/p6p.err"; r6p_run=$?
+  chmod 644 "$H6P/places"
+
+  # 6d) .gitignore 含 !/.codegraph/ 反排除规则时，补写 exclude 仍不生效必须报 blocked 退 1（不得误判 ok 或自动更新 synced-version）
+  P6N="$AP_BASE/p6_negate"; ap_mkrepo "$P6N"
+  printf 'FAC_UI=no\nFAC_SPLIT_ALLOW_BYPASS=on\n' > "$P6N/.factory/config"
+  printf '0.14.0\n' > "$P6N/.factory/pump/synced-version"
+  printf '_tmp/\n!/.codegraph/\n' > "$P6N/.gitignore"
+  mkdir -p "$P6N/.codegraph" && printf 'idx\n' > "$P6N/.codegraph/index.db"
+  git -C "$P6N" add .factory .gitignore && git -C "$P6N" commit -qm neg
+  FAC_HOME="$H1" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+    bash "$F" adopt --root "$P6N" --patch --json > "$AP_BASE/p6n1.json" 2> "$AP_BASE/p6n.err"; r6n1=$?
+  FAC_HOME="$H1" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+    bash "$F" adopt --root "$P6N" --patch --json > "$AP_BASE/p6n2.json" 2>> "$AP_BASE/p6n.err"; r6n2=$?
+
+  python3 - "$AP_BASE" "$P6E" "$P6N" <<'PYAP6'
 import json, os, sys
-base, p6e = sys.argv[1:3]
+base, p6e, p6n = sys.argv[1:4]
 assert "Traceback" not in open(os.path.join(base, "p6.err"), encoding="utf-8").read()
 d = json.load(open(os.path.join(base, "p6.json"), encoding="utf-8"))
 assert d["ok"] is False and any(".claude/skills/" in x["path"] for x in d["blocked"]), d
@@ -403,12 +423,22 @@ de = json.load(open(os.path.join(base, "p6e.json"), encoding="utf-8"))
 assert de["ok"] is False and any(x["path"] == ".git/info/exclude" for x in de["blocked"]), de
 ex_keep = open(os.path.join(p6e, ".git", "info", "exclude"), encoding="utf-8").read()
 assert "private.env" in ex_keep and "local-secrets/" in ex_keep, ex_keep
+
+assert "Traceback" not in open(os.path.join(base, "p6p.err"), encoding="utf-8").read()
+dp = json.load(open(os.path.join(base, "p6p.json"), encoding="utf-8"))
+assert dp["place_parity"] and "读取场所登记" in dp["place_parity"][0]["detail"], dp["place_parity"]
+
+for fn in ("p6n1.json", "p6n2.json"):
+    dn = json.load(open(os.path.join(base, fn), encoding="utf-8"))
+    assert dn["ok"] is False and dn["synced_version_updated"] is False, (fn, dn)
+    assert any(x["path"] == ".codegraph/" for x in dn["blocked"]), (fn, dn["blocked"])
+assert open(os.path.join(p6n, ".factory", "pump", "synced-version")).read().strip() == "0.14.0"
 print("AP6OK")
 PYAP6
   r6_py=$?
-  [ "$r6_run" = 1 ] && [ "$r6e_run" = 1 ] && [ "$r6_py" = 0 ]; r6=$?
-  [ "$r6" = 0 ] || { echo "--ap6 failed: run=$r6_run r6e=$r6e_run py=$r6_py--"; cat "$AP_BASE/p6.err" "$AP_BASE/p6e.err" 2>/dev/null; }
-  ok "只读与不可读安全防线：只读目录归入 blocked 退 1 无 Traceback；不可读 .git/info/exclude 拒绝覆写（原规则完好保留）" "$r6"
+  [ "$r6_run" = 1 ] && [ "$r6e_run" = 1 ] && [ "$r6p_run" = 0 ] && [ "$r6n1" = 1 ] && [ "$r6n2" = 1 ] && [ "$r6_py" = 0 ]; r6=$?
+  [ "$r6" = 0 ] || { echo "--ap6 failed: run=$r6_run r6e=$r6e_run r6p=$r6p_run r6n=$r6n1/$r6n2 py=$r6_py--"; cat "$AP_BASE/p6.err" "$AP_BASE/p6e.err" "$AP_BASE/p6p.err" "$AP_BASE/p6n.err" 2>/dev/null; }
+  ok "只读与不可读安全防线：只读目录与不可读 exclude 拦截；不可读 places 不崩 adopt；!/.codegraph/ 反排除生效校验拦截" "$r6"
 fi
 
 # 7. Codex 评审回归 + update.sh 真实离线行为回归（有待对齐项目才打印 --patch 提示，全部对齐/无登记时不打印）

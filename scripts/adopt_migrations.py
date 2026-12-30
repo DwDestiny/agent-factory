@@ -385,7 +385,9 @@ def _inspect_codegraph_exclude(ctx):
                     fix="检查并修复 .git/info/exclude 文件读权限后再运行 fac adopt --patch")
     lines = {x.strip() for x in ex_raw.splitlines() if x.strip() and not x.strip().startswith(b"#")}
     if lines & {b".codegraph/", b"/.codegraph/", b".codegraph"}:
-        return _res("ok", ".git/info/exclude 已包含 .codegraph/")
+        msg = ".git/info/exclude 已包含 .codegraph/ 但仍未被 git 忽略（可能被 .gitignore 中的反排除规则覆盖）"
+        return _res("blocked", msg, conflicts=[{"path": ".codegraph/", "reason": msg}],
+                    fix="检查 .gitignore 中是否有 !/.codegraph/ 等反排除规则，调整后再运行 fac adopt --patch")
     return _res("needed", "存在 .codegraph/ 但未排除，建议写入 .git/info/exclude",
                 actions=[{"kind": "exclude", "pattern": ".codegraph/"}],
                 fix="运行 fac adopt --patch 自动向 .git/info/exclude 补写 .codegraph/")
@@ -401,6 +403,9 @@ def _apply_codegraph_exclude(ctx, dry_run=False):
     if err:
         return _apply_res("blocked", err, blocked=[{"path": ".git/info/exclude", "reason": err}])
     applied = [".git/info/exclude += {}".format(p) for p in added]
+    if not _git_is_ignored(ctx["root"], ".codegraph/"):
+        msg = "已写入 .git/info/exclude 但 .codegraph/ 仍未被 git 忽略（可能被 .gitignore 反排除规则覆盖）"
+        return _apply_res("blocked", msg, applied=applied, blocked=[{"path": ".codegraph/", "reason": msg}])
     return _apply_res("applied" if applied else "ok", "已将 .codegraph/ 写入 .git/info/exclude" if applied else "无需变更", applied=applied)
 
 
