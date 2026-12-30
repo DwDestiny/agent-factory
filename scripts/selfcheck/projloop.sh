@@ -555,8 +555,8 @@ n115brief "$N115W" "CHANGELOG.md" "说明：
 提交 $n115_csha
 \`\`\`
 完。" fenced
-for n in child ghost fallback ancestor notdoc fenced; do
-  (cd "$H" && bash .factory/brief-check.sh "$T/n115/$n.md" testjob 作者) > "$T/n115/$n.out" 2>&1; echo $? > "$T/n115/$n.rc"
+for nm in child ghost fallback ancestor notdoc fenced; do
+  (cd "$H" && bash .factory/brief-check.sh "$T/n115/$nm.md" testjob 作者) > "$T/n115/$nm.out" 2>&1; echo $? > "$T/n115/$nm.rc"
 done
 n115_c="$(cat "$T/n115/child.out")"; n115_g="$(cat "$T/n115/ghost.out")"; n115_f="$(cat "$T/n115/fallback.out")"
 [ "$(cat "$T/n115/child.rc")" = 2 ] && has "$n115_c" "$n115_csha" && has "$n115_c" '不在 HEAD 祖先链里' \
@@ -566,7 +566,7 @@ n115_c="$(cat "$T/n115/child.out")"; n115_g="$(cat "$T/n115/ghost.out")"; n115_f
   && [ "$(cat "$T/n115/ancestor.rc")" = 0 ] && [ ! -s "$T/n115/ancestor.out" ] \
   && [ "$(cat "$T/n115/notdoc.rc")" = 0 ] && [ ! -s "$T/n115/notdoc.out" ] \
   && [ "$(cat "$T/n115/fenced.rc")" = 0 ] && [ ! -s "$T/n115/fenced.out" ]; r=$?
-[ $r = 0 ] || { echo "--n115--"; for n in child ghost fallback ancestor notdoc fenced; do echo "# $n rc=$(cat "$T/n115/$n.rc")"; cut -c1-240 "$T/n115/$n.out"; done; }
+[ $r = 0 ] || { echo "--n115--"; for nm in child ghost fallback ancestor notdoc fenced; do echo "# $nm rc=$(cat "$T/n115/$nm.rc")"; cut -c1-240 "$T/n115/$nm.out"; done; }
 ok "入队硬检查·新115：发版/体验文档活引用没合入或不存在的提交退 2 并指路（先合入依赖提交或变基，判据加 merge-base --is-ancestor）；祖先提交放行，地盘不沾发版文档与只在围栏里的提交号不查，点名的工作树不在时看当前仓库根" $r
 
 # 16. 新113：地盘动主桶而主桶余量 < 500 B：退 0 不拦，stderr 写明当前字节数与余量，并提醒先做零信息损失精简或把示例挪到 assets/examples/；
@@ -593,10 +593,10 @@ n97brief() { printf '角色：作者\n地盘：%s\n预估：5 分 10 行\n\n# �
 n97brief "scripts/selfcheck/projloop.sh" sc
 n97brief "scripts/selfcheck/*.sh scripts/selfcheck" wild
 n97brief "scripts/selfcheck/common.sh scripts/selfcheck/partition.py scripts/selfcheck/aclib/run.py" none
-for n in sc wild none; do (cd "$H" && bash .factory/brief-check.sh "$T/n97/$n.md" testjob 作者) > "$T/n97/$n.out" 2> "$T/n97/$n.err"; echo $? > "$T/n97/$n.rc"; done
+for nm in sc wild none; do (cd "$H" && bash .factory/brief-check.sh "$T/n97/$nm.md" testjob 作者) > "$T/n97/$nm.out" 2> "$T/n97/$nm.err"; echo $? > "$T/n97/$nm.rc"; done
 [ "$(cat "$T/n97/sc.rc")" = 0 ] && [ ! -s "$T/n97/sc.out" ] && has "$(cat "$T/n97/sc.err")" '地盘点名了自检节脚本 scripts/selfcheck/projloop.sh' \
   && has "$(cat "$T/n97/sc.err")" '实测耗时' && has "$(cat "$T/n97/sc.err")" 'scripts/selfcheck/common.sh' \
   && [ "$(cat "$T/n97/wild.rc")" = 0 ] && has "$(cat "$T/n97/wild.err")" 'scripts/selfcheck/*.sh、scripts/selfcheck' \
   && [ "$(cat "$T/n97/none.rc")" = 0 ] && [ ! -s "$T/n97/none.err" ]; r=$?
-[ $r = 0 ] || { echo "--n97--"; for n in sc wild none; do echo "# $n rc=$(cat "$T/n97/$n.rc")"; cut -c1-300 "$T/n97/$n.out" "$T/n97/$n.err"; done; }
+[ $r = 0 ] || { echo "--n97--"; for nm in sc wild none; do echo "# $nm rc=$(cat "$T/n97/$nm.rc")"; cut -c1-300 "$T/n97/$nm.out" "$T/n97/$nm.err"; done; }
 ok "入队硬检查·新97：地盘点名 scripts/selfcheck/<节>.sh、通配或整目录时退 0 并提醒先实测耗时再校准 common.sh 估时；common.sh/partition.py 与子目录 .py 不提醒" $r
