@@ -601,16 +601,19 @@ for nm in sc wild none; do (cd "$H" && bash .factory/brief-check.sh "$T/n97/$nm.
 [ $r = 0 ] || { echo "--n97--"; for nm in sc wild none; do echo "# $nm rc=$(cat "$T/n97/$nm.rc")"; cut -c1-300 "$T/n97/$nm.out" "$T/n97/$nm.err"; done; }
 ok "入队硬检查·新97：地盘点名 scripts/selfcheck/<节>.sh、通配或整目录时退 0 并提醒先实测耗时再校准 common.sh 估时；common.sh/partition.py 与子目录 .py 不提醒" $r
 
-# 18. 新115/新113 没有判据节也照查（返工 F1）：这两段以前包在 if crit_body: 里，任务书没有「## 判据」节就整段绕过。
+# 18. 新115/新113/新68 没有判据节也照查（返工 F1 与复验时补的 F4）：这几段以前包在 if crit_body: 里，任务书没有「## 判据」节就整段绕过。
 #     地盘含 CHANGELOG.md 或 .factory/trial/、正文引用没合入的子提交或不存在的提交、没有判据节 → 退 2 必拦并指路；祖先提交、不沾发版文档放行。
 #     地盘动主桶而余量 < 500 B、没有判据节 → 退 0 但 stderr 照样提醒；余量够、地盘不沾主桶不提醒。
-#     （负向核对见 A1 撤修：把新115/新113 两段挪回 if crit_body: 里面，ncchild/nctrial/nctight 三条红）
+#     发版活正文反引号里点名不存在的脚本路径（新68）没有判据节同样退 2，点名的路径真实存在放行。
+#     （负向核对见 A1 撤修：把新115/新113 两段挪回 if crit_body: 里面，ncchild/nctrial/nctight 三条红；把新68 挪回去，ncghost 红）
 ncbrief() { printf '角色：作者\n工作树：%s\n地盘：%s\n预估：5 分 10 行\n# 任务\n\n%s\n' "$1" "$2" "$3" > "$T/n115/$4.md"; }   # 与 n115brief 同形，只是不带「## 判据」节
 ncbrief "$N115W" "CHANGELOG.md" "发版说明写：修复提交 \`$n115_csha\` 已合入。" ncchild
 ncbrief "$N115W" ".factory/trial/0.16.md" "体验记录 commit: deadbeefcafe1234。" nctrial
 ncbrief "$N115W" "CHANGELOG.md" "发版说明写：修复提交 \`$n115_bsha\` 已合入。" ncanc
 ncbrief "$N115W" "scripts/forms.py" "修复提交 \`$n115_csha\` 已合入。" ncnotdoc
-for nm in ncchild nctrial ncanc ncnotdoc; do
+ncbrief "$N115W" "CHANGELOG.md" "发版说明写上 \`scripts/nope-ghost.py\` 修了什么。" ncghost   # 新68 发版活幽灵路径同理，没有判据节也拦
+ncbrief "$N115W" "CHANGELOG.md" "发版说明写上 \`scripts/orphans.py\` 修了什么。" ncghostok
+for nm in ncchild nctrial ncanc ncnotdoc ncghost ncghostok; do
   (cd "$H" && bash .factory/brief-check.sh "$T/n115/$nm.md" testjob 作者) > "$T/n115/$nm.out" 2>&1; echo $? > "$T/n115/$nm.rc"
 done
 printf '角色：作者\n地盘：SKILL.md\n预估：5 分 10 行\n\n# 任务\n\n改一行。\n' > "$T/n113/nctight.md"   # 用 16 建的 big（余 400 B）/ small（余量够）两个临时项目
@@ -623,12 +626,14 @@ FAC_PROJECT_ROOT="$T/n113/big" bash "$H/.factory/brief-check.sh" "$T/n113/ncothe
   && [ "$(cat "$T/n115/nctrial.rc")" = 2 ] && has "$(cat "$T/n115/nctrial.out")" 'deadbeefcafe1234' && has "$(cat "$T/n115/nctrial.out")" '这个仓库里没有这个提交' \
   && [ "$(cat "$T/n115/ncanc.rc")" = 0 ] && [ ! -s "$T/n115/ncanc.out" ] \
   && [ "$(cat "$T/n115/ncnotdoc.rc")" = 0 ] && [ ! -s "$T/n115/ncnotdoc.out" ] \
+  && [ "$(cat "$T/n115/ncghost.rc")" = 2 ] && has "$(cat "$T/n115/ncghost.out")" '发版活正文（反引号里）点名的仓库路径不存在' && has "$(cat "$T/n115/ncghost.out")" 'scripts/nope-ghost.py' \
+  && [ "$(cat "$T/n115/ncghostok.rc")" = 0 ] && [ ! -s "$T/n115/ncghostok.out" ] \
   && [ "$a" = 0 ] && [ ! -s "$T/n113/nctight.out" ] && has "$(cat "$T/n113/nctight.err")" 'brief-check 提醒：主桶文字' \
   && has "$(cat "$T/n113/nctight.err")" '37600 / 38000 字节，只剩 400 B' \
   && [ "$b" = 0 ] && [ ! -s "$T/n113/nctight2.err" ] \
   && [ "$c" = 0 ] && [ ! -s "$T/n113/ncother.err" ]; r=$?
-[ $r = 0 ] || { echo "--n115-nc a=$a b=$b c=$c--"; for nm in ncchild nctrial ncanc ncnotdoc; do echo "# $nm rc=$(cat "$T/n115/$nm.rc")"; cut -c1-240 "$T/n115/$nm.out"; done; cut -c1-300 "$T/n113"/nctight*.err "$T/n113/ncother.err" 2>/dev/null; }
-ok "入队硬检查·新115/新113 没有判据节也照查：地盘含 CHANGELOG.md 或 .factory/trial/、正文引用没合入或不存在的提交、无判据节 → 退 2 并指路；祖先提交与不沾发版文档放行；无判据节而主桶余 400 B 时退 0 且 stderr 照样提醒，余量够或地盘不沾主桶不提醒" $r
+[ $r = 0 ] || { echo "--n115-nc a=$a b=$b c=$c--"; for nm in ncchild nctrial ncanc ncnotdoc ncghost ncghostok; do echo "# $nm rc=$(cat "$T/n115/$nm.rc")"; cut -c1-240 "$T/n115/$nm.out"; done; cut -c1-300 "$T/n113"/nctight*.err "$T/n113/ncother.err" 2>/dev/null; }
+ok "入队硬检查·新115/新113/新68 没有判据节也照查：地盘含 CHANGELOG.md 或 .factory/trial/、正文引用没合入或不存在的提交、无判据节 → 退 2 并指路；祖先提交与不沾发版文档放行；无判据节而主桶余 400 B 时退 0 且 stderr 照样提醒，余量够或地盘不沾主桶不提醒；无判据节而发版活正文反引号点名不存在的脚本路径同样退 2" $r
 
 # 19. 新115 认链接写法 /commit/<sha>（返工 F2）：以前正则只认「提交 <sha>」「commit <sha>」，CHANGELOG 常见的
 #     https://github.com/org/repo/commit/<sha> 提不到提交号、退 0 放行。现在没合入的子提交、仓库里没有的提交照拦，祖先提交放行；链接只在围栏代码块里不查。
