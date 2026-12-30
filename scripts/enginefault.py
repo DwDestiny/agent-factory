@@ -522,11 +522,11 @@ def _match_down_stream(lines):
                         blank_skipped = True
                         continue
                     break
-                if _is_noise_line(nxt_raw):
-                    break
-                if is_http_resp and not in_json and not blank_skipped and _HTTP_HEADER_LINE_RE.match(nxt) and header_lines < 20:
+                if is_http_resp and not in_json and not blank_skipped and _HTTP_HEADER_LINE_RE.match(nxt) and not _DIFF_LINE_RE.match(nxt_raw) and header_lines < 20:
                     header_lines += 1
                     continue
+                if _is_noise_line(nxt_raw):
+                    break
                 if "{" in nxt:
                     in_json = True
                 json_field = bool(in_json and _JSON_FIELD_LINE_RE.match(nxt))
