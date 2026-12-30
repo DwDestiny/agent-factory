@@ -2,6 +2,15 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.16.0 · 2026-12-30
+
+> 正式版（用户批准提前转，原话「直接发正式吧」，跳过 3 天测试观察期）：整合 0.16.0-beta.1 全部能力、社区 PR #251（#250 enginefault 逐行故障判定与边界加固）、社区 PR #254（远程 rsh_t stdin base64 传输与依赖 PATH 对齐，PR #258）及三路发版前体验 T01–T08 安全与门禁收口。感谢社区贡献者 [@Pidan0](https://github.com/Pidan0)（PR #251 修复 #250、PR #254 经 PR #258 整合）。
+
+- **整合 0.16.0-beta.1 全部 13 路 Wave 1/2 能力**：`#199` 三层决策边界与 `FAC_DISPATCH_STEP_MAX=3` 单拍多发、默认 2 轮五道硬护栏自动返工 `FAC_AUTO_REWORK=2` 及 Wave-0 契约并行引导；远程打工机 CodeGraph 共享缓存与白名单 `FAC_REMOTE_SKILLS` 脱敏同步；HTTP 402 钱包/余额计费分流与 `#224` 免费引擎同日限流降居及 `quota_hold` 真实引擎记账；第二阶段速度平手裁决 `role_speed_tiebreak` 与单点场所避让 `place_fault_avoid`；`#225` 远端递归子目录 lockfile 与 Node 主版本探测切换；`#226` 老界面仓 `fac accept` 不误降级与抓图注入、`skill_links_check` 接入 `fac ready`/`scripts/release`；`#227` 散文括号结论与瞬态放不下不停泵；`#232` Tier 2 本机 `codegraph` 建库与独立超时；`#238` `scripts/fulltest.py` 的 `line_proves_pass` 精准修复；`fac stop` 清理 `quota-wait`。
+- **社区 PR #251 / Issue #250（合入提交 `58152654`，感谢 `@Pidan0`）**：`scripts/enginefault.py` 改为逐行/块语义判定，根治正常 Nginx `try_files /$1 =404;` 与代码/单测输出误封引擎 24h，并补齐 Cloudflare `Report-To`/`Location` 404 响应头顺序、Anthropic 单行/多行 pretty JSON `not_found_error`、线性围栏清洗与有界正则消除 200KB ReDoS、孤立缩进 JSON 状态属性防误封与 `client.go:142:` 报错保留。
+- **社区 PR #254（经 PR #258 整合，合入提交 `daeb97fc`，感谢 `@Pidan0`）**：`scripts/drivers/remote.sh` 的 `rsh_t()` 改为经 stdin 传 base64 并在外层套 `sh -c '...'`（仅 102 B 命令行，彻底避开 Linux 128 KB 单参数上限且兼容 `csh`/`tcsh`/`fish` 登录 shell）；`remote_deps_apply prepare` 对齐 `fac_path cli` 补齐非交互 SSH 的 `PATH`；统一 `remote_node_select`/`deps_script_body`/`tools_resolve` 重复斜杠归一化及根/家目录/相对路径纵深守卫。
+- **三路发版前体验 T01–T08 收口**（`v016-trial-runtime-fix` 提交 `080c08d0` 与 `v016-trial-gates-fix` PR `#257` 提交 `31d650df`）：`skill_links_check` 补目录级缺失/断链/仓外绝对软链 fail-closed；`scripts/fulltest.py` `line_proves_pass` 剥 ANSI 色码并严拦 `exit code 1`、同行终结否定词（`NOT_VERIFIED`/`INCONCLUSIVE`/`BLOCKED`/`判不了`）、`not passed`、零分子分数及前导零/`zero passed`；`scripts/pump_rework.py` 护栏①对空/半坏/无明确 `FAIL` 的 `plan` fail-closed、护栏②拦正文「阻断」、护栏③防空/伪造 `fail_sig` 绕过、护栏④整文件逐行识别长多行断言改写与测试函数早退 `return` 并词界识别 `skip`；`scripts/engines/engine-classify.py` 兼容非 dict state 文件并在 `rc=0` 拦截完工行防 402 示例误熔断；`scripts/quota.py` 排除上游故障等非额度冷却不计入免费日限流；`scripts/remote_deps.py` 跳过 `.venv`/`venv`/`.tox`/`.mypy_cache`；`fac repo`/`fac agents`/`scripts/start.py` M2 输出绝对路径与直白 0 工人提示。
+
 ## 0.16.0-beta.1 · 2026-12-29
 
 > 测试版：三层决策边界与默认 2 轮护栏自动返工、单拍多发与长链 Wave-0 契约引导、远程打工机 CodeGraph 与白名单全局 Skill 脱敏同步、HTTP 402 计费故障独立冷却与免费引擎同日限流降居、#188 第二阶段平手裁决与单点场所避让、远程子目录依赖与 Node 主版本切换、Tier 2 本机建库与表单/门禁/fulltest 精准修复（13 路切片）。
