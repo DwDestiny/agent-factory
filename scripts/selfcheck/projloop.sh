@@ -534,3 +534,69 @@ finally:
     shutil.rmtree(fd)
 PYAUDITSAMPLE
 ok "过程打分抽样·新91/新84：跳过 rc=73/75/76/124、quota-exhausted 与 0B/空白 stdout 且空 raw 的空轮；brief.full.md 优先、老目录回退 brief.run.md，真失败排前且原过滤不变" $?
+
+# 15. 新115：发版/体验文档活（地盘含 CHANGELOG.md 或 .factory/trial/）正文写的提交号必须在目标工作树 HEAD 祖先链里：
+#     没合入的子提交、仓库里没有的提交都退 2 拦下并给出路；祖先提交放行；地盘不沾发版文档、或提交号只在围栏代码块里，不查。
+#     目标工作树按头部 工作树： 取（和 pump._brief_tree_root 同口径），点名的树不在就看当前仓库根。
+#     （负向核对见 A1 撤修：去掉新115 那段，child/ghost/fallback 三条退 2 红）
+mkdir -p "$T/n115"; N115W="$T/n115/wt"
+rm -rf "$N115W"; git init -q "$N115W"
+git -C "$N115W" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base
+n115_bsha="$(git -C "$N115W" rev-parse HEAD)"
+n115_csha="$(git -C "$N115W" -c user.name=t -c user.email=t@example.invalid commit-tree 'HEAD^{tree}' -p HEAD -m child)"   # HEAD 的子提交，没并在任何分支上
+n115brief() { printf '角色：作者\n工作树：%s\n地盘：%s\n预估：5 分 10 行\n# 任务\n\n%s\n\n## 判据\n- A1 [测试] echo ok → 退出 0\n' "$1" "$2" "$3" > "$T/n115/$4.md"; }
+n115brief "$N115W" "CHANGELOG.md" "发版说明写：修复提交 \`$n115_csha\` 已合入。" child
+n115brief "$N115W" ".factory/trial/0.16.md" "体验记录 commit: deadbeefcafe1234。" ghost
+n115brief "_tmp/wt-n115-none" "CHANGELOG.md" "修复提交：deadbeefcafe1234 已合入。" fallback
+n115brief "$N115W" "CHANGELOG.md" "发版说明写：修复提交 \`$n115_bsha\` 已合入。" ancestor
+n115brief "$N115W" "scripts/forms.py" "修复提交 \`$n115_csha\` 已合入。" notdoc
+n115brief "$N115W" "CHANGELOG.md" "说明：
+\`\`\`
+提交 $n115_csha
+\`\`\`
+完。" fenced
+for n in child ghost fallback ancestor notdoc fenced; do
+  (cd "$H" && bash .factory/brief-check.sh "$T/n115/$n.md" testjob 作者) > "$T/n115/$n.out" 2>&1; echo $? > "$T/n115/$n.rc"
+done
+n115_c="$(cat "$T/n115/child.out")"; n115_g="$(cat "$T/n115/ghost.out")"; n115_f="$(cat "$T/n115/fallback.out")"
+[ "$(cat "$T/n115/child.rc")" = 2 ] && has "$n115_c" "$n115_csha" && has "$n115_c" '不在 HEAD 祖先链里' \
+  && has "$n115_c" '先合入依赖提交或变基到含该提交的基线再入队' && has "$n115_c" 'git merge-base --is-ancestor' \
+  && [ "$(cat "$T/n115/ghost.rc")" = 2 ] && has "$n115_g" 'deadbeefcafe1234' && has "$n115_g" '这个仓库里没有这个提交' \
+  && [ "$(cat "$T/n115/fallback.rc")" = 2 ] && has "$n115_f" '先合入依赖提交或变基到含该提交的基线再入队' \
+  && [ "$(cat "$T/n115/ancestor.rc")" = 0 ] && [ ! -s "$T/n115/ancestor.out" ] \
+  && [ "$(cat "$T/n115/notdoc.rc")" = 0 ] && [ ! -s "$T/n115/notdoc.out" ] \
+  && [ "$(cat "$T/n115/fenced.rc")" = 0 ] && [ ! -s "$T/n115/fenced.out" ]; r=$?
+[ $r = 0 ] || { echo "--n115--"; for n in child ghost fallback ancestor notdoc fenced; do echo "# $n rc=$(cat "$T/n115/$n.rc")"; cut -c1-240 "$T/n115/$n.out"; done; }
+ok "入队硬检查·新115：发版/体验文档活引用没合入或不存在的提交退 2 并指路（先合入依赖提交或变基，判据加 merge-base --is-ancestor）；祖先提交放行，地盘不沾发版文档与只在围栏里的提交号不查，点名的工作树不在时看当前仓库根" $r
+
+# 16. 新113：地盘动主桶而主桶余量 < 500 B：退 0 不拦，stderr 写明当前字节数与余量，并提醒先做零信息损失精简或把示例挪到 assets/examples/；
+#     余量够、或地盘不沾主桶时不提醒。（负向核对见 A1 撤修：把新113 那句改回旧文案，hint 断言红）
+for p in "$T/n113/big" "$T/n113/small"; do mkdir -p "$p/references" "$p/assets/templates" "$p/scripts/selfcheck"; cp "$H/scripts/selfcheck/common.sh" "$p/scripts/selfcheck/"; done   # 带上分片表，项目根才认这份临时项目
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"x" * 37600)' "$T/n113/big/SKILL.md"   # 主桶 37600 B：余 400 B
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"x" * 20000)' "$T/n113/small/SKILL.md"
+n113brief() { printf '角色：作者\n地盘：%s\n预估：5 分 10 行\n\n# 任务\n\n改一行。\n\n## 判据\n- A1 [测试] ./fac selfcheck --only gates_hard → 退出 0\n' "$1" > "$T/n113/$2.md"; }
+n113brief "SKILL.md" tight; n113brief "SKILL.md" roomy; n113brief "scripts/forms.py" other
+FAC_PROJECT_ROOT="$T/n113/big" bash "$H/.factory/brief-check.sh" "$T/n113/tight.md" testjob 作者 > "$T/n113/tight.out" 2> "$T/n113/tight.err"; a=$?
+FAC_PROJECT_ROOT="$T/n113/small" bash "$H/.factory/brief-check.sh" "$T/n113/roomy.md" testjob 作者 > "$T/n113/roomy.out" 2> "$T/n113/roomy.err"; b=$?
+FAC_PROJECT_ROOT="$T/n113/big" bash "$H/.factory/brief-check.sh" "$T/n113/other.md" testjob 作者 > "$T/n113/other.out" 2> "$T/n113/other.err"; c=$?
+[ "$a" = 0 ] && [ ! -s "$T/n113/tight.out" ] && has "$(cat "$T/n113/tight.err")" 'brief-check 提醒：主桶文字' \
+  && has "$(cat "$T/n113/tight.err")" '37600 / 38000 字节，只剩 400 B' && has "$(cat "$T/n113/tight.err")" '零信息损失精简' \
+  && has "$(cat "$T/n113/tight.err")" 'assets/examples/' \
+  && [ "$b" = 0 ] && [ ! -s "$T/n113/roomy.err" ] && [ "$c" = 0 ] && [ ! -s "$T/n113/other.err" ]; r=$?
+[ $r = 0 ] || { echo "--n113 a=$a b=$b c=$c--"; cat "$T/n113"/*.err "$T/n113"/*.out 2>/dev/null | cut -c1-300; }
+ok "入队硬检查·新113：主桶余 400 B 且地盘动它时退 0，stderr 写明 37600/38000 字节、只剩 400 B 并提醒先做零信息损失精简或把示例挪到 assets/examples/；余量够或地盘不沾主桶不提醒" $r
+
+# 17. 新97：地盘点名自检节脚本（scripts/selfcheck/<节>.sh、通配、整目录）只提醒不拦：先实测耗时再同步校准 common.sh 估时；
+#     分片表件 common.sh/partition.py 与子目录里的 .py 不提醒。（负向核对见 A1 撤修：去掉新97 那段，sc/wild 提醒红）
+mkdir -p "$T/n97"
+n97brief() { printf '角色：作者\n地盘：%s\n预估：5 分 10 行\n\n# 任务\n\n加用例。\n\n## 判据\n- A1 [测试] echo ok → 退出 0\n' "$1" > "$T/n97/$2.md"; }
+n97brief "scripts/selfcheck/projloop.sh" sc
+n97brief "scripts/selfcheck/*.sh scripts/selfcheck" wild
+n97brief "scripts/selfcheck/common.sh scripts/selfcheck/partition.py scripts/selfcheck/aclib/run.py" none
+for n in sc wild none; do (cd "$H" && bash .factory/brief-check.sh "$T/n97/$n.md" testjob 作者) > "$T/n97/$n.out" 2> "$T/n97/$n.err"; echo $? > "$T/n97/$n.rc"; done
+[ "$(cat "$T/n97/sc.rc")" = 0 ] && [ ! -s "$T/n97/sc.out" ] && has "$(cat "$T/n97/sc.err")" '地盘点名了自检节脚本 scripts/selfcheck/projloop.sh' \
+  && has "$(cat "$T/n97/sc.err")" '实测耗时' && has "$(cat "$T/n97/sc.err")" 'scripts/selfcheck/common.sh' \
+  && [ "$(cat "$T/n97/wild.rc")" = 0 ] && has "$(cat "$T/n97/wild.err")" 'scripts/selfcheck/*.sh、scripts/selfcheck' \
+  && [ "$(cat "$T/n97/none.rc")" = 0 ] && [ ! -s "$T/n97/none.err" ]; r=$?
+[ $r = 0 ] || { echo "--n97--"; for n in sc wild none; do echo "# $n rc=$(cat "$T/n97/$n.rc")"; cut -c1-300 "$T/n97/$n.out" "$T/n97/$n.err"; done; }
+ok "入队硬检查·新97：地盘点名 scripts/selfcheck/<节>.sh、通配或整目录时退 0 并提醒先实测耗时再校准 common.sh 估时；common.sh/partition.py 与子目录 .py 不提醒" $r
