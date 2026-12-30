@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import time
+from functools import lru_cache
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import places  # noqa: E402
@@ -281,37 +282,468 @@ def _timeout_fault_line(text):
     return ""
 
 
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_FENCE_MARK_RE = re.compile(r"(?m)^([ \t]*)(?:`{3,}|~{3,})")
+_DIFF_META_RE = re.compile(
+    r"^(?:diff\s+--git\s|index\s+[0-9a-f]+\.\.[0-9a-f]+|@@\s+-\d+|---\s+[ab]/|\+\+\+\s+[ab]/)"
+)
+_DIFF_LINE_RE = re.compile(
+    r"^[+-](?:\s|$|(?:return|const|let|var|if|elif|else|for|while|def|class|function|async|"
+    r"try|catch|throw|raise|assert|import|export|location|try_files|error_page|proxy_pass|"
+    r"upstream|server_name|listen|rewrite|add_header)\b)"
+)
+_FAULT_CODE_LINE_RE = re.compile(
+    r"^\s*(?:#|//|/\*|\*|"
+    r"(?:raise|return|def|class|assert|import|from|const|let|var|function|async\s+function|"
+    r"export|throw|yield|package|func|type|interface|struct|enum)\b|"
+    r"(?:print|console\.\w+|expect|describe|it|test)\s*\(|"
+    r"(?:>\s*)?(?:E\s+)?(?:AssertionError\b|assert\b))"
+)
+_NGINX_CFG_RE = re.compile(
+    r"(?i)^\s*(?:try_files|error_page|proxy_pass|fastcgi_pass|uwsgi_pass|location(?!\s*:)|"
+    r"server_name|listen|rewrite|add_header|proxy_set_header|upstream\s+[A-Za-z0-9_.-]+\s*\{)\b"
+)
+_NGINX_EQ_STATUS_RE = re.compile(r"(?:^|\s)=[45]\d\d(?:\s*;|\b)")
+_GREP_CODE_LINE_RE = re.compile(r"^\s*(?:[A-Za-z0-9_./-]+\.[A-Za-z0-9]+:\d+:\s*|\d+\s*\|\s+)")
+_TEST_LINE_RE = re.compile(
+    r"(?i)(?:^\s*(?:PASS|FAIL|OK|SKIP|SKIPPED|PASSED|FAILED)\s+\S|"
+    r"^\s*(?:[A-Za-z0-9_./-]+::)?test_[A-Za-z0-9_]+(?:\s*\([^)]*\))?(?:\s*(?:\.\.\.|[:\-]|PASS|PASSED|FAIL|FAILED|OK|SKIP|SKIPPED|\[\s*\d+%\])|\s*$)|"
+    r"^\s*(?:✓|✔|✅|×|✗|ok\s+\d+|not\s+ok\s+\d+)\s+|"
+    r"\b(?:PASS|PASSED)\s*$)"
+)
+_CODE_STATUS_EXPR_RE = re.compile(
+    r"(?i)(?:\.(?:status|sendStatus|code|statusCode)\s*\(\s*[45]\d\d\s*\)|"
+    r"\bstatus(?:_?code|Code)?\s*===?\s*[45]\d\d\b|"
+    r"\bsend_error\s*\(\s*[45]\d\d\s*\)|"
+    r"\.(?:toBe|toEqual|toMatch)\s*\([^)\n]{0,120}\b[45]\d\d\b)"
+)
+_MD_ITEM_OR_CODE_RE = re.compile(r"^\s*(?:[-*+>]\s|`{1,3}|~~~)")
+_FAULT_DISCUSS_RE = re.compile(
+    r"(?i)(?:修复|处理|测试|评审|讨论|文档|说明|注释|用例|通过|改了|提到|新增|补充|覆盖|验证|期望|预期|断言|模拟|示例|"
+    r"(?<![A-Za-z0-9_-])(?:fix(?:ed|es)?|handl(?:e|ed|ing)|tests?|assert(?:ion)?|pytest|vitest|jest|mocha|spec|"
+    r"mock(?:ed|ing)?|stub(?:bed)?|expect(?:ed|s)?|docs?|readme|comments?|mentions?|"
+    r"discuss(?:ed|es|ing)?|review|coverage|passed|passing|example|sample)(?![A-Za-z0-9_-]))"
+)
+_REPORT_DONE_CN_RE = re.compile(
+    r"已(?:修复|修完|修好|改好|更新|解决|验证|补齐|覆盖)|修复了|测试(?:通过|全过|全绿)"
+)
+_REPORT_DONE_EN_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])(?:fixed|resolved|verified|passed|all\s+tests?\s+passed)(?![A-Za-z0-9_-])"
+)
+_NEGATED_DONE_EN_RE = re.compile(
+    r"(?i)\b(?:not|never|cannot|can't|couldn't|could\s+not|unable\s+to|fail(?:ed|s)?\s+to)"
+    r"\s+(?:be\s+)?(?:fixed|resolved|verified|passed)\b"
+)
+_HEAD_REPORT_TAIL_EN_RE = re.compile(
+    r"(?i)(?:\bfixed\b|\ball\s+tests?\s+passed\b|\b(?:updated|resolved|verified)\s*[.。!！]?$)"
+)
+_TS_PREFIX_RE = re.compile(
+    r"^(?:\s*(?:\[\d{4}-\d{2}-\d{2}[^\]]*\]|"
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?))+"
+)
+_LOG_PREFIX_RE = re.compile(
+    r"^(?:\s*(?:\[\d{4}-\d{2}-\d{2}[^\]]*\]|"
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|"
+    r"\[(?:ERROR|ERR|FATAL|WARN|WARNING|CRITICAL)\]|"
+    r"(?:ERROR|ERR|FATAL)\s*[:：]?\s*))+",
+    re.I,
+)
+_STRONG_FAULT_HEAD_RE = re.compile(
+    r"(?i)^(?:"
+    r"\[(?:ERROR|ERR|FATAL|CRITICAL)\]\s*|"
+    r"HTTP(?:/\d(?:\.\d)?)?\s*[:=]?\s*[45]\d\d\b|"
+    r"(?:[A-Za-z_][A-Za-z0-9_.]*\.)?[A-Za-z_]\w*(?:Error|Exception|Fault)\b\s*[:(]|"
+    r"(?:API\s+)?(?:Error|Exception|Fatal|Failed|ERR)\b\s*[:：(\-]|"
+    r"status(?:_?code)?\s*[:=]\s*[45]\d\d\b|"
+    r"[45]\d\d\s+(?:not\s+found|unauthorized|forbidden|bad\s+gateway|service\s+unavailable|"
+    r"gateway\s+time[\s-]?out|internal\s+server\s+error|model[_ -]?not[_ -]?found)|"
+    r"\{\s*['\"]?(?:error|errors|status|code|type|message)['\"]?\s*:|"
+    r"(?:模型出错|错误|报错|异常|失败|故障)\s*[:：]"
+    r")"
+)
+_RELAY_RECORD_RE = re.compile(r"(?i)^line=\S+\s+(?:status=\d{3}\b|error=[A-Za-z_]\w*)")
+_RELAY_STATUS_404_RE = re.compile(r"(?i)\bstatus=404\b")
+_JSON_FIELD_LINE_RE = re.compile(r'^\s*["\'][A-Za-z0-9_.-]+["\']\s*:\s*')
+_HTTP_HEADER_LINE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*:\s*")
+
+_MODEL_NOT_FOUND_RE = re.compile(r"(?i)\bmodel[_ -]?not[_ -]?found(?:error|exception)?\b")
+_HTTP_404_CTX_RE = re.compile(
+    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?)\s*[:=\-]?\s*404\b"
+    r"|[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?404[\"']?(?=\s*[,}\]]|$)"
+    r"|\b404\s+(?:not\s+found|model|error|status\b|client\s+error|模型|不存在)"
+    r"|\b404\s*[:：\-]"
+)
+_HTTP_404_HEADER_RE = re.compile(
+    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?\s*[:=]?\s*404\b|"
+    r"\bstatus(?:\s*_?code)?\s*[:=]\s*404\b|"
+    r"\b(?:API\s*)?error(?:\s+code)?\s*[:=\-]?\s*404\b|"
+    r"^\s*404\s+(?:not\s+found|error|client\s+error)\b|"
+    r"[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?404[\"']?(?=\s*[,}\]]|$))"
+)
+_MODEL_WORD_RE = re.compile(r"(?i)\bmodels?\b|模型")
+_NOT_FOUND_WORD_RE = re.compile(r"(?i)\b(?:not[\s_]+found(?:[_ ]error)?|does\s+not\s+exist)\b|不存在")
+_MODEL_COLON_RE = re.compile(r"(?i)\bmodel\s*:\s*\S+")
+
+_AUTH_401_CTX_RE = re.compile(
+    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?)\s*[:=\-]?\s*401\b"
+    r"|[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?401[\"']?(?=\s*[,}\]]|$)"
+    r"|\b401\s+(?:unauthorized|authentication|invalid|error|status\b|client\s+error|登录|未授权)"
+    r"|\b401\s*[:：\-]\s*(?:unauthorized|invalid|auth|token|登录|未授权)"
+)
+_AUTH_STRONG_RE = re.compile(
+    r"(?i)\binvalid[\s_-]*(?:api[\s_-]*)?key\b"
+    r"|\bauthentication[\s_-]*(?:failed|error|required|invalid|expired)\b"
+    r"|\b(?:failed|invalid)[\s_-]+authentication\b"
+    r"|\bAuthenticationError\b"
+    r"|\btoken[\s_-]*expired\b|\bexpired[\s_-]*token\b"
+    r"|\binvalid[\s_-]+(?:auth|bearer|oauth|access|refresh|api|jwt|session|id)[\s_-]+token\b"
+    r"|\b(?:auth|bearer|oauth|access|refresh|api|jwt|session|id)[\s_-]+token[\s_-]+invalid\b"
+    r"|\blogin[\s_-]*required\b|\bnot[\s_-]*logged[\s_-]*in\b"
+    r"|未登录|登录失效|登录已过期"
+)
+_AUTH_UNAUTH_RE = re.compile(r"(?i)\bunauthorized(?:error|exception)?\b")
+_AUTH_403_CTX_RE = re.compile(
+    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?)\s*[:=\-]?\s*403\b"
+    r"|[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?403[\"']?(?=\s*[,}\]]|$)"
+    r"|\b403\s+(?:forbidden|access\s+denied|permission|error|status\b|client\s+error)"
+    r"|\b403\s*[:：\-]\s*(?:forbidden|access|permission|denied)"
+)
+_AUTH_403_STRONG_RE = re.compile(
+    r"(?i)\bpermission[\s_-]*denied\b[^\n]{0,160}?\b(?:api|model|provider|account)\b"
+    r"|\b(?:ForbiddenError|AccessDeniedError)\b"
+)
+_AUTH_FORBIDDEN_RE = re.compile(r"(?i)\b(?:forbidden|access[\s_-]*denied)\b")
+_JSON_STATUS_PROP_RE = re.compile(
+    r"(?i)[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?[45]\d\d[\"']?(?=\s*[,}\]]|$)"
+)
+_JSON_ERROR_STRUCT_RE = re.compile(r"(?i)[\"'](?:error|errors|message|detail)[\"']\s*:")
+_HTTP_ERROR_PREFIX_RE = re.compile(
+    r"(?i)^(?:HTTP(?:/\d(?:\.\d)?)?\s*[:=]?\s*[45]\d\d\b|"
+    r"(?:API\s+)?(?:Error|Exception|Fatal|Failed|ERR)\b|"
+    r"status(?:_?code)?\s*[:=]\s*[45]\d\d\b|"
+    r"[45]\d\d\s+(?:unauthorized|forbidden|not\s+found|bad\s+gateway|service\s+unavailable|"
+    r"internal\s+server\s+error|gateway\s+time[\s-]?out)\b)"
+)
+
+_UPSTREAM_5XX_CTX_RE = re.compile(
+    r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?)\s*[:=\-]?\s*5\d\d\b"
+    r"|[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?5\d\d[\"']?(?=\s*[,}\]]|$)"
+    r"|\b5\d\d\s+(?:bad\s+gateway|service\s+unavailable|gateway\s+time[\s-]?out|"
+    r"internal\s+server\s+error|server\s+error|insufficient\s+storage|not\s+implemented|"
+    r"loop\s+detected|upstream|overloaded|origin\b|web\s+server|"
+    r"cloudflare|a\s+timeout\s+occurred|timeout\b|error\b)"
+)
+_UPSTREAM_PHRASE_RE = re.compile(
+    r"(?i)\bbad[\s_-]*gateway(?:error|exception)?\b"
+    r"|\bgateway[\s_-]*time[\s_-]?out(?:error|exception)?\b"
+    r"|\bservice[\s_-]*unavailable(?:error|exception)?\b"
+    r"|\binternal[\s_-]*server[\s_-]*error(?:exception)?\b"
+    r"|\b(?:this\s+|the\s+)?model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable\b"
+    r"|\btemporarily[\s_-]*unavailable\b"
+    r"|\boverloaded[_ -]?error\b"
+    r"|\b(?:server|model|api|service|system)\s+(?:is\s+)?overloaded\b"
+    r"|^\s*overloaded\b"
+    r"|\b(?:model|server|engine)[\s_-]*(?:is[\s_-]*)?busy\b"
+    r"|\bcapacity[\s_-]*exceeded\b"
+    r"|\bcould[\s_-]*not[\s_-]*complete[\s_-]*this[\s_-]*request\b"
+    r"|\bupstream[\s_-]*(?:connect[\s_-]*error|request[\s_-]*timeout|timed[\s_-]*out|error|unavailable|disconnect|reset)\b"
+    r"|\ball\s+upstream\s+lines\s+failed\b"
+)
+_CONNECT_FAULT_RE = re.compile(
+    r"(?i)\bconnection[\s_-]*(?:refused|reset|timed?[\s_-]*out)(?:error|exception)?\b"
+    r"|\bcould[\s_-]*not[\s_-]*connect\b"
+    r"|\bnetwork[\s_-]*unreachable\b"
+    r"|\btemporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution\b"
+    r"|\bname[\s_-]*or[\s_-]*service[\s_-]*not[\s_-]*known\b"
+    r"|\b(?:econnrefused|etimedout|gaierror)\b"
+    r"|\bline=\S+\s+error=(?:gaierror|TimeoutError|URLError|SSLError|RemoteDisconnected|BadStatusLine|ConnectionError|ConnectionAbortedError)\b"
+    r"|连不上"
+)
+_STARTUP_FAULT_RE = re.compile(
+    r"(?i)\bcommand[\s_-]*not[\s_-]*found\b"
+    r"|\bno[\s_-]*such[\s_-]*file[\s_-]*or[\s_-]*directory\b"
+    r"|起不来"
+)
+
+
+def _strip_fenced_blocks(text):
+    """O(N) 逐行状态机剥掉闭合 Markdown 代码块；未闭合围栏原样保留。"""
+    out = []
+    buf = None
+    fence = ""
+    for line in (text or "").split("\n"):
+        if buf is not None:
+            buf.append(line)
+            if line.strip(" \t") == fence:
+                out.append("")
+                buf = None
+                fence = ""
+            continue
+        m = _FENCE_OPEN_RE.match(line)
+        if m:
+            buf = [line]
+            fence = m.group(1)
+            continue
+        out.append(line)
+    if buf is not None:
+        out.extend(buf)
+    return "\n".join(out)
+
+
+def _clean_fault_text(text):
+    """剥掉闭合 Markdown 代码块与 Python traceback 源码行，避免把工具回显的源码/配置当成上游故障。"""
+    return _strip_traceback_source(_strip_fenced_blocks(text or ""))
+
+
+@lru_cache(maxsize=4096)
+def _is_noise_line(line):
+    """排除 diff、源码、Nginx 配置、单测通过/断言输出、Markdown 列表/行内代码等非 CLI 真实错误行。"""
+    s = (line or "").strip()
+    if not s or _TB_FILE_RE.match(line) or _TB_CARET_RE.match(line):
+        return True
+    if _DIFF_META_RE.match(line) or _DIFF_LINE_RE.match(line):
+        return True
+    if _FAULT_CODE_LINE_RE.match(line) or _NGINX_CFG_RE.match(line) or _NGINX_EQ_STATUS_RE.search(line):
+        return True
+    m = _GREP_CODE_LINE_RE.match(line)
+    if m:
+        rest = line[m.end():].lstrip()
+        if not (_STRONG_FAULT_HEAD_RE.match(rest) or _STARTUP_FAULT_RE.match(rest)):
+            return True
+    if _MD_ITEM_OR_CODE_RE.match(line):
+        return True
+    if _TEST_LINE_RE.search(s):
+        return True
+    if _CODE_STATUS_EXPR_RE.search(s):
+        return True
+    return False
+
+
+@lru_cache(maxsize=4096)
+def _relay_record_line(line):
+    """取去掉时间戳/日志前缀后的结构化 relay 记录行；不是 relay 记录返回空串。"""
+    s = (line or "").strip()
+    if not s:
+        return ""
+    no_ts = _TS_PREFIX_RE.sub("", s).lstrip()
+    body = _LOG_PREFIX_RE.sub("", s).lstrip()
+    if _RELAY_RECORD_RE.match(no_ts):
+        return no_ts
+    if _RELAY_RECORD_RE.match(body):
+        return body
+    return ""
+
+
+def _relay_has_404(text):
+    for raw in (text or "").splitlines():
+        rec = _relay_record_line(raw)
+        if rec and _RELAY_STATUS_404_RE.search(rec):
+            return True
+    return False
+
+
+def _is_discussion_line(line):
+    """排除无强协议错误头的评审/汇报/文档/单测讨论行；保留结构化 relay 记录与否定校验报错。"""
+    s = (line or "").strip()
+    if not s:
+        return True
+    no_ts = _TS_PREFIX_RE.sub("", s).lstrip()
+    body = _LOG_PREFIX_RE.sub("", s).lstrip()
+    if _relay_record_line(s):
+        return False
+    if _REPORT_DONE_CN_RE.search(s):
+        return True
+    strong_head = bool(_STRONG_FAULT_HEAD_RE.match(no_ts) or _STRONG_FAULT_HEAD_RE.match(body))
+    if not _NEGATED_DONE_EN_RE.search(s):
+        if strong_head:
+            if _HEAD_REPORT_TAIL_EN_RE.search(s):
+                return True
+        elif _REPORT_DONE_EN_RE.search(s):
+            return True
+    if _FAULT_DISCUSS_RE.search(s) and not strong_head:
+        return True
+    return False
+
+
+def _isolated_json_status(line):
+    """单行孤立 JSON/JS status/code 属性不算真实 HTTP 错误，除非带协议错误头或错误结构。"""
+    s = (line or "").strip()
+    if not _JSON_STATUS_PROP_RE.search(s):
+        return False
+    no_ts = _TS_PREFIX_RE.sub("", s).lstrip()
+    body = _LOG_PREFIX_RE.sub("", s).lstrip()
+    if _HTTP_ERROR_PREFIX_RE.match(no_ts) or _HTTP_ERROR_PREFIX_RE.match(body):
+        return False
+    if _JSON_ERROR_STRUCT_RE.search(s):
+        return False
+    if "{" in s and "}" in s:
+        return False
+    return True
+
+
+def _match_down_stream(lines, relay_404=False):
+    """逐行（或同一相邻 API 404 错误块内）识别模型下架，绝不跨无关日志行拼接。"""
+    n = len(lines)
+    for i, raw in enumerate(lines):
+        if _is_noise_line(raw) or _is_discussion_line(raw):
+            continue
+        line = raw.strip()
+        if _MODEL_NOT_FOUND_RE.search(line):
+            return line
+        if _HTTP_404_CTX_RE.search(line) and _MODEL_WORD_RE.search(line) and _NOT_FOUND_WORD_RE.search(line):
+            return line
+        if relay_404 and _MODEL_WORD_RE.search(line) and _NOT_FOUND_WORD_RE.search(line):
+            no_ts = _TS_PREFIX_RE.sub("", line).lstrip()
+            body = _LOG_PREFIX_RE.sub("", line).lstrip()
+            if _STRONG_FAULT_HEAD_RE.match(no_ts) or _STRONG_FAULT_HEAD_RE.match(body):
+                return line
+        if _HTTP_404_HEADER_RE.search(line):
+            is_http_resp = bool(re.match(r"(?i)^HTTP(?:/\d(?:\.\d)?)?\s+404\b", _TS_PREFIX_RE.sub("", line).lstrip()))
+            in_json = "{" in line
+            blank_skipped = False
+            header_lines = 0
+            body_lines = 0
+            saw_not_found = False
+            saw_model = False
+            for j in range(i + 1, min(n, i + 28)):
+                nxt_raw = lines[j]
+                nxt = nxt_raw.strip()
+                if not nxt:
+                    if is_http_resp and not in_json and not blank_skipped and j + 1 < n and lines[j + 1].lstrip().startswith("{"):
+                        blank_skipped = True
+                        continue
+                    break
+                if is_http_resp and not in_json and not blank_skipped and _HTTP_HEADER_LINE_RE.match(nxt) and header_lines < 20:
+                    header_lines += 1
+                    continue
+                if _is_noise_line(nxt_raw):
+                    break
+                if "{" in nxt:
+                    in_json = True
+                json_field = bool(in_json and _JSON_FIELD_LINE_RE.match(nxt))
+                if not json_field and _is_discussion_line(nxt_raw):
+                    break
+                if json_field and (_REPORT_DONE_CN_RE.search(nxt) or (not _NEGATED_DONE_EN_RE.search(nxt) and _HEAD_REPORT_TAIL_EN_RE.search(nxt))):
+                    break
+                has_model = bool(_MODEL_WORD_RE.search(nxt) or _MODEL_COLON_RE.search(nxt))
+                has_not_found = bool(_NOT_FOUND_WORD_RE.search(nxt))
+                if _MODEL_NOT_FOUND_RE.search(nxt) or (has_model and (has_not_found or (in_json and saw_not_found))) or (in_json and has_not_found and saw_model):
+                    return "{} {}".format(line, nxt)
+                if in_json:
+                    if has_model:
+                        saw_model = True
+                    if has_not_found:
+                        saw_not_found = True
+                if nxt in ("{", "}", "},") or json_field:
+                    body_lines += 1
+                    if body_lines >= 8:
+                        break
+                    continue
+                body_lines += 1
+                if body_lines >= 2:
+                    break
+    return ""
+
+
+def _match_auth_stream(lines):
+    """逐行识别真实 401/403 登录或鉴权失效，排除代码/diff/单测/讨论行与孤立单词。"""
+    for raw in lines:
+        if _is_noise_line(raw) or _is_discussion_line(raw):
+            continue
+        line = raw.strip()
+        no_ts = _TS_PREFIX_RE.sub("", line).lstrip()
+        body = _LOG_PREFIX_RE.sub("", line).lstrip()
+        if (_AUTH_401_CTX_RE.search(line) and not _isolated_json_status(line)) or _AUTH_STRONG_RE.search(line):
+            return line
+        if _AUTH_UNAUTH_RE.search(line) and (
+            _STRONG_FAULT_HEAD_RE.match(no_ts)
+            or _STRONG_FAULT_HEAD_RE.match(body)
+            or re.match(r"(?i)^unauthorized\b", body)
+            or re.search(r"(?i)\b(?:error|failed|denied|api|token|key|auth)\b", body)
+        ):
+            return line
+    for raw in lines:
+        if _is_noise_line(raw) or _is_discussion_line(raw):
+            continue
+        line = raw.strip()
+        no_ts = _TS_PREFIX_RE.sub("", line).lstrip()
+        body = _LOG_PREFIX_RE.sub("", line).lstrip()
+        if (_AUTH_403_CTX_RE.search(line) and not _isolated_json_status(line)) or _AUTH_403_STRONG_RE.search(line):
+            return line
+        if _AUTH_FORBIDDEN_RE.search(line) and (
+            _STRONG_FAULT_HEAD_RE.match(no_ts)
+            or _STRONG_FAULT_HEAD_RE.match(body)
+            or re.match(r"(?i)^(?:forbidden|access[\s_-]*denied)\b", body)
+        ):
+            return line
+    return ""
+
+
+def _match_upstream_stream(lines):
+    """逐行识别真实上游 5xx / 忙 / 过载 / 不可用报错，避免裸三位数字、孤立 upstream 词或业务码误伤。"""
+    for raw in lines:
+        if _is_noise_line(raw) or _is_discussion_line(raw):
+            continue
+        line = raw.strip()
+        if (_UPSTREAM_5XX_CTX_RE.search(line) and not _isolated_json_status(line)) or _UPSTREAM_PHRASE_RE.search(line):
+            return line
+    return ""
+
+
+def _match_regex_stream(lines, pat):
+    for raw in lines:
+        if _is_noise_line(raw) or _is_discussion_line(raw):
+            continue
+        line = raw.strip()
+        if pat.search(line):
+            return line
+    return ""
+
+
 def infer_fault(outdir, rc=None, started=0):
     """没写 engine-fault.txt 时认常见的。认不出返回 None；机器、场所的事不在这里猜。"""
     if not outdir:
         return None
     if read_text(os.path.join(outdir, "envfail"), 1000).strip():
         return None   # fac 已经认下机器/远程/收尾的环境失败，照旧换场所
+    try:
+        if rc is not None and not isinstance(rc, bool) and int(rc) == 0:
+            return None
+    except (TypeError, ValueError):
+        pass
     blobs = []
-    billing_hit = ""
+    blob_names = []
     for name in ("stderr.txt", "relay.log", "driver-remote.log"):
         t = read_text(os.path.join(outdir, name))
         if not t:
             continue
         blobs.append(t)
-        if not billing_hit:
-            billing_hit = _classify_billing_hit(t)
+        blob_names.append(name)
+    cleaned_texts = [_clean_fault_text(t) for t in blobs]
+    billing_hit = ""
+    for ct in cleaned_texts:
+        billing_hit = _classify_billing_hit(_FENCE_MARK_RE.sub(r"\1", ct))
+        if billing_hit:
+            break
+    cleaned_streams = [ct.splitlines() for ct in cleaned_texts]
+    relay_404 = any(name == "relay.log" and _relay_has_404(ct) for name, ct in zip(blob_names, cleaned_texts))
     text = _strip_traceback_source("\n".join(blobs))
-    low = text.lower()
-    def hit(kind, pat, default):
-        detail = first_matching_line(text, pat) or default
+    def hit_line(kind, detail):
         return {"kind": kind, "detail": compact(detail), "source": "stderr/relay", "explicit": False}
-    if re.search(r"model[_ -]?not[_ -]?found", low) or (re.search(r"\b404\b", low) and "model" in low and ("not found" in low or "does not exist" in low or "不存在" in text)):
-        return hit(DOWN, r"(?i).*(?:model[_ -]?not[_ -]?found|404).*", "404 model_not_found")
-    if re.search(r"\b401\b|unauthorized|invalid[\s_-]*(?:api[\s_-]*)?key|authentication|token[\s_-]*expired|login[\s_-]*required|未登录|登录失效", low):
-        return hit(AUTH, r"(?i).*(?:\b401\b|unauthorized|invalid[\s_-]*(?:api[\s_-]*)?key|authentication|token[\s_-]*expired|login[\s_-]*required).*", "401 登录失效")
-    if re.search(r"\b403\b|forbidden|permission[\s_-]*denied.+(?:api|model|provider|account)|access[\s_-]*denied", low):
-        return hit(AUTH, r"(?i).*(?:\b403\b|forbidden|access[\s_-]*denied).*", "403 登录失效")
+    for name, lines in zip(blob_names, cleaned_streams):
+        m = _match_down_stream(lines, relay_404=(name == "stderr.txt" and relay_404))
+        if m:
+            return hit_line(DOWN, m)
+    for lines in cleaned_streams:
+        m = _match_auth_stream(lines)
+        if m:
+            return hit_line(AUTH, m)
     if billing_hit:
         return {"kind": UPSTREAM, "detail": compact(billing_hit), "source": "stderr/relay", "explicit": False}
-    busy_pat = r"(?:model|server|engine)[\s_-]*(?:is[\s_-]*)?busy|capacity[\s_-]*exceeded|could[\s_-]*not[\s_-]*complete[\s_-]*this[\s_-]*request|overloaded[_ -]?error|service[_ -]?unavailable|upstream[\s_-]*connect[\s_-]*error"
-    if re.search(r"\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable|temporarily[\s_-]*unavailable|overloaded|upstream|internal[\s_-]*server[\s_-]*error|" + busy_pat, low):
-        return hit(UPSTREAM, r"(?i).*(?:\b5\d\d\b|bad[\s_-]*gateway|service[\s_-]*unavailable|model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable|temporarily[\s_-]*unavailable|overloaded|upstream|internal[\s_-]*server[\s_-]*error|" + busy_pat + r").*", "上游 5xx")
+    for lines in cleaned_streams:
+        m = _match_upstream_stream(lines)
+        if m:
+            return hit_line(UPSTREAM, m)
     if _zero_output(outdir):
         tz_text = text
         raw = read_text(os.path.join(outdir, "raw.ndjson"))
@@ -320,10 +752,14 @@ def infer_fault(outdir, rc=None, started=0):
         tz_hit = _timeout_fault_line(tz_text)
         if tz_hit:
             return {"kind": TIMEOUT_ZERO, "detail": compact(tz_hit), "source": "stderr/relay", "explicit": False}
-    if re.search(r"connection[\s_-]*(?:refused|reset|timed?[\s_-]*out)|could[\s_-]*not[\s_-]*connect|network[\s_-]*unreachable|temporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution|name[\s_-]*or[\s_-]*service[\s_-]*not[\s_-]*known|econnrefused|etimedout|连不上", low):
-        return hit(UPSTREAM, r"(?i).*(?:connection[\s_-]*(?:refused|reset|timed?[\s_-]*out)|could[\s_-]*not[\s_-]*connect|network[\s_-]*unreachable|temporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution|econnrefused|etimedout).*", "连不上上游")
-    if re.search(r"command[\s_-]*not[\s_-]*found|no[\s_-]*such[\s_-]*file[\s_-]*or[\s_-]*directory|起不来", low):
-        return hit(STARTUP, r"(?i).*(?:command[\s_-]*not[\s_-]*found|no[\s_-]*such[\s_-]*file[\s_-]*or[\s_-]*directory|起不来).*", "工人命令起不来")
+    for lines in cleaned_streams:
+        m = _match_regex_stream(lines, _CONNECT_FAULT_RE)
+        if m:
+            return hit_line(UPSTREAM, m)
+    for lines in cleaned_streams:
+        m = _match_regex_stream(lines, _STARTUP_FAULT_RE)
+        if m:
+            return hit_line(STARTUP, m)
     try:
         nonzero = rc is not None and int(rc) != 0
     except (TypeError, ValueError):
