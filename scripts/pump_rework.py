@@ -318,7 +318,17 @@ def _blocker_detail(plan=None, findings=None, problems=None, kwargs=None):
         sev = sev_of(x)
         if sev and sev.lower() in BLOCK_SEVERITIES:
             return "{} severity={}".format(src, sev)
+    # v0.16 发版前体验 T03：severity 只认句首 token 不够——正文（what/msg/text 或 problem 串）里写着「阻断发布」的也要拦，
+    # 「非阻断 / 无阻断 / 零阻断 / 不阻断 / 没有阻断 / 未阻断 / 0 个阻断 / 0 阻断」这类否定语境不算
+    for src, x in cands:
+        text = " ".join(str(x.get(k) or "") for k in ("what", "msg", "text")) if isinstance(x, dict) else str(x or "")
+        for m in re.finditer("阻断", text):
+            if not _NEG_BEFORE_BLOCK_RE.search(text[:m.start()]):
+                return "{} 正文含「阻断」：{}".format(src, text.strip()[:60])
     return ""
+
+
+_NEG_BEFORE_BLOCK_RE = re.compile(r"(?:非|无|零|不|没有|未|0\s*个?)\s*$")
 
 
 def _worktree_path(root, thing, plan=None, st=None, kwargs=None):
@@ -403,9 +413,33 @@ def _is_test_path(path):
     return fnmatch.fnmatch(base, "*_test.*") or fnmatch.fnmatch(base, "*.test.*") or fnmatch.fnmatch(base, "*.spec.*")
 
 
+# 测试文件里新增的裸早退（return / return None / return True / return False / return 0，可带行尾注释）：放在哪个函数里都拦
+_BARE_RETURN_RE = re.compile(r"^\s*return(?:\s*(?:None|True|False|0)?\s*(?:#.*)?)?$")
+# 任意 return 语句：只在 hunk 所在函数是测试函数时拦（fixture/helper 的 return 值 不在这里）
+_ANY_RETURN_RE = re.compile(r"^\s*return\b")
+
+
+def _test_def_kind(body):
+    """上下文行是不是函数/用例定义行：是就回 True（测试函数：def test_x、it(、test(、describe(）或 False（别的 def），不是回 None。"""
+    m = re.match(r"\s*def\s+(\w+)", body)
+    if m:
+        return m.group(1).startswith("test_")
+    if re.match(r"\s*(?:it|test|describe)\s*\(", body):
+        return True
+    return None
+
+
+def _paren_delta(body):
+    """一行里没配上的括号数（( [ 开、) ] 合）：先去掉字符串字面量和行尾注释再数。"""
+    s = re.sub(r"\"[^\"\n]*\"|'[^'\n]*'", "", body)
+    s = re.sub(r"\s#.*$", "", s)
+    return len(re.findall(r"[(\[]", s)) - len(re.findall(r"[)\]]", s))
+
+
 def _test_diff_violation(wt, base_ref=""):
     """护栏④真实 diff：检查工作树本轮返工范围（base_ref..HEAD；没给/无效就回退 HEAD^..HEAD）里
-    测试文件是否删除了任意断言/用例行（deleted_total > 0，一删一增改写也拦）或新增跳过标记。
+    测试文件是否删除了任意断言/用例行（deleted_total > 0，一删一增改写也拦；多行断言 assert ( … ) 区间里的行也算）、
+    新增跳过标记，或测试函数里新增早退 return / 测试文件里新增裸 return。
     工作树不存在、不是 git 仓、没有新提交都安全跳过返回空串。"""
     if not wt or not os.path.isdir(wt):
         return ""
@@ -450,14 +484,21 @@ def _test_diff_violation(wt, base_ref=""):
         return ""
     deleted_total = added_total = 0
     skip_hits = []
+    return_hits = []
+    # v0.16 发版前体验 T03：--unified=5 带上下文——多行断言（assert (\n x == 1\n)）开了括号没合上的区间里，
+    # - 行哪怕没有 assert 关键字也算删改断言；测试函数里新增的早退 return、测试文件里新增的裸 return 也拦
     for name in test_names:
-        d = git("diff", "--no-color", "--unified=0", rng, "--", name)
+        d = git("diff", "--no-color", "--unified=5", rng, "--", name)
         if not d or d.returncode != 0:
             continue
         in_hunk = False
+        depth = 0          # 多行断言区间：> 0 表示上一条 assert 行的括号还没合上
+        in_test = False    # hunk 所在函数（按最近的上下文 def/it(/test(/describe( 行）是测试函数
         for line in (d.stdout or "").splitlines():
             if line.startswith("@@"):
                 in_hunk = True
+                depth = 0
+                in_test = False
                 continue
             if not in_hunk:
                 continue
@@ -467,12 +508,28 @@ def _test_diff_violation(wt, base_ref=""):
                     skip_hits.append("{}:{}".format(name, body.strip()[:80]))
                 if TEST_ASSERT_RE.search(body):
                     added_total += 1
+                if (in_test and _ANY_RETURN_RE.match(body)) or _BARE_RETURN_RE.match(body):
+                    return_hits.append("{}:{}".format(name, body.strip()[:80]))
+                kind = _test_def_kind(body)      # 新增的 def 行之后就是另一个函数了（测试函数里新写的 helper）
+                if kind is not None:
+                    in_test = kind
             elif line.startswith("-"):
                 body = line[1:]
-                if TEST_ASSERT_RE.search(body):
+                if depth > 0 or TEST_ASSERT_RE.search(body):
                     deleted_total += 1
+                if depth > 0 or TEST_ASSERT_RE.search(body):
+                    depth = max(0, depth + _paren_delta(body))
+            elif line.startswith(" "):
+                body = line[1:]
+                if depth > 0 or TEST_ASSERT_RE.search(body):
+                    depth = max(0, depth + _paren_delta(body))
+                kind = _test_def_kind(body)
+                if kind is not None:
+                    in_test = kind
     if skip_hits:
         return "测试文件新增跳过标记（{}）".format("；".join(skip_hits[:3]))
+    if return_hits:
+        return "测试函数新增早退 return 跳过后续断言（{}）".format("；".join(return_hits[:3]))
     if deleted_total > 0:
         return "测试文件删除或改写了断言/用例行（删 {} 行，增 {} 行）".format(deleted_total, added_total)
     return ""
@@ -507,11 +564,12 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
                       last_fail_sig="", fail_sig=None, brief_text="", territory=None,
                       files=None, raw=None, audit=True, **kwargs):
     """五道硬护栏，返回 AutoReworkDecision(ok, reason)。任一不满足立即停自动返工并升级主控 AI 技术决策：
-    ① 轮次 < max_rounds 且仅含明确 FAIL（含 BLOCKED/ENV/判不了一律叫主控）；
+    ① 轮次 < max_rounds 且仅含明确 FAIL（含 BLOCKED/ENV/判不了一律叫主控；plan 不是 dict 或 steps 是 list 等半坏结构同样叫主控）；
     ② 仅限局部单测/lint/类型/代码小缺陷；步骤 block=True 或 finding severity 属阻断级（阻断/blocker/critical/high），
-       或 findings 触及契约/接口协议/.factory/goal.md/schema/扩地盘越界/外部凭据/安全权限，一律叫主控；
+       或 findings/problem 正文写着「阻断」（非阻断/无阻断/0 阻断 不算），或触及契约/接口协议/.factory/goal.md/schema/扩地盘越界/外部凭据/安全权限，一律叫主控；
     ③ 对比上轮失败指纹 last_fail_sig（只取 FAIL 步骤，忽略 PASS/SKIP），同错连犯两轮立刻叫主控换层；
-    ④ 锁死原地盘、禁删测试断言（含本轮返工起始基线..HEAD 真实 diff 的删除/改写断言、新增 skip 检查）；
+       指纹按 plan/findings/problems/statuses 实际算，调用方传的 fail_sig 盖不掉；
+    ④ 锁死原地盘、禁删测试断言（含本轮返工起始基线..HEAD 真实 diff 的删除/改写断言、多行断言区间、新增 skip/早退 return 检查）；
     ⑤ 记 events.jsonl 审计，交卷后照跑全套跨家审查+验收+CI。"""
     # 参数兼容：也认 round_no/round 与把 plan 当第一个位置参数
     if isinstance(root, dict) and plan is None:
@@ -520,6 +578,12 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
         rounds = kwargs.get("round_no")
     if "round" in kwargs and not rounds:
         rounds = kwargs.get("round")
+    # v0.16 发版前体验 T03：plan 结构损坏（不是 dict、steps 是 list 等半坏结构）一律 fail-closed，不往下当成「没有失败步骤」放行
+    if plan is not None and (not isinstance(plan, dict) or ("steps" in plan and not isinstance(plan.get("steps"), dict))):
+        broken = "护栏①：plan 结构损坏，不是明确 FAIL，停止自动返工，升级主控 AI 做技术决策"
+        if audit:
+            _audit(root, st, thing, "自动返工升级", "【主控技术决策·不甩给用户】{} 自动返工已停止：{}。请主控 AI 定技术方案/拆分/换层，不要转给用户。".format(thing or "活", broken))
+        return AutoReworkDecision(False, broken)
     rows, pstatuses, pfiles, pterr = _plan_rows(plan)
     raw_findings, raw_problems, raw_statuses = findings, problems, statuses
     if findings is None:
@@ -579,8 +643,12 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
             deny = "护栏②：改动文件扩地盘越界（{} 不在原地盘 {}），升级主控 AI 做技术决策".format("、".join(outside[:5]), " ".join(territory[:5]))
 
     # ③ 同错连犯两轮（失败指纹）
+    # v0.16 发版前体验 T03：plan 或 findings/problems/statuses 有一个非空，就以实际算出的指纹为准，
+    # 调用方传的 fail_sig="" 或伪造串盖不掉（以前传个空串/别的串就绕过同错拦截）；入参全空时才沿用调用方显式传的非空 fail_sig
     if not deny:
-        cur_sig = fail_sig if fail_sig is not None else fail_signature(plan=plan, findings=raw_findings, problems=raw_problems, statuses=raw_statuses)
+        raw_any = plan is not None or any(bool(_as_list(x)) for x in (raw_findings, raw_problems, raw_statuses))
+        computed = fail_signature(plan=plan, findings=raw_findings, problems=raw_problems, statuses=raw_statuses)
+        cur_sig = computed if (raw_any or not fail_sig) else fail_sig
         prev = last_fail_sig if last_fail_sig else stored_last_fail_sig(st, thing)
         if prev and cur_sig and str(prev) == str(cur_sig):
             deny = "护栏③：同错连犯两轮（失败指纹 {} 一致），立刻停止自动返工、升级主控 AI 换层/改方案".format(str(cur_sig)[:12])
