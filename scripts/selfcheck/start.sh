@@ -1980,3 +1980,34 @@ runf env FAC_HOME="$V15EH2" FAC_ENGINES='waga wagb' bash "$F" start --status > "
 [ $r = 0 ] || { echo "--V15e--"; head -30 "$T/v15e2" "$T/v15e2s" "$T/v15e3" "$T/v15e4" "$T/v15e4s"; cat "$V15EH/started-projects" 2>/dev/null; }
 ok "V15e 同远端两份只跑过 fac start 的克隆：file:// 带凭据与裸路径、带 .git 与不带 .git 归一一致，第二份 fac start 与 --status 都出重复克隆预警且不泄口令；不同 origin 与自己登记自己都不误报；started-projects 幂等" $r
 cd "$T/r" || exit 2
+
+# ---------- V017：老界面仓 fac start --status（非 JSON）迁移提示挪到状态摘要之后；--status --json stdout 仍纯 JSON、提示走 stderr ----------
+# （负向核对：改回提示先印，开工状态行号 2 晚于提示行号 1、提示也不在末行，红；--json 下提示混进 stdout，纯 JSON 断言红）
+V17U="$T/st/v17ui"; rm -rf "$V17U" "$T/st/v17ui.git" "$T/v17ui-home"
+mkdir -p "$T/st"; git init -q --bare "$T/st/v17ui.git"; git clone -q "$T/st/v17ui.git" "$V17U" 2>/dev/null
+cd "$V17U" || exit 2
+printf '_tmp/\n' > .gitignore; printf '<html><body>x</body></html>\n' > index.html
+git add -A; git -c user.name=t -c user.email=t@example.invalid commit -qm init
+V17UH="$T/v17ui-home"; mkdir -p "$V17UH"
+runf env FAC_HOME="$V17UH" FAC_ENGINES='waga wagb' bash "$F" start --status > "$T/v17u1.out" 2> "$T/v17u1.err"; u1=$?
+runf env FAC_HOME="$V17UH" FAC_ENGINES='waga wagb' bash "$F" start --status --json > "$T/v17u2.out" 2> "$T/v17u2.err"; u2=$?
+runf env FAC_HOME="$V17UH" FAC_ENGINES='waga wagb' bash "$F" start --help > "$T/v17u3.out" 2>&1; u3=$?
+sl="$(grep -n '^开工状态' "$T/v17u1.out" | head -1 | cut -d: -f1)"
+hl="$(grep -n '迁移提示：老界面仓' "$T/v17u1.out" | head -1 | cut -d: -f1)"
+ul="$(grep -n '^用法：' "$T/v17u3.out" | head -1 | cut -d: -f1)"; uh="$(grep -n '迁移提示：老界面仓' "$T/v17u3.out" | head -1 | cut -d: -f1)"
+r=0
+[ "$u1" = 0 ] && [ "$u2" = 0 ] && [ "$u3" = 0 ] || r=1
+[ -n "$sl" ] && [ -n "$hl" ] && [ "$sl" -lt "$hl" ] || r=1
+[ "$(wc -l < "$T/v17u1.out" | tr -d ' ')" = "$hl" ] && [ "$(grep -c '迁移提示' "$T/v17u1.out")" = 1 ] && ! has "$(cat "$T/v17u1.err")" '迁移提示' || r=1
+has "$(cat "$T/v17u1.out")" '规划四步' || r=1
+[ -n "$uh" ] && [ -n "$ul" ] && [ "$uh" -lt "$ul" ] || r=1
+python3 - "$T/v17u2.out" "$T/v17u2.err" <<'PY17U' || r=1
+import json,sys
+d=json.loads(open(sys.argv[1],encoding="utf-8").read())
+assert isinstance(d.get("steps"), list) and d.get("readonly") is True, d.get("readonly")
+err=open(sys.argv[2],encoding="utf-8").read()
+assert "迁移提示：老界面仓" in err, err
+PY17U
+[ $r = 0 ] || { echo "--V17u rc=$u1/$u2/$u3 status_line=$sl hint_line=$hl help_hint=$uh usage_line=$ul--"; head -3 "$T/v17u1.out"; echo "--stderr--"; head -5 "$T/v17u1.err" "$T/v17u2.err"; }
+ok "V17 老界面仓 fac start --status（非 JSON）：开工状态行在最前，迁移提示挪到状态摘要（含规划四步）之后压轴；--status --json stdout 仍纯 JSON、提示走 stderr；--help 仍先提示后用法" $r
+cd "$T/r" || exit 2

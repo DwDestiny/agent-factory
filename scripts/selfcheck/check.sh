@@ -1109,14 +1109,25 @@ UA_WEBKIT = "AppleWebKit/537.36"
 UA_BING = "Bingbot/2.0"
 api_key_missing = "api_key_missing"
 v1_api_token_key = "v1_api_token_key"
+SENTINEL_TOKEN = "[[CW_UNREFRESHED_PAGE_SENTINEL]]"
+SENTINEL_TOKEN = "{{PLACEHOLDER_AUTH_TOKEN}}"
+SENTINEL_TOKEN = "<API_TOKEN_PLACEHOLDER>"
+SENTINEL_TOKEN = "[[YOUR_API_KEY_HERE]]"
+SENTINEL_TOKEN = "<DUMMY_ACCESS_KEY>"
+SENTINEL_TOKEN = "<<DUMMY_ACCESS_KEY>>"
 EOP102
+# v017 巡厂误报：业务代码里对称包一层的全大写占位外壳（[[..]] / {{..}} / <..>）不是密钥，代码与 shell 赋值都退 0
+cat > "$P102/sentinel.sh" <<'EOS102'
+#!/usr/bin/env bash
+export SENTINEL_TOKEN="[[CW_UNREFRESHED_PAGE_SENTINEL]]"
+EOS102
 cat > "$P102/beacon.html" <<'EOB102'
 <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "0123456789abcdef0123456789abcdef"}'></script>
 EOB102
 python3 "$H/scripts/sanitize.py" scan --root "$P102" > "$T/p102po" 2> "$T/p102pe"; p102=$?
 [ "$p102" = 0 ] && [ ! -s "$T/p102pe" ]; r=$?
 [ "$r" = 0 ] || { echo "--p102pos rc=$p102--"; cat "$T/p102pe"; }
-ok "issue #102 常量/键名/i18n/UA/data-cf-beacon：全大写环境变量名、npm_ 低熵前缀常量、小写连字符/点分键名、爬虫 UA、公开客户端分析标签退 0 不误报" $r
+ok "issue #102 常量/键名/i18n/UA/data-cf-beacon：全大写环境变量名、npm_ 低熵前缀常量、小写连字符/点分键名、爬虫 UA、公开客户端分析标签、对称包一层的 [[..]]/{{..}}/<..> 全大写占位外壳（代码与 shell 赋值）退 0 不误报" $r
 
 P102N="$T/p102neg"; mkdir -p "$P102N"
 printf '%s\n' \
@@ -1143,13 +1154,44 @@ printf '%s\n' \
   'API_KEY="aB9xK2mP7qR4zL8n/1.2.3"' \
   'TOKEN="xK9mP2qR7zL4nW8v/2.0"' \
   'API_KEY="AbCdEfGhIjKlMnOp/1.2.3"' > "$P102N/ua_leak.py"
+# v017 占位外壳只认对称一层且壳里是带元音的全大写常量名：真实前缀、无下划线高熵、含数字、壳不对称、混大小写照样拦（负向核对：把壳里放宽到任意字符，这五行漏放，红）
+# 返工 F1：包壳分支收紧后，随机全大写高熵串包一层壳不算占位，夹带占位词也不放行（负向核对：包壳的退回只看含元音，后两行漏放，红）
+cat > "$P102N/sentinel_wrap.py" <<'EOSW102'
+SENTINEL_TOKEN = "[[sk-live-AbCd1234EfGh5678]]"
+SENTINEL_TOKEN = "[[XKPQWRTMNVBZLQ]]"
+SENTINEL_TOKEN = "[[CW_A9B8C7D6E5]]"
+SENTINEL_TOKEN = "[[FOO_BAR]"
+SENTINEL_TOKEN = "[[sk_live_AbCd1234EfGh]]"
+SENTINEL_TOKEN = "[[BGFMDEGC_UHRUUTNS]]"
+SENTINEL_TOKEN = "[[PLACEHOLDER_BGFMDEGC_UHRUUTNS]]"
+EOSW102
 python3 "$H/scripts/sanitize.py" scan --root "$P102N" > "$T/p102no" 2> "$T/p102ne"; n102=$?
 a=0
-for spec in 'leak.py:1:' 'leak.py:2:' 'leak.py:3:' 'leak.py:4:' 'leak.py:5:' 'leak.py:6:' 'leak.py:7:' 'leak.py:8:' 'leak.py:9:' 'leak.py:10:' 'beaconbad.html:1:' 'beaconbad.html:2:' 'beacon_smuggle.txt:1:' 'beacon_smuggle.txt:2:' 'beacon_smuggle.txt:3:' 'ua_leak.py:1:' 'ua_leak.py:2:' 'ua_leak.py:3:'; do has "$(cat "$T/p102ne")" "$spec" || a=1; done
-! grep -qE 'aB9xK2mP7qR4zL8n|9f86d081884c7d659a2feaa0c55ad015|sk-live-realKey|RealTokenAbCdEfGhIjKlMnOpQrStUv|SecretPass123|my-secret-8f9a2c4e1b|AbCdEfGh12345678|ProdP4ssw0rd99|ok_live_abcdefgh12345678|BEGIN RSA|Tr0ub4dor&3xyz|xK9mP2qR7zL4nW8v|AbCdEfGhIjKlMnOp' "$T/p102ne"; b=$?
+for spec in 'leak.py:1:' 'leak.py:2:' 'leak.py:3:' 'leak.py:4:' 'leak.py:5:' 'leak.py:6:' 'leak.py:7:' 'leak.py:8:' 'leak.py:9:' 'leak.py:10:' 'beaconbad.html:1:' 'beaconbad.html:2:' 'beacon_smuggle.txt:1:' 'beacon_smuggle.txt:2:' 'beacon_smuggle.txt:3:' 'ua_leak.py:1:' 'ua_leak.py:2:' 'ua_leak.py:3:' 'sentinel_wrap.py:1:' 'sentinel_wrap.py:2:' 'sentinel_wrap.py:3:' 'sentinel_wrap.py:4:' 'sentinel_wrap.py:5:' 'sentinel_wrap.py:6:' 'sentinel_wrap.py:7:'; do has "$(cat "$T/p102ne")" "$spec" || a=1; done
+! grep -qE 'aB9xK2mP7qR4zL8n|9f86d081884c7d659a2feaa0c55ad015|sk-live-realKey|RealTokenAbCdEfGhIjKlMnOpQrStUv|SecretPass123|my-secret-8f9a2c4e1b|AbCdEfGh12345678|ProdP4ssw0rd99|ok_live_abcdefgh12345678|BEGIN RSA|Tr0ub4dor&3xyz|xK9mP2qR7zL4nW8v|AbCdEfGhIjKlMnOp|sk-live-AbCd1234EfGh5678|XKPQWRTMNVBZLQ|CW_A9B8C7D6E5|sk_live_AbCd1234EfGh|BGFMDEGC_UHRUUTNS' "$T/p102ne"; b=$?
 [ "$n102" = 2 ] && [ "$a" = 0 ] && [ "$b" = 0 ]; r=$?
 [ "$r" = 0 ] || { echo "--p102neg rc=$n102 a=$a b=$b--"; cat "$T/p102ne"; }
-ok "issue #102 负向严拦：高熵混合密钥、16+ 位 hex、sk-/ghp_（动态拼接）/ok_live_ 前缀、混合口令、私钥头、URL userinfo 凭据全退 2 逐行报出且不回显原文；data-cf-beacon 同行夹带前缀/私钥头/赋值、高熵 UA 串均拦" $r
+ok "issue #102 负向严拦：高熵混合密钥、16+ 位 hex、sk-/ghp_（动态拼接）/ok_live_ 前缀、混合口令、私钥头、URL userinfo 凭据全退 2 逐行报出且不回显原文；data-cf-beacon 同行夹带前缀/私钥头/赋值、高熵 UA 串均拦；包壳值里真实前缀/无下划线高熵/含数字/壳不对称/混大小写照拦，包壳的随机全大写高熵串与夹带占位词的照样拦" $r
+# v017 返工 F1：包壳的随机全大写高熵串不算占位——固定种子造 20 个 8+8 串，_secret_value 全部判为密钥（修前 13 个漏放）；
+# 任务书点名的合法占位照旧认，双尖括号按多层不认
+python3 - "$H" > "$T/p102rnd" 2>&1 <<'PYW102'
+import random, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import sanitize
+rnd = random.Random(20261230)
+esc = 0
+for _ in range(20):
+    inner = "".join(rnd.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(8)) + "_" + "".join(rnd.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ") for _ in range(8))
+    if sanitize._secret_value("[[%s]]" % inner) is not True:
+        esc += 1
+legit = ["[[CW_UNREFRESHED_PAGE_SENTINEL]]", "{{PLACEHOLDER_AUTH_TOKEN}}", "<API_TOKEN_PLACEHOLDER>", "[[YOUR_API_KEY_HERE]]", "<DUMMY_ACCESS_KEY>"]
+mis = sum(1 for v in legit if sanitize._is_upper_const_name(v) is not True)
+mis += sanitize._is_upper_const_name("<<DUMMY_ACCESS_KEY>>") is not False
+print(esc, mis)
+PYW102
+[ "$(cat "$T/p102rnd")" = "0 0" ]; r=$?
+[ "$r" = 0 ] || { echo "--p102rnd--"; cat "$T/p102rnd"; }
+ok "issue #102 包壳高熵串：固定种子 20 个随机全大写 8+8 包壳串 _secret_value 全部判为密钥无一漏放；带占位词的可读占位照旧认，双尖括号按多层不认" $r
 
 WT102="$T/p102wt"; mkdir -p "$WT102"; git init -q -b main "$WT102"; git -C "$WT102" config user.name t; git -C "$WT102" config user.email t@e
 printf 'API_KEY = "aB9xK2mP7qR4zL8n"\n' > "$WT102/hit.py"

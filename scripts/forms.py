@@ -978,6 +978,9 @@ for _w in ("YES", "NO", "判不了"):
     VERDICT_MAP[_w] = _w
 PROSE_CONCLUSION_RE = re.compile(r"^(" + "|".join(sorted(PROSE_CONCLUSION_WORDS, key=len, reverse=True)) + r")(?=$|[\s*#`_（(。，；,.!！:：—-])")
 PROSE_WORD_RE = re.compile(r"^[ \t]*(?:(?:verdict|VERDICT|结论)[ \t]*[：:][ \t]*)?(NOT_VERIFIED|INCONCLUSIVE|VERIFIED)(?![A-Za-z0-9_])")
+# 结论词两侧的强调/反引号排版符（**PASS**、`PASS`、PASS**（已核）**）不算结论词；下划线紧贴字母数字时是连接符（VERIFIED_YES），留着
+PROSE_MARK_LEAD_RE = re.compile(r"^(?:[*#`]+|_(?![A-Za-z0-9]))+")
+PROSE_MARK_TAIL_RE = re.compile(r"(?:[*#`]+|(?<![A-Za-z0-9])_)+[ \t]*$")
 
 
 def prose_words(text):
@@ -1022,9 +1025,10 @@ def prose_conclusion(path):
         mm = PROSE_CONCLUSION_RE.match(val)
         if mm:
             w = mm.group(1)
-            words, verdict = val, VERDICT_MAP.get(w, "判不了")
+            words, verdict = w + PROSE_MARK_LEAD_RE.sub("", val[mm.end():]), VERDICT_MAP.get(w, "判不了")
         elif val:
             words, verdict = val, "判不了"
+        words = PROSE_MARK_TAIL_RE.sub("", words)
     found = prose_words(text)
     if found and last is None:
         worst = "NOT_VERIFIED" if "NOT_VERIFIED" in found else ("INCONCLUSIVE" if "INCONCLUSIVE" in found else "VERIFIED")
