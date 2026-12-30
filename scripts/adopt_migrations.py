@@ -12,6 +12,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -62,6 +63,17 @@ def _read_text(path, limit=None):
             return f.read() if limit is None else f.read(limit)
     except OSError:
         return ""
+
+
+def _read_text_strict(path):
+    """严格读文本：仅 FileNotFoundError 视为空；权限拒绝等其他 OSError 返回错误，防止覆盖擦除既有文件内容。"""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read(), ""
+    except FileNotFoundError:
+        return "", ""
+    except OSError as e:
+        return "", "读取 {} 失败：{}".format(_safe(path), _safe(e))
 
 
 def _atomic_write(path, text):
@@ -138,14 +150,16 @@ def _git_is_tracked(root, rel_path):
 
 
 def _ensure_exclude_patterns(root, patterns, dry_run=False):
-    """幂等向 .git/info/exclude 追加排除规则；返回 (added_patterns, error_msg)。"""
+    """幂等向 .git/info/exclude 追加排除规则；不可读已有文件时 fail-closed 绝不覆盖。返回 (added_patterns, error_msg)。"""
     want = [p.strip() for p in patterns if p and p.strip()]
     if not want:
         return [], ""
     ex_path, err = _git_info_exclude_path(root)
     if err:
         return [], err
-    existing_raw = _read_text(ex_path)
+    existing_raw, read_err = _read_text_strict(ex_path)
+    if read_err:
+        return [], "拒绝覆写不可读的 exclude 文件（{}）".format(read_err)
     lines = existing_raw.splitlines()
     existing = {line.strip() for line in lines if line.strip() and not line.strip().startswith("#")}
     to_add = [p for p in want if p not in existing]
@@ -247,7 +261,9 @@ def _inspect_skill_links(ctx):
         if os.path.islink(base_dir):
             if not _within_root(base_dir, root_real):
                 conflicts.append({"path": base, "reason": "{} 是指向仓库外的越界软链接，拒绝触碰".format(base)})
-                continue
+            else:
+                conflicts.append({"path": base, "reason": "{} 是软链接（固定相对层级可能指向错误位置），拒绝自动写入".format(base)})
+            continue
         elif os.path.exists(base_dir) and not os.path.isdir(base_dir):
             conflicts.append({"path": base, "reason": "{} 已存在非目录文件，拒绝覆盖".format(base)})
             continue
@@ -459,7 +475,16 @@ def _inspect_codegraph_exclude(ctx):
             "conflicts": [{"path": ".git/info/exclude", "reason": err}],
             "fix": "检查 git 仓库完整性",
         }
-    lines = {x.strip() for x in _read_text(ex_path).splitlines() if x.strip() and not x.strip().startswith("#")}
+    ex_raw, read_err = _read_text_strict(ex_path)
+    if read_err:
+        return {
+            "status": "blocked",
+            "summary": "拒绝覆写不可读的 exclude 文件（{}）".format(read_err),
+            "actions": [],
+            "conflicts": [{"path": ".git/info/exclude", "reason": "拒绝覆写不可读的 exclude 文件（{}）".format(read_err)}],
+            "fix": "检查并修复 .git/info/exclude 文件读权限后再运行 fac adopt --patch",
+        }
+    lines = {x.strip() for x in ex_raw.splitlines() if x.strip() and not x.strip().startswith("#")}
     if ".codegraph/" in lines or "/.codegraph/" in lines or ".codegraph" in lines:
         return {
             "status": "ok",
@@ -917,39 +942,66 @@ def _engine_cli_name(engine, fac_home, skill_dir):
 
 
 def _enabled_local_engines(fac_home, skill_dir):
-    raw = _cfg_or_env("FAC_ENGINES", fac_home)
-    if raw:
-        return _split_tokens(raw)
+    """与 scripts/quota.py:list_engines 同口径：FAC_ENGINES 显式设置优先（支持 none 全关）；
+    未设置时仅纳入 <FAC_HOME>/engines 下可执行文件，以及 CLI 真在 PATH 上的官方 scripts/engines/*。"""
+    if "FAC_ENGINES" in os.environ:
+        return [x for x in _split_tokens(os.environ.get("FAC_ENGINES") or "") if x.lower() != "none"]
+    cfg_raw = _kv_file(os.path.join(fac_home, "config")).get("FAC_ENGINES", "").strip()
+    if cfg_raw:
+        return [x for x in _split_tokens(cfg_raw) if x.lower() != "none"]
     names = []
     seen = set()
-    for d in (os.path.join(fac_home, "engines"), os.path.join(skill_dir, "scripts", "engines")):
+    for d, need_cmd in (
+        (os.path.join(fac_home, "engines"), False),
+        (os.path.join(skill_dir, "scripts", "engines"), True),
+    ):
         try:
             for n in sorted(os.listdir(d)):
                 if n.startswith(".") or n in _HELPER_ENGINE_FILES or n.endswith((".md", ".py", ".sh", ".kit", ".env")):
                     continue
                 p = os.path.join(d, n)
-                if os.path.isfile(p) and os.access(p, os.X_OK) and n not in seen:
+                if not (os.path.isfile(p) and os.access(p, os.X_OK)):
+                    continue
+                if need_cmd and not shutil.which(n):
+                    continue
+                if n not in seen:
                     seen.add(n)
                     names.append(n)
         except OSError:
             continue
-    return names
+    return sorted(names)
 
 
-def _parse_avoid(fac_home):
-    global_avoid = set()
-    per_place = {}
+def _origin_host(root):
+    """与 scripts/quota.py:_origin_host 同口径提取仓库 origin 主机名（小写）。"""
+    if not root or not os.path.isdir(root):
+        return ""
+    rc, out, _ = _git_run(root, ["remote", "get-url", "origin"])
+    if rc != 0:
+        return ""
+    u = out.strip()
+    if not u:
+        return ""
+    u = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", u)
+    u = re.sub(r"^[^/@]*@", "", u)
+    return re.split(r"[:/]", u, 1)[0].lower()
+
+
+def _parse_avoid(fac_home, origin_host=""):
+    """与 scripts/quota.py:avoided_engine 同口径解析 FAC_AVOID（带 @host 时按项目 origin 主机匹配）。"""
+    avoided = set()
+    ohost = (origin_host or "").strip().lower()
     for tok in _split_tokens(_cfg_or_env("FAC_AVOID", fac_home)):
-        if "@" in tok:
-            eng, pl = tok.split("@", 1)
-            if eng and pl:
-                per_place.setdefault(pl, set()).add(eng)
-        else:
-            global_avoid.add(tok)
-    return global_avoid, per_place
+        name, sep, host = tok.partition("@")
+        if not name:
+            continue
+        if sep and (not ohost or host.lower() != ohost):
+            continue
+        avoided.add(name)
+    return avoided
 
 
-def inspect_place_parity(fac_home, skill_dir=None):
+def inspect_place_parity(fac_home, skill_dir=None, root=None):
     """只读复用 <FAC_HOME>/probe/* 缓存对比本机启用引擎与各远程场所的能力差额，绝不发 SSH 或网络请求。"""
     if not fac_home:
         return []
@@ -960,7 +1012,8 @@ def inspect_place_parity(fac_home, skill_dir=None):
     engines = _enabled_local_engines(fac_home, skill)
     if not engines:
         return []
-    global_avoid, per_place_avoid = _parse_avoid(fac_home)
+    ohost = _origin_host(root) if root else ""
+    avoided = _parse_avoid(fac_home, origin_host=ohost)
     out = []
     for pl in places:
         facts = _read_probe_facts(fac_home, pl)
@@ -970,7 +1023,6 @@ def inspect_place_parity(fac_home, skill_dir=None):
         if not has_cli_facts:
             continue
         pname = pl["name"]
-        avoided = global_avoid | per_place_avoid.get(pname, set())
         missing = []
         available = []
         for eng in engines:
@@ -994,8 +1046,8 @@ def inspect_place_parity(fac_home, skill_dir=None):
             "detail": "远程场所 {}（{}）探测缓存显示缺少本机已启用引擎：{}".format(
                 _safe(pname), _safe(pl.get("type", "")), "、".join(_safe(x) for x in missing)
             ),
-            "suggestion": "在 {} 上安装缺失 CLI（或将其加入 FAC_AVOID=<引擎>@{}），之后运行 fac resources 刷新探测缓存".format(
-                _safe(pname), _safe(pname)
+            "suggestion": "在 {} 上安装缺失 CLI（或通过 FAC_DISABLED_PLACES 停用该场所），之后运行 fac resources 刷新探测缓存".format(
+                _safe(pname)
             ),
         })
     return out
@@ -1063,7 +1115,7 @@ def inspect_all(root, fac_home, skill_dir=None):
             needs_decision.append(d_item)
 
     engine_drift = inspect_engine_drift(fac_home, ctx["skill_dir"])
-    place_parity = inspect_place_parity(fac_home, ctx["skill_dir"])
+    place_parity = inspect_place_parity(fac_home, ctx["skill_dir"], root=ctx["root"])
     warnings.extend(engine_drift)
     warnings.extend(place_parity)
 

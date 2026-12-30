@@ -283,6 +283,7 @@ grep -q 'fac adopt --patch --dry-run' "$H/scripts/update.sh"; r5_up=$?
 ok "边界与闭环：非 git 目录与互斥参数优雅报错退 2 无 Traceback；无缺口且无待拍板项时 --patch 安全对齐 synced-version 且二次幂等；update.sh 收尾提示 --patch --dry-run" "$r5"
 
 # 6. 只读目录优雅降级（非 root 环境）：捕获权限错误归入 blocked 退 1 且无 Traceback
+#    并回归：不可读 .git/info/exclude（mode 000）绝不被覆写擦除，原规则完好保留且报 blocked 退 1
 if [ "$(id -u)" != 0 ]; then
   P6="$AP_BASE/p6"; ap_mkrepo "$P6"
   mkdir -p "$P6/.claude/skills"
@@ -290,18 +291,93 @@ if [ "$(id -u)" != 0 ]; then
   FAC_HOME="$H1" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
     bash "$F" adopt --root "$P6" --patch --json > "$AP_BASE/p6.json" 2> "$AP_BASE/p6.err"; r6_run=$?
   chmod 755 "$P6/.claude/skills"
-  python3 - "$AP_BASE" <<'PYAP6'
+
+  P6E="$AP_BASE/p6e"; ap_mkrepo "$P6E"
+  mkdir -p "$P6E/.codegraph"
+  printf 'private.env\nlocal-secrets/\n' > "$P6E/.git/info/exclude"
+  chmod 000 "$P6E/.git/info/exclude"
+  FAC_HOME="$H1" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+    bash "$F" adopt --root "$P6E" --patch --json > "$AP_BASE/p6e.json" 2> "$AP_BASE/p6e.err"; r6e_run=$?
+  chmod 644 "$P6E/.git/info/exclude"
+
+  python3 - "$AP_BASE" "$P6E" <<'PYAP6'
 import json, os, sys
-base = sys.argv[1]
+base, p6e = sys.argv[1:3]
 err = open(os.path.join(base, "p6.err"), encoding="utf-8").read()
 assert "Traceback" not in err, err
 d = json.load(open(os.path.join(base, "p6.json"), encoding="utf-8"))
 assert d["ok"] is False and d["blocked"], d
 assert any(".claude/skills/" in x["path"] for x in d["blocked"]), d["blocked"]
+
+err_e = open(os.path.join(base, "p6e.err"), encoding="utf-8").read()
+assert "Traceback" not in err_e, err_e
+de = json.load(open(os.path.join(base, "p6e.json"), encoding="utf-8"))
+assert de["ok"] is False and any(x["path"] == ".git/info/exclude" for x in de["blocked"]), de
+ex_keep = open(os.path.join(p6e, ".git", "info", "exclude"), encoding="utf-8").read()
+assert "private.env" in ex_keep and "local-secrets/" in ex_keep, ex_keep
 print("AP6OK")
 PYAP6
   r6_py=$?
-  [ "$r6_run" = 1 ] && [ "$r6_py" = 0 ]; r6=$?
-  [ "$r6" = 0 ] || { echo "--ap6 failed: run=$r6_run py=$r6_py--"; cat "$AP_BASE/p6.err" 2>/dev/null; }
-  ok "只读目录优雅降级：无法创建软链时归入 blocked 退 1，无未捕获 Traceback" "$r6"
+  [ "$r6_run" = 1 ] && [ "$r6e_run" = 1 ] && [ "$r6_py" = 0 ]; r6=$?
+  [ "$r6" = 0 ] || { echo "--ap6 failed: run=$r6_run r6e=$r6e_run py=$r6_py--"; cat "$AP_BASE/p6.err" "$AP_BASE/p6e.err" 2>/dev/null; }
+  ok "只读与不可读安全防线：只读目录归入 blocked 退 1 无 Traceback；不可读 .git/info/exclude 拒绝覆写（原规则 private.env/local-secrets/ 完好保留）" "$r6"
 fi
+
+# 7. Codex 评审回归：仓内软链基目录拒绝写入防悬空；未设 FAC_ENGINES 且 PATH 无工人时不误报内置引擎；FAC_AVOID=eng@origin_host 按 origin 主机匹配
+P7="$AP_BASE/p7"; H7="$AP_BASE/h7"; P7S="$AP_BASE/p7_sym"
+mkdir -p "$H7/probe" "$H7/dispatch"
+ap_mkrepo "$P7"
+git -C "$P7" remote add origin "https://github.com/example-org/demo.git"
+printf 'node-a host node-a\n' > "$H7/places"
+printf '{"state":"ok","ts":1700000000,"facts":{"cli.codex":"yes","cli.zcode":"no"}}\n' > "$H7/probe/node-a"
+
+# 7a. 未设 FAC_ENGINES 且 PATH 无任何官方工人 CLI -> place_parity 必须为空（不误报 7 个未安装内置引擎）
+EMPTY_BIN="$AP_BASE/empty_bin"; mkdir -p "$EMPTY_BIN"
+for cmd in git python3; do
+  cpath="$(command -v "$cmd" 2>/dev/null || true)"
+  [ -n "$cpath" ] && ln -sf "$cpath" "$EMPTY_BIN/$cmd"
+done
+env -u FAC_ENGINES -u FAC_AVOID -u FAC_DISABLED_PLACES PATH="$EMPTY_BIN" FAC_HOME="$H7" \
+  FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+  python3 "$H/scripts/adopt.py" --root "$P7" --json > "$AP_BASE/p7_empty.json" 2> "$AP_BASE/p7.err"; r7_e=$?
+
+# 7b. FAC_AVOID=zcode@github.com 命中 origin host -> zcode 被排除；FAC_AVOID=zcode@other.invalid 不命中 -> zcode 仍报缺
+env -u FAC_DISABLED_PLACES FAC_ENGINES="codex zcode" FAC_AVOID="zcode@github.com" FAC_HOME="$H7" \
+  FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+  bash "$F" adopt --root "$P7" --json > "$AP_BASE/p7_match.json" 2>> "$AP_BASE/p7.err"; r7_m=$?
+env -u FAC_DISABLED_PLACES FAC_ENGINES="codex zcode" FAC_AVOID="zcode@other.invalid" FAC_HOME="$H7" \
+  FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+  bash "$F" adopt --root "$P7" --json > "$AP_BASE/p7_nomatch.json" 2>> "$AP_BASE/p7.err"; r7_nm=$?
+
+# 7c. 仓内软链基目录 .claude -> nested/claude：拒绝写入悬空相对软链并报 blocked 退 1
+ap_mkrepo "$P7S"
+mkdir -p "$P7S/nested/claude/skills"
+ln -s nested/claude "$P7S/.claude"
+ln -s "$P7S/.agents/skills/split-demo" "$P7S/nested/claude/skills/split-demo"
+FAC_HOME="$H7" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+  bash "$F" adopt --root "$P7S" --patch --json > "$AP_BASE/p7_sym.json" 2>> "$AP_BASE/p7.err"; r7_s=$?
+
+python3 - "$AP_BASE" "$P7S" <<'PYAP7'
+import json, os, sys
+base, p7s = sys.argv[1:3]
+de = json.load(open(os.path.join(base, "p7_empty.json"), encoding="utf-8"))
+assert de["place_parity"] == [], de["place_parity"]
+
+dm = json.load(open(os.path.join(base, "p7_match.json"), encoding="utf-8"))
+assert dm["place_parity"] == [], dm["place_parity"]
+
+dnm = json.load(open(os.path.join(base, "p7_nomatch.json"), encoding="utf-8"))
+assert len(dnm["place_parity"]) == 1 and dnm["place_parity"][0]["missing_engines"] == ["zcode"], dnm["place_parity"]
+assert "FAC_AVOID=<引擎>@" not in dnm["place_parity"][0]["suggestion"], dnm["place_parity"][0]["suggestion"]
+
+ds = json.load(open(os.path.join(base, "p7_sym.json"), encoding="utf-8"))
+assert ds["ok"] is False and any(x["path"] == ".claude" for x in ds["blocked"]), ds["blocked"]
+# 原有的工作绝对链接未被改写成悬空相对链接
+orig_link = os.path.join(p7s, "nested", "claude", "skills", "split-demo")
+assert os.path.islink(orig_link) and os.path.exists(orig_link), orig_link
+print("AP7OK")
+PYAP7
+r7_py=$?
+[ "$r7_e" = 0 ] && [ "$r7_m" = 0 ] && [ "$r7_nm" = 0 ] && [ "$r7_s" = 1 ] && [ "$r7_py" = 0 ]; r7=$?
+[ "$r7" = 0 ] || { echo "--ap7 failed: $r7_e/$r7_m/$r7_nm/$r7_s/$r7_py--"; cat "$AP_BASE/p7.err" 2>/dev/null; }
+ok "边界口径回归：未设 FAC_ENGINES 且无 CLI 时不误报内置引擎；FAC_AVOID=eng@origin_host 按 origin 主机匹配；仓内软链基目录拒绝写入防悬空软链" "$r7"
