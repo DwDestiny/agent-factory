@@ -764,6 +764,28 @@ def _valid_cooldown_until(engine, now):
     return until
 
 
+# cooldown/<eng> 的原因里哪些不是“免费额度限流”：免费日计数（free-streak/<eng>）只数真的限流，工人故障、手动冷却不数。
+# 按写方的格式认，不按裸子串认：
+#  - enginefault.record_failure 落盘是「<kind>：<详情>」（kind 取 enginefault.FAULT_KINDS 全集：下架/登录失效/上游故障/起不来/timeout_zero），
+#    只认这个前缀。接在更早那份原因后面的「<旧原因>；<kind>：<详情>」不由这里定：那时 until 取的是旧的那份，算不算早由旧原因记过了。
+#  - 其余几个标识按整词认（402、timeout、manual 前后不挨着字母数字）：裸子串会把详情里的时间戳（…1734983402）当成非额度，
+#    真的限流反而不计数。
+_FAULT_KIND_PREFIXES = tuple(k + "：" for k in enginefault.FAULT_KINDS)
+_NON_QUOTA_TOKEN_RE = re.compile(
+    r"(?i)(?<![0-9a-z_])(?:402|timeout|manual)(?![0-9a-z_])"
+    r"|engine[_-]fault|billing|wallet|payment[_\s]required|超时|手动"
+)
+
+
+def _cooldown_is_non_quota(reason):
+    """这份冷却的原因是不是工人故障/手动冷却（不是免费额度限流）。
+    落盘时（write_cooldown）和读到别人直接写的文件时（_sync_free_cooldown_streak）都走这一个判断，两条路口径一致。"""
+    s = (reason or "").strip()
+    if not s:
+        return False
+    return s.startswith(_FAULT_KIND_PREFIXES) or bool(_NON_QUOTA_TOKEN_RE.search(s))
+
+
 def _sync_free_cooldown_streak(engine, now=None):
     """免费引擎落盘 cooldown/<eng> 后，把 free-streak/<eng> 同步成 3 列并幂等计数：
     fac 直接写 cooldown、opencode-run.py 或 write_cooldown 写的都算；同一 until 重复读取绝不双计；
@@ -776,10 +798,7 @@ def _sync_free_cooldown_streak(engine, now=None):
         return 0
     if cost_of(engine) != "免费":
         return 0
-    _NON_QUOTA_MARKERS = ("上游故障", "engine_fault", "402", "billing", "wallet",
-                          "payment_required", "time" + "out", "超时", "手动", "manual")
-    rl = (reason or "").lower()
-    if any(m.lower() in rl for m in _NON_QUOTA_MARKERS):
+    if _cooldown_is_non_quota(reason):
         return _free_day_count(engine, now)
     day_now = _free_day_utc(now)
     with _free_day_lock(engine) as locked:
@@ -845,10 +864,12 @@ def _mark_free_day_until(engine, now, until):
 
 def write_cooldown(engine, until, reason="", count_free=True):
     until_i = int(until)
-    _atomic_write(cooldown_path(engine), "%d %s\n" % (until_i, _cool_reason(reason)))
+    why = _cool_reason(reason)
+    _atomic_write(cooldown_path(engine), "%d %s\n" % (until_i, why))
     if cost_of(engine) == "免费":
         now = time.time()
-        if count_free:
+        # 原因是工人故障/手动冷却的也不数（和 _sync_free_cooldown_streak 同一判断）：只记 last_until，防止之后读到这份文件时当成新限流
+        if count_free and not _cooldown_is_non_quota(why):
             _bump_free_day_count(engine, now, until_i)
         else:
             _mark_free_day_until(engine, now, until_i)
@@ -3187,7 +3208,7 @@ def main(argv):
         _print_msg(res.get("stderr"))
         if not res.get("engine"):
             if not list_engines():
-                print("没有可选的工人。装一家，或看 scripts/engines/README.md", file=sys.stderr)
+                print("没有可选的工人。装一家，或看 {}".format(os.path.join(HERE, "engines", "README.md")), file=sys.stderr)
             return 2
         print(res["note"])
         return 0
