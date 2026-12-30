@@ -789,7 +789,7 @@ ok "#165 返工 F2：自动重派后第二轮 rc=0 没提交、HEAD 仍是 WIP �
 #      finalize_finished 补写 rc 和 ENV 结果表（source=factory）、收出 inflight；还在跑、没超时的不碰
 #      （负向核对：finalize_finished 里去掉 ci_stuck_closing 那一行，dead/over 的 rc 和 ENV 表不出现，红）
 cist_out="$(FAC_CI_STUCK_TIMEOUT_S=1 python3 - "$H" "$PWD" <<'PYCS'
-import os, sys, time, subprocess, json
+import io, os, sys, time, subprocess, json
 sys.path.insert(0, sys.argv[1] + "/scripts"); import pump, placing
 CI_PLACEHOLDER = "CI：本轮运行中，结果尚未写出。"
 root = sys.argv[2]; fd = os.path.join(root, "_tmp", "factory")
@@ -805,7 +805,9 @@ def mk(job, started, live):
 kids = {}
 jobs = [mk("cist-dead-ci", time.time(), False), mk("cist-over-ci", time.time() - 5, True), mk("cist-live-ci", time.time(), True)]
 st = {"inflight": dict(jobs), "events": []}
+real, sys.stdout = sys.stdout, io.StringIO()   # 泵自己的“收：…”打印不进命令替换
 pump.finalize_finished(root, st, kids, False)
+sys.stdout = real
 res = {}
 for j, info in jobs:
     out = os.path.join(fd, j, "out-ci")
@@ -827,7 +829,7 @@ ok "新13 CI 悬置收口：没 rc、只有占位行的 -ci 活，进程没了�
 #      轮次对不上的 verdict、什么都没有的：不写、不改判，照旧空输出拦截（ENV 重跑/BLOCKED）；只有 notes.md 的只留摘要不改判
 #      （负向核对：finalize_one 里去掉 blank_stdout_rescue 改判那几行，pbrs 的状态回到 BLOCKED，红）
 pbrs_out="$(python3 - "$H" "$PWD" <<'PYBR'
-import os, sys, time, json
+import io, os, sys, time, json
 sys.path.insert(0, sys.argv[1] + "/scripts"); import pump
 BLANK_RESCUE_MARK = "【收口兜底】原 stdout 为空，已保留本轮已落盘结论/笔记"
 root = sys.argv[2]; fd = os.path.join(root, "_tmp", "factory"); os.makedirs(os.path.join(root, ".factory", "pump"), exist_ok=True)
@@ -850,10 +852,12 @@ jobs = [mk("pbrs-审查", {"result.json": form_bad}),
 res = {}
 for job, info in jobs:
     st = {"inflight": {job: dict(info)}, "events": []}
+    real, sys.stdout = sys.stdout, io.StringIO()   # 泵自己的“收：…”打印不进命令替换
     try:
         pump.finalize_one(root, st, job, {}, step_mode=True)
     except pump.Wake:
         pass
+    sys.stdout = real
     x = ((st.get("checks") or {}).get(job[:-3]) or {}).get("steps", {}).get("审查") or {}
     sp = os.path.join(fd, job, "out-zcode", "stdout.txt")
     body = open(sp).read()
