@@ -230,9 +230,27 @@ m2="$(jget "$T/a4.1" M2)"; has "$m2" 'failed' && has "$m2" '一家都没有'; b=
 [ $a = 1 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a4 none a=$a--"; cat "$T/a4.1"; cat "$T/a4.1" | head -30; }
 ok "A4 一家都没有：停在 M2，说得清“一家都没有”" $r
 # v016 试跑运行时 T09：一家都没有时 M2 的提示说真路径——工人脚本目录是这次用的 FAC_HOME/engines（不写死 ~/.config/factory/engines/），
-#     装法指向仓库 scripts/engines/README.md 的绝对路径；fac start --json 的输出和直接调 check_m2(cache_only=True) 两处都核。
-#     （负向核对：start.py 提示改回写死的 ~/.config/factory/engines/ 和相对路径 scripts/engines/README.md，rdh 变 False，红）
-has "$m2" 'h4empty/engines 没有脚本' && ! has "$m2" '~/.config/factory'; rdh_b=$?
+#     装法指向仓库 scripts/engines/README.md 的绝对路径；真跑的 fac start --json（真核那条路，核 detail 和 todo）和直接调 check_m2(cache_only=True)
+#     两条路各核一遍。（负向核对：start.py 真核那条路的说明去掉 README、或改回写死的 ~/.config/factory/engines/，rlh 变 False，红；
+#     cache_only 那条改坏，rdh 变 False，红）
+rlh="$(python3 - "$T/a4.1" "$T/h4empty" "$H" <<'PYVLH'
+import json, os, re, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("rlh badjson"); sys.exit(0)
+step = [x for x in d.get("steps", []) if x.get("id") == "M2"]
+if not step:
+    print("rlh missing"); sys.exit(0)
+blob = " ".join(str(step[0].get(k) or "") for k in ("detail", "todo"))
+hit = re.search(r"/\S*/engines/README\.md", blob)
+p = hit.group(0) if hit else ""
+print("rlh", os.path.join(sys.argv[2], "engines") in blob,
+      bool(p) and os.path.isabs(p) and os.path.realpath(p) == os.path.realpath(os.path.join(sys.argv[3], "scripts", "engines", "README.md")),
+      "~/.config/factory" not in blob)
+PYVLH
+)"; rlh_a=$?
+has "$rlh" 'rlh True True True'; rlh_b=$?
 rdh="$(env -u FAC_INTERNAL FAC_HOME="$T/h4empty2" FAC_ENGINES=none python3 - "$H" "$PWD" <<'PYVHH'
 import os, sys
 sys.path.insert(0, sys.argv[1] + "/scripts"); import start
@@ -242,8 +260,8 @@ print("rdh", os.path.join(os.environ["FAC_HOME"], "engines") in det, readme in d
 PYVHH
 )"; rdh_a=$?
 has "$rdh" 'rdh True True True'; rdh_c=$?
-[ "$rdh_a$rdh_b$rdh_c" = 000 ] || { echo "--v016 m2 hint a=$rdh_a b=$rdh_b c=$rdh_c--"; echo "$rdh"; echo "$m2"; }
-ok "v016 T09 一家都没有的 M2 提示说真路径：工人脚本目录是这次用的 FAC_HOME/engines，装法指向仓库 scripts/engines/README.md 的绝对路径（fac start --json 与 check_m2 两处）" $(( rdh_a | rdh_b | rdh_c ))
+[ "$rlh_a$rlh_b$rdh_a$rdh_c" = 0000 ] || { echo "--v016 m2 hint real_a=$rlh_a real_b=$rlh_b a=$rdh_a c=$rdh_c--"; echo "$rlh"; echo "$rdh"; echo "$m2"; }
+ok "v016 T09 一家都没有的 M2 提示说真路径：工人脚本目录是这次用的 FAC_HOME/engines，装法指向仓库 scripts/engines/README.md 的绝对路径（真跑 fac start --json 与 check_m2(cache_only) 两条路）" $(( rlh_a | rlh_b | rdh_a | rdh_c ))
 mkdir -p "$T/h4b/engines"; cat > "$T/h4b/engines/bad" <<'E'
 #!/usr/bin/env bash
 echo '未登录，请先登录' >&2; echo 1 > "$3/rc"; exit 1
