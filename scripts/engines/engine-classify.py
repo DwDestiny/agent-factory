@@ -251,6 +251,16 @@ _STREAM_COMPLETION_RE = re.compile(
     r"已(?:修复|修完|修好|改好|更新|解决|验证|补齐|覆盖)|改好了|"
     r"all\s+tests?\s+passed|tests?\s+passed|总结|判据)"
 )
+# 汇报句词表只有这一份，各处判断都从这里取，别再各自拼一套（拼法差一个，同一行字在两处结论就相反）：
+#   _REPORT_ANY_RES     行里任意位置命中就算汇报
+#   _REPORT_START_RES   只认行首（“Fixed …”“Summary:”这类报告开头的句式，词在句中不算）
+#   _REPORT_LOOSE_RES   只有 _line_is_report(loose=True) 用：最宽，行首词表放宽到任意位置，再多认句中的 done 类分词
+_REPORT_ANY_RES = (_STREAM_COMPLETION_RE, _CJK_REPORT_RE, _EN_COMPLETION_RE, _REPORT_VERB_RE)
+_REPORT_START_RES = (_EN_REPORT_START_RE,)
+_REPORT_LOOSE_RES = (_EN_POSTFIX_DONE_RE,)
+_PROGRESS_ONLY_RE = re.compile(r"(?i)(?:tests?\s+passed|测试通过|全部(?:测试)?通过|测试(?:全过|全绿))[。.!！]?")
+_COUNTED_DONE_RE = re.compile(r"\b\d+\s+(?:tests?\s+)?(?:passed|succeeded)\b", re.I)
+_RECEIPT_HEAD_RE = re.compile(r"^\s*(?:VERIFIED|PASS)\b")
 _ERR_START_RE = re.compile(
     r"(?i)^\s*(?:"
     r"(?:[A-Za-z_][\w.]*\.)?[A-Za-z_]\w*(?:Error|Exception|Fault)\b"
@@ -406,19 +416,34 @@ def _outer_without_spans(text):
     return _mask_spans(text, [x for x in spans if _dict_has_billing(x[2], has_402_header=True)])
 
 
+def _line_is_report(s, loose=False):
+    """这一行是不是工人汇报句。s 先 strip 过。
+    缺省：_REPORT_ANY_RES 在行里任意位置命中，或 _REPORT_START_RES 在行首命中。
+    loose=True：行首词表放宽到任意位置，再加 _REPORT_LOOSE_RES（_line_has_report_verb 用，最宽）。"""
+    if any(r.search(s) for r in _REPORT_ANY_RES):
+        return True
+    if any((r.search(s) if loose else r.match(s)) for r in _REPORT_START_RES):
+        return True
+    return loose and any(r.search(s) for r in _REPORT_LOOSE_RES)
+
+
 def _is_progress_only_line(line):
+    """进度句：整行只有一句不带数、不带对象的“tests passed / 测试通过”。
+    进度句和完工句的分界（rc=0 严格模式 _exception_blocking_line 按这个分）：
+      进度句 = 整行就是 _PROGRESS_ONLY_RE，没有件数、没有 VERIFIED/PASS 回执头 —— 测试跑了一轮不等于活干完了，后面的 402 照算上游故障；
+      完工句 = 带件数（10 passed / 10 tests passed / 3 succeeded）、all tests passed、VERIFIED/PASS 回执头，或词表里的汇报句 —— 工人交了完工的话。
+    为什么带不带数字结论相反：模式 3 的老契约是“tests passed/进度句 + HTTP 402 仍判上游故障”（自检 f1tests402），
+    新契约是“rc=0 + 10 passed/all tests passed/VERIFIED/PASS + 402 判 other”（试跑里 CLI 退 0 还报 402 的真完工不该冷却这家）。
+    两条都要，只能按“有没有件数/回执头”分。"""
     s = (line or "").strip()
-    return bool(s and re.fullmatch(
-        r"(?i)(?:tests?\s+passed|测试通过|全部(?:测试)?通过|测试(?:全过|全绿))[。.!！]?", s))
+    return bool(s and _PROGRESS_ONLY_RE.fullmatch(s))
 
 
 def _is_report_colon_line(line):
     s = (line or "").strip()
     if not s or not s.endswith((":", "：")):
         return False
-    return bool(_STREAM_COMPLETION_RE.search(s) or _CJK_REPORT_RE.search(s)
-                or _EN_COMPLETION_RE.search(s) or _EN_REPORT_START_RE.match(s)
-                or _REPORT_VERB_RE.search(s))
+    return _line_is_report(s)
 
 
 def _is_direct_report_line(line):
@@ -431,11 +456,7 @@ def _is_direct_report_line(line):
         return True
     if _is_progress_only_line(s):
         return False
-    if _CJK_REPORT_RE.search(s) or _EN_COMPLETION_RE.search(s):
-        return True
-    if _EN_REPORT_START_RE.match(s) or _REPORT_VERB_RE.search(s):
-        return True
-    return False
+    return _line_is_report(s)
 
 
 def _line_has_report_verb(line):
@@ -444,12 +465,13 @@ def _line_has_report_verb(line):
         return False
     if re.search(r"错误示例|错误例子", s):
         return True
-    return bool(_CJK_REPORT_RE.search(s) or _STREAM_COMPLETION_RE.search(s)
-                or _EN_COMPLETION_RE.search(s) or _EN_REPORT_START_RE.search(s)
-                or _EN_POSTFIX_DONE_RE.search(s) or _REPORT_VERB_RE.search(s))
+    return _line_is_report(s, loose=True)
 
 
 def _exception_blocking_line(line):
+    """模式 3（FAC_CLASSIFY_RC=0）里，这一行是工人的汇报/完工句就不按上游故障拦。
+    取舍：完工句在整份流里任何位置出现都算——CLI 退 0 说明工人自己收了尾，此后流里再有 402（比如最后一次请求）不冷却这家，
+    判 other；同样的文字在 rc≠0 下不走这条，照判上游故障。认的是“退 0 + 有完工的话”，不按完工句在 402 前后分。"""
     s = (line or "").strip()
     if not s:
         return False
@@ -459,7 +481,9 @@ def _exception_blocking_line(line):
         return False
     if re.search(r"错误示例|错误例子", s):
         return True
-    if _CJK_REPORT_RE.search(s) or _EN_REPORT_START_RE.match(s) or _REPORT_VERB_RE.search(s):
+    if _line_is_report(s):
+        return True
+    if _COUNTED_DONE_RE.search(s) or _RECEIPT_HEAD_RE.match(s):
         return True
     if ((_is_valid_json_header(s) or _ERR_START_RE.search(_LOG_PREFIX_RE.sub("", s).lstrip()))
             and _line_has_report_verb(s)):
@@ -486,9 +510,7 @@ def _prev_nonempty_line(lines, idx):
 
 def _is_report_context_line(line):
     line = (line or "").strip()
-    return bool(line and (_STREAM_COMPLETION_RE.search(line) or _CJK_REPORT_RE.search(line)
-                          or _EN_COMPLETION_RE.search(line) or _EN_REPORT_START_RE.match(line)
-                          or _is_report_colon_line(line) or _REPORT_VERB_RE.search(line)))
+    return bool(line and _line_is_report(line))
 
 
 def _prev_is_report_colon(lines, idx):
@@ -796,8 +818,14 @@ def main():
     text = "\n".join(streams)
     state = {}
     if len(sys.argv) > 3:
-        try: state = json.load(open(sys.argv[3], encoding="utf-8"))
-        except (OSError, ValueError): state = {}
+        try:
+            with open(sys.argv[3], encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            state = {}
+        # 状态文件坏了不是工人的错，也不是上游故障：list/null/数字、坏 JSON 一律当没给，照常按流判，不崩
+        if not isinstance(state, dict):
+            state = {}
     low = text.lower()
     scrub = _scrub_paths(low)
     quota_text = "\n".join(_quota_text(s) for s in streams)
