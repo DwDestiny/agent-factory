@@ -2,7 +2,8 @@
 # agent-factory 项目入队硬检查（.factory/brief-check.sh）
 # 拦截本仓历史高频返工项：判据缺箭头、判据依赖“作者报告”、判据用远端无分支的 origin/<branch> 两点 diff、改主桶文稿未写 gates_hard 复验、
 # 判据里 --only 引用了不存在的自检节名（新35）；判据节别名、→ 两侧空格容错与空判据拦截与 scripts/forms.py 同口径（新18/41/45）；
-# 判据调本仓脚本的样子和真实 CLI 对不上（新92）；时限不够跑点名的长自检节（新78）；发版活正文点名不存在的仓内路径（新68）；主桶余量不足只提醒不拦（新26）。
+# 判据调本仓脚本的样子和真实 CLI 对不上（新92）；时限不够跑点名的长自检节（新78）；发版活正文点名不存在的仓内路径（新68）；主桶余量不足只提醒不拦（新26）；
+# 发版/体验文档活正文引用的提交不在目标工作树 HEAD 祖先链里（新115）；主桶余量 < 500 B 提醒先做零信息损失精简（新113）；地盘点名自检节脚本提醒实测校准估时（新97）。
 set -eu
 brief="${1:-}"
 role="${3:-${FAC_ROLE:-}}"
@@ -59,6 +60,7 @@ def _territory_buckets(territory):
 # 解析头部 地盘：
 territory = ""
 limit_min = None   # 头部 时限：<N> 分钟（新78 用）
+named_tree = ""    # 头部 工作树：<路径>（新115 用：引用的提交在这棵树里核）
 for line in text.splitlines():
     s = line.strip()
     if not s:
@@ -68,6 +70,8 @@ for line in text.splitlines():
         limit_min = float(mlim.group(1))
     if s.startswith("地盘：") or s.startswith("地盘:"):
         territory = s.split("：", 1)[-1] if "：" in s else s.split(":", 1)[-1]
+    if s.startswith("工作树：") or s.startswith("工作树:"):
+        named_tree = (s.split("：", 1)[-1] if "：" in s else s.split(":", 1)[-1]).strip().strip("\"'` ")
 
 # 切出判据节：与 forms.py 同口径（## 判据 / 完成判据 / 验收判据 / 完成/验收判据，以及
 # ## 验收标准 / ## 完成标准 / ## 交付标准，带括号/冒号/说明后缀都认；到下一个 ^## 标题为止；跳过围栏代码块）。
@@ -340,7 +344,39 @@ if crit_body:
         spans = "\n".join(m.group(1) for m in re.finditer(r"`([^`\n]+)`", prose))
         ghost_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts/[A-Za-z0-9_/*?\[\]-]+\.(?:sh|py)|\.agents/skills/[A-Za-z0-9_./*?\[\]-]+))")
         check_paths(spans, ghost_re, "发版活正文（反引号里）点名的仓库路径不存在")
-    # 新26：地盘动主桶而主桶余量不足 500 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据
+    # 新115：发版/体验文档活（地盘含 CHANGELOG.md 或 .factory/trial/）正文（围栏代码块外）写了「提交 <sha>」或「commit <sha>」：
+    # 引用的提交必须在目标工作树的 HEAD 祖先链里，任一不在就硬拦——文档写「已修」而分支里还没合进那次提交，多半是切片没合就先写了说明。
+    # 目标工作树和 pump._brief_tree_root 同口径：头部 工作树： 点名的树（相对项目根或绝对路径）在且有 .git 就用它，没点名或树不在看当前仓库根。
+    # 查不出算拦（拦截类缺省）：提交不存在、不是 git 仓库、git 起不来都退非 0，回执里写明是哪一种。
+    if "CHANGELOG.md" in territory or ".factory/trial" in territory:
+        tree = root
+        p = named_tree if os.path.isabs(named_tree) else os.path.join(root, named_tree)
+        if named_tree and os.path.exists(os.path.join(p, ".git")):
+            tree = os.path.realpath(p)
+        prose = "\n".join(l for l, fenced in zip(lines, fence_of) if not fenced)
+        sha_re = re.compile(r"(?:提交|commit)[：:\s`]*([0-9a-f]{7,40})(?![0-9a-fA-F])")
+        bad = []
+        for sha in dict.fromkeys(m.group(1) for m in sha_re.finditer(prose)):
+            try:
+                pr = subprocess.run(["git", "-C", tree, "merge-base", "--is-ancestor", sha, "HEAD"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+                rc, err = pr.returncode, (pr.stderr or "").strip()
+            except (OSError, subprocess.SubprocessError, ValueError) as e:
+                rc, err = 128, str(e)
+            if rc == 0:
+                continue
+            if rc == 1:
+                why = "不在 HEAD 祖先链里（还没合入）"
+            elif "Not a valid object name" in err or "Not a valid commit name" in err or "bad revision" in err or "unknown revision" in err:
+                why = "这个仓库里没有这个提交"
+            else:
+                why = "核验没跑成（%s）" % ((err.splitlines() or ["git 退 %d" % rc])[-1][:160])
+            bad.append("%s：%s" % (sha, why))
+        if bad:
+            errs.append("发版/体验文档活正文引用的提交在目标工作树 {} 里核不过（git merge-base --is-ancestor <提交> HEAD）：{}。"
+                        "先合入依赖提交或变基到含该提交的基线再入队；判据里加一条 git merge-base --is-ancestor <提交> HEAD 核验".format(tree, "；".join(bad)))
+    # 新26/新113：地盘动主桶而主桶余量不足 500 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据。
+    # 新113：回执写明当前字节数与余量，先做零信息损失精简或把示例挪到 assets/examples/，别靠调额度
     touches_main, _touches_plan = _territory_buckets(territory)
     if touches_main:
         bskip = re.compile(r"/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$")
@@ -352,7 +388,7 @@ if crit_body:
         total = sum(os.path.getsize(x) for x in bfiles if os.path.isfile(x))
         left = 38000 - total
         if left < 500:
-            warns.append("主桶文字（SKILL.md + references/ + assets/templates/）现在 %d / 38000 字节，只剩 %d B，这份任务书的地盘又动了它：先删后加、别调额度，改完跑 --only gates_hard" % (total, max(0, left)))
+            warns.append("主桶文字（SKILL.md + references/ + assets/templates/）现在 %d / 38000 字节，只剩 %d B（不足 500 B），这份任务书的地盘又动了它：先做零信息损失精简（先删后加），或把示例挪到 assets/examples/；别调额度，改完跑 --only gates_hard" % (total, max(0, left)))
     # 新26（plan 桶）：地盘动 plan 桶而 plan 桶余量不足 500 B：只提醒不拦。算法和 text.sh 同一份数据
     _touches_main, touches_plan = _territory_buckets(territory)
     if touches_plan:
@@ -471,6 +507,20 @@ def nonstandard_side_files():
 side_files = nonstandard_side_files()
 if side_files and not any(w in text for w in scan_words):
     warns.append("正文要在共享目录新增非标准旁支文件 %s：先写清谁还扫/扫描方、哪些要排除和兼容口径（巡园新96）" % "、".join(side_files[:3]))
+# 新97：地盘点名自检节脚本（scripts/selfcheck/*.sh；分片表件 common.sh、partition.py 不算）：只提醒不拦——
+# 新节或扩写先实测耗时，再同步校准 common.sh 分片表估时；验收按估时留预算，估时偏低整节会超时、A1 白跑
+sc_secs = []
+for tok in territory_tokens():
+    while tok.startswith("./"):
+        tok = tok[2:]
+    rest = tok[len("scripts/selfcheck/"):] if tok.startswith("scripts/selfcheck/") else ("" if tok == "scripts/selfcheck" else None)
+    if rest is None or rest == "common.sh" or rest == "partition.py" or ("/" in rest and "*" not in rest):
+        continue
+    if rest == "" or rest.endswith(".sh") or "*" in rest:
+        if tok not in sc_secs:
+            sc_secs.append(tok)
+if sc_secs:
+    warns.append("地盘点名了自检节脚本 %s：新增或扩写自检节先实测耗时，再同步校准 scripts/selfcheck/common.sh 分片表估时，免得验收 A1 按偏低估时留预算、整节跑到超时" % "、".join(sc_secs[:4]))
 # 新92：拆活硬闸行数上限以 scripts/flow.py 的 DEFAULT_SPLIT_MAX_LINES 为准；正文写旧值（常见 ≤800 行/800 行上限）提醒对照真实常量
 split_max = 600
 try:
