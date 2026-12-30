@@ -2153,6 +2153,209 @@ PYNDP
 nd_probe=$?
 ok "#225 PROBE_SH 记录 node_ver（假 node 输出 v24.3.0）；PATH 里没有 node 时 node_ver 为空且探测照常成功不报错" $nd_probe
 
+# ── 远程依赖准备 PATH 对齐 fac_path cli：非交互 SSH 受限 PATH（不含 ~/.local/bin 与 FAC_TOOLS_DIR/*/bin）下识别 ~/.local/bin/npm、FAC_TOOLS_DIR/*/bin/pnpm 与 ~/.local/bin/node ──
+DP="$T/depspath"; DPH="$DP/rhome"; DPB="$DP/bin"; DPSYS="$DP/sysbin"
+mkdir -p "$DP/proj/subpkg" "$DP/proj/subpnpm" "$DPH/rh/.local/bin" "$DPH/rh/fac/tools/pnpm/bin" "$DPH/rh/random-bin" "$DPB" "$DPSYS"
+# 构造纯净受限系统 PATH（模拟非交互 SSH 的 /usr/bin:/bin，刻意不含 node/npm/pnpm/yarn）
+for dp_c in bash sh base64 git git-upload-pack git-receive-pack grep sed awk cat mkdir mv rm cp ln chmod dirname basename tr head tail readlink flock shasum python3 date env wc touch find; do
+  dp_p="$(command -v "$dp_c" 2>/dev/null || :)"
+  [ -n "$dp_p" ] && ln -sf "$dp_p" "$DPSYS/$dp_c"
+done
+cat > "$DPB/ssh" <<'PYDPSSH'
+#!/usr/bin/env python3
+import os, sys, subprocess, shutil
+REAL_BASH = shutil.which('bash') or '/bin/bash'
+args = sys.argv[1:]
+if '-G' in args:
+    print('controlpath none'); sys.exit(0)
+if '-O' in args:
+    sys.exit(0)
+takes = {'-o','-p','-l','-i','-F','-S','-L','-R','-D','-J','-W','-b','-c','-m','-E','-e','-I','-Q','-w'}
+i = 0; host = None; no_stdin = False
+while i < len(args):
+    a = args[i]
+    if a == '-n':
+        no_stdin = True; i += 1; continue
+    if a in takes:
+        i += 2; continue
+    if a.startswith('-'):
+        i += 1; continue
+    host = a; i += 1; break
+cmd = args[i:]
+home = os.path.join(os.environ['DP_HOME'], host)
+os.makedirs(home, exist_ok=True)
+env = dict(os.environ)
+env['HOME'] = home
+if 'DP_REMOTE_PATH' in os.environ:
+    env['PATH'] = os.environ['DP_REMOTE_PATH']
+else:
+    env['PATH'] = os.environ['DP_SYSBIN']   # 严格受限 PATH：不含 ~/.local/bin 也不含 FAC_TOOLS_DIR/*/bin
+if not cmd:
+    sys.exit(0)
+si = subprocess.DEVNULL if no_stdin else None
+if len(cmd) == 1:
+    r = subprocess.run([REAL_BASH, '-c', cmd[0]], cwd=home, env=env, stdin=si)
+else:
+    r = subprocess.run(cmd, cwd=home, env=env, stdin=si)
+sys.exit(r.returncode)
+PYDPSSH
+cp "$RR/bin/rsync" "$DPB/rsync"
+chmod +x "$DPB/ssh" "$DPB/rsync"
+git init -q -b main "$DP/proj"; git -C "$DP/proj" config user.name t; git -C "$DP/proj" config user.email t@e
+printf '_tmp/\n' > "$DP/proj/.gitignore"
+printf '{"name":"subpkg"}\n' > "$DP/proj/subpkg/package.json"
+printf '{"lockfileVersion":3,"fixture":"dp-local-npm"}\n' > "$DP/proj/subpkg/package-lock.json"
+printf '{"name":"subpnpm"}\n' > "$DP/proj/subpnpm/package.json"
+printf 'lockfileVersion: 9.0\n# dp-tools-pnpm\n' > "$DP/proj/subpnpm/pnpm-lock.yaml"
+git -C "$DP/proj" add -A; git -C "$DP/proj" commit -qm dpinit
+DPWT="$DP/proj/_tmp/wt-dp"; git -C "$DP/proj" worktree add -q -b dpw "$DPWT"
+mkdir -p "$DP/proj/_tmp/factory/dpj/out-zcode"
+printf '# 任务\n资源：cpu=0.5 mem=1。\n' > "$DP/proj/_tmp/factory/dpj/brief.md"
+printf '#!/bin/sh\nexit 0\n' > "$DPH/rh/.local/bin/zcode"; chmod +x "$DPH/rh/.local/bin/zcode"
+cat > "$DPH/rh/.local/bin/npm" <<'EDPNPM'
+#!/usr/bin/env bash
+[ "${1:-}" = ci ] || exit 1
+mkdir -p node_modules/from_local_bin && printf 'local-npm-ok\n' > node_modules/from_local_bin/ok
+exit 0
+EDPNPM
+cat > "$DPH/rh/fac/tools/pnpm/bin/pnpm" <<'EDPPNPM'
+#!/usr/bin/env bash
+[ "${1:-}" = install ] || exit 1
+mkdir -p node_modules/from_tools_dir && printf 'tools-pnpm-ok\n' > node_modules/from_tools_dir/ok
+exit 0
+EDPPNPM
+printf '#!/bin/sh\necho v98.5.0\n' > "$DPH/rh/.local/bin/node"
+chmod +x "$DPH/rh/.local/bin/npm" "$DPH/rh/fac/tools/pnpm/bin/pnpm" "$DPH/rh/.local/bin/node"
+DP_ENV() { local act="$1"; shift; env PATH="$DPB:$PATH" DP_HOME="$DPH" RR_HOME="$DPH" DP_SYSBIN="$DPSYS" FAC_HOST=rh FAC_JOB=dpj FAC_ENGINE=zcode FAC_ROLE=审查 FAC_WORKTREE="$DPWT" FAC_BRIEF="$DP/proj/_tmp/factory/dpj/brief.md" FAC_OUT="$DP/proj/_tmp/factory/dpj/out-zcode" FAC_TMO=60 FAC_BASE=main FAC_PROJECT_ROOT="$DP/proj" FAC_PROJECT=dpproj FAC_ENGINE_SCRIPT="$RR/eng" "$@" bash "$H/scripts/drivers/remote.sh" "$act"; }
+DP_ENV push FAC_REMOTE_DEPS=off > "$T/dppush" 2>&1; dp_push=$?
+rm -rf "$DPH/rh/fac/work/dpj"; git clone -q "$DPH/rh/fac/dpproj.git" "$DPH/rh/fac/work/dpj" -b dpw 2>/dev/null
+# 正向 1：受限 PATH 下 deps_script_body 自动识别 ~/.local/bin/npm（含 kit/fac-path.sh 路径）并构建子目录共享缓存，不再误报“远程没有 npm”/exit 4
+DP_ENV prepare FAC_REMOTE_DEPS=node:subpkg/package-lock.json > "$T/dpprep1" 2>&1; dp_p1=$?
+[ "$dp_p1" = 0 ] && [ -L "$DPH/rh/fac/work/dpj/subpkg/node_modules" ] && grep -qx 'local-npm-ok' "$DPH/rh/fac/work/dpj/subpkg/node_modules/from_local_bin/ok" 2>/dev/null && ! grep -q '远程没有 npm' "$T/dpprep1"; dp_a=$?
+# 正向 2：受限 PATH 下 deps_script_body 自动识别 FAC_TOOLS_DIR/*/bin/pnpm 并构建子目录共享缓存
+DP_ENV prepare FAC_REMOTE_DEPS=node:subpnpm/pnpm-lock.yaml > "$T/dpprep2" 2>&1; dp_p2=$?
+[ "$dp_p2" = 0 ] && [ -L "$DPH/rh/fac/work/dpj/subpnpm/node_modules" ] && grep -qx 'tools-pnpm-ok' "$DPH/rh/fac/work/dpj/subpnpm/node_modules/from_tools_dir/ok" 2>/dev/null && ! grep -q '远程没有 pnpm' "$T/dpprep2"; dp_b=$?
+# 正向 3：受限 PATH 下 remote_node_select 同样识别 ~/.local/bin/node（v98.5.0）并写入 node-bin
+DP_ENV prepare FAC_NODE_MIN=98 FAC_REMOTE_DEPS=off > "$T/dpprep3" 2>&1; dp_p3=$?
+[ "$dp_p3" = 0 ] && [ "$(cat "$DPH/rh/fac/out/dpj/node-bin" 2>/dev/null)" = "$DPH/rh/.local/bin" ]; dp_c=$?
+# 负向 4：npm 放在越权随机目录（不在 ~/.local/bin 也不在 FAC_TOOLS_DIR/*/bin）时严格不放开，缓存未命中按缺必填子目录依赖退出非 0
+mv "$DPH/rh/.local/bin/npm" "$DPH/rh/random-bin/npm"
+printf '{"lockfileVersion":3,"fixture":"dp-local-npm-miss"}\n' > "$DPWT/subpkg/package-lock.json"
+DP_ENV prepare FAC_REMOTE_DEPS=node:subpkg/package-lock.json > "$T/dpprep4" 2>&1; dp_p4=$?
+[ "$dp_p4" != 0 ] && grep -q '远程没有 npm' "$T/dpprep4" && grep -q '缺少必填子目录依赖缓存' "$T/dpprep4"; dp_d=$?
+[ "$dp_push$dp_a$dp_b$dp_c$dp_d" = 00000 ]; dp_r=$?
+[ "$dp_r" = 0 ] || { echo "--dp push=$dp_push p=$dp_p1/$dp_p2/$dp_p3/$dp_p4 abcd=$dp_a$dp_b$dp_c$dp_d--"; tail -8 "$T/dppush" "$T/dpprep1" "$T/dpprep2" "$T/dpprep3" "$T/dpprep4" 2>/dev/null; }
+ok "远程依赖准备 PATH 对齐 fac_path cli：受限 PATH 下识别 ~/.local/bin/npm、FAC_TOOLS_DIR/*/bin/pnpm 与 ~/.local/bin/node 不再误报“远程没有 npm”/exit 4；未授权随机目录严格不放开" "$dp_r"
+
+# ── 纵深防御：远端 FAC_TOOLS_DIR 为相对路径、/、家目录或含 .. 段时不放开；相对 PATH 节点不选、空 PATH 兜底拼接无尾冒号 ──
+dd_r=0
+DD_REMOTE="$DPH/rh"
+DD_DECODE="$T/dddecode"
+cat > "$DD_REMOTE/.local/bin/node" <<'EDDNODE'
+#!/bin/sh
+printf '%s\n' "$PATH" > "$HOME/node-path.log"
+echo v98.5.0
+EDDNODE
+chmod +x "$DD_REMOTE/.local/bin/node"
+# 空 PATH 下 remote_node_select 仍要跑 head/tr/mkdir/mv 等命令：把这些命令软链进 ~/.local/bin，让兜底只靠 ~/.local/bin
+for dd_f in "$DPSYS"/*; do
+  [ -e "$dd_f" ] || continue
+  dd_b="${dd_f##*/}"
+  [ -e "$DD_REMOTE/.local/bin/$dd_b" ] || [ -L "$DD_REMOTE/.local/bin/$dd_b" ] || ln -s "$dd_f" "$DD_REMOTE/.local/bin/$dd_b"
+done
+mkdir -p "$DD_REMOTE/reltools/bin" "$DD_REMOTE/relonly" "$DPH/evil/bin" "$DD_REMOTE/hometool/bin" "$DD_REMOTE/emptytools"
+cat > "$DD_REMOTE/reltools/bin/node" <<'EDDREL'
+#!/bin/sh
+printf 'ran\n' > "$HOME/rel-node-ran"
+echo v99.0.0
+EDDREL
+cat > "$DD_REMOTE/relonly/node" <<'EDDRELO'
+#!/bin/sh
+printf 'ran\n' > "$HOME/relonly-node-ran"
+echo v99.0.0
+EDDRELO
+cat > "$DPH/evil/bin/node" <<'EDDEVL'
+#!/bin/sh
+printf 'ran\n' > "$HOME/evil-node-ran"
+echo v99.0.0
+EDDEVL
+cat > "$DD_REMOTE/hometool/bin/node" <<'EDDHOM'
+#!/bin/sh
+printf 'ran\n' > "$HOME/home-node-ran"
+echo v99.0.0
+EDDHOM
+chmod +x "$DD_REMOTE/reltools/bin/node" "$DD_REMOTE/relonly/node" "$DPH/evil/bin/node" "$DD_REMOTE/hometool/bin/node"
+# FAC_ENGINE 换一个凑不出 kit 的名字，逼 remote_node_select 走 else 兜底分支；prepare 后续探测失败不影响已写出的 node-bin
+dd_prep() { local tag="$1"; shift; rm -f "$DD_REMOTE/fac/out/dpj/node-bin" "$DD_REMOTE/node-path.log" "$DD_REMOTE/home-node-ran"; DP_ENV prepare FAC_NODE_MIN=98 FAC_REMOTE_DEPS=off FAC_ENGINE=nokit "$@" > "$T/dd_$tag" 2>&1; }
+dd_want="$DD_REMOTE/.local/bin"
+dd_path="$dd_want:$DPSYS"
+dd_prep rel FAC_TOOLS_DIR=reltools
+[ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/rel-node-ran" ] && [ "$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)" = "$dd_path" ] || dd_r=1
+dd_prep slash FAC_TOOLS_DIR=/
+[ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ "$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)" = "$dd_path" ] || dd_r=1
+dd_prep dotdot FAC_TOOLS_DIR="$DD_REMOTE/../evil"
+[ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/evil-node-ran" ] && [ "$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)" = "$dd_path" ] || dd_r=1
+dd_prep home FAC_TOOLS_DIR="$DD_REMOTE"
+[ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/home-node-ran" ] && [ "$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)" = "$dd_path" ] || dd_r=1
+# 重复斜杠：FAC_TOOLS_DIR="$HOME//" 与 /// 折叠归一后同样命中家目录 / 根目录守卫，不放开、不执行其中的 node（折叠前 $HOME// 剥一个尾斜杠仍是家目录 + 斜杠，绕过守卫）
+dd_prep home2 FAC_TOOLS_DIR="$DD_REMOTE//"
+[ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/home-node-ran" ] && [ "$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)" = "$dd_path" ] || dd_r=1
+dd_prep slash3 FAC_TOOLS_DIR=///
+[ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/home-node-ran" ] && [ "$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)" = "$dd_path" ] || dd_r=1
+# 相对 PATH 项里的 v99 节点绝不能被 try_node 选中写进 node-bin
+dd_prep relpath FAC_TOOLS_DIR="$DD_REMOTE/emptytools" DP_REMOTE_PATH="relonly:$DPSYS"
+[ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/relonly-node-ran" ] || dd_r=1
+# 空 PATH：外层解码仍可用 sh（跑 sh -c '...'）、base64、bash，内层脚本 PATH 为空；兜底后 ~/.local/bin 不以 : 结尾
+mkdir -p "$DD_DECODE"
+ln -sf "$(command -v base64)" "$DD_DECODE/base64"
+ln -sf "$(command -v sh)" "$DD_DECODE/sh"   # 非交互 ssh 的默认 PATH 一定有 sh：rsh_t 解码串外层的 sh -c '...' 靠它
+printf '#!/bin/sh\nPATH=\nexport PATH\nexec %s "$@"\n' "$(command -v bash)" > "$DD_DECODE/bash"
+chmod +x "$DD_DECODE/bash"
+dd_prep empty FAC_TOOLS_DIR="$DD_REMOTE/emptytools" DP_SYSBIN="$DD_DECODE"
+dd_log="$(cat "$DD_REMOTE/node-path.log" 2>/dev/null || :)"
+[ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ "$dd_log" = "$dd_want" ] || dd_r=1
+case "$dd_log" in *:) dd_r=1;; esac
+[ "$dd_r" = 0 ] || { echo "--dd rel/slash/dotdot/home/home2/slash3/relpath/empty--"; for dd_t in rel slash dotdot home home2 slash3 relpath empty; do echo "== $dd_t"; tail -4 "$T/dd_$dd_t" 2>/dev/null; done; echo "node-bin=$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null) path=$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)"; }
+ok "纵深防御：远端 FAC_TOOLS_DIR 相对路径、/、家目录或含 .. 段均不放开，\$HOME// 与 /// 重复斜杠折叠归一后同样拒绝、不执行其中的 node，相对 PATH 节点不入 node-bin，空 PATH 兜底拼接无尾冒号" "$dd_r"
+# ── 纵深防御（正常 kit 路径）：kit 的 fac-path.sh 真在（FAC_ENGINE=zcode，push 上去的）时 FAC_TOOLS_DIR 照样过同一道守卫，不再经 fac_path cli 绕过 ──
+dk_r=0
+[ -f "$DD_REMOTE/fac/kit/zcode/fac-path.sh" ] && [ ! -L "$DD_REMOTE/fac/kit/zcode/fac-path.sh" ] || dk_r=1   # 前提：下面走的确实是正常 kit 路径
+mkdir -p "$DD_REMOTE/goodtools/nv/bin"
+cat > "$DD_REMOTE/goodtools/nv/bin/node" <<'EDKGOOD'
+#!/bin/sh
+printf 'ran\n' > "$HOME/good-node-ran"
+echo v98.9.0
+EDKGOOD
+chmod +x "$DD_REMOTE/goodtools/nv/bin/node"
+# FAC_ENGINE=zcode：kit 在，remote_node_select 读完 fac_tools_dir 仍要过守卫；prepare 后续步骤失败不影响已写出的 node-bin
+dk_prep() { local tag="$1"; shift; rm -f "$DD_REMOTE/fac/out/dpj/node-bin" "$DD_REMOTE/node-path.log" "$DD_REMOTE/home-node-ran" "$DD_REMOTE/evil-node-ran" "$DD_REMOTE/rel-node-ran" "$DD_REMOTE/good-node-ran"; DP_ENV prepare FAC_NODE_MIN=98 FAC_REMOTE_DEPS=off FAC_ENGINE=zcode "$@" > "$T/dk_$tag" 2>&1; }
+dk_bin() { cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null; }
+dk_log() { cat "$DD_REMOTE/node-path.log" 2>/dev/null; }
+dk_deny() {   # dk_deny <标签>：node-bin 仍是 ~/.local/bin、PATH 只有 ~/.local/bin 与受限系统目录（无尾冒号）、三个诱饵 node 一个都没执行
+  [ "$(dk_bin)" = "$dd_want" ] && [ "$(dk_log)" = "$dd_path" ] || dk_r=1
+  case "$(dk_log)" in *:) dk_r=1;; esac
+  [ ! -e "$DD_REMOTE/home-node-ran" ] && [ ! -e "$DD_REMOTE/evil-node-ran" ] && [ ! -e "$DD_REMOTE/rel-node-ran" ] && [ ! -e "$DD_REMOTE/good-node-ran" ] || dk_r=1
+}
+dk_prep home FAC_TOOLS_DIR="$DD_REMOTE"; dk_deny home
+dk_prep home2 FAC_TOOLS_DIR="$DD_REMOTE//"; dk_deny home2
+dk_prep tilde FAC_TOOLS_DIR='~'; dk_deny tilde
+dk_prep slash FAC_TOOLS_DIR=/; dk_deny slash
+dk_prep slash3 FAC_TOOLS_DIR=///; dk_deny slash3
+dk_prep dotdot FAC_TOOLS_DIR="$DD_REMOTE/../evil"; dk_deny dotdot
+dk_prep rel FAC_TOOLS_DIR=reltools; dk_deny rel
+# 正向：合法工具目录的 */bin 与 ~/.local/bin 照常识别（工具目录的 v98.9 高于 ~/.local/bin 的 v98.5，写进 node-bin）
+dk_good="$DD_REMOTE/goodtools/nv/bin"
+dk_prep good FAC_TOOLS_DIR="$DD_REMOTE/goodtools"
+[ "$(dk_bin)" = "$dk_good" ] && [ -e "$DD_REMOTE/good-node-ran" ] && [ "$(dk_log)" = "$dk_good:$dd_path" ]; dk_g=$?
+[ "$dk_g" = 0 ] || dk_r=1
+# 空 PATH：正常 kit 路径下同样只靠 ~/.local/bin 兜底、无尾冒号，家目录工具不放开
+dk_prep empty FAC_TOOLS_DIR="$DD_REMOTE" DP_SYSBIN="$DD_DECODE"
+[ "$(dk_bin)" = "$dd_want" ] && [ "$(dk_log)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/home-node-ran" ] || dk_r=1
+case "$(dk_log)" in *:) dk_r=1;; esac
+[ "$dk_r" = 0 ] || { echo "--dk kit 路径--"; for dk_t in home home2 tilde slash slash3 dotdot rel good empty; do echo "== $dk_t"; tail -4 "$T/dk_$dk_t" 2>/dev/null; done; echo "node-bin=$(dk_bin) path=$(dk_log)"; }
+ok "纵深防御（正常 kit 路径）：kit 的 fac-path.sh 在时 FAC_TOOLS_DIR 为家目录、\$HOME//、~、/、///、含 .. 段、相对路径照样拒绝、不执行其中的 node；合法工具目录的 */bin 与 ~/.local/bin 照常识别；空 PATH 无尾冒号" "$dk_r"
+if [ -d "$DPH/rh/fac/tools" ]; then chmod -R u+w "$DPH/rh/fac/tools" 2>/dev/null || :; fi
+
 # 自检临时目录里有只读缓存目录：收尾前补回写权限，方便自检自己的临时目录清理（生产共享缓存仍是只读）
 if [ -d "$DEFAULT_TOOLS" ]; then chmod -R u+w "$DEFAULT_TOOLS" 2>/dev/null || :; fi
 if [ -d "$RRH/rh/custom-tools" ]; then chmod -R u+w "$RRH/rh/custom-tools" 2>/dev/null || :; fi
