@@ -335,6 +335,10 @@ _NEGATED_DONE_EN_RE = re.compile(
 _HEAD_REPORT_TAIL_EN_RE = re.compile(
     r"(?i)(?:\bfixed\b|\ball\s+tests?\s+passed\b|\b(?:updated|resolved|verified)\s*[.。!！]?$)"
 )
+_TS_PREFIX_RE = re.compile(
+    r"^(?:\s*(?:\[\d{4}-\d{2}-\d{2}[^\]]*\]|"
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?))+"
+)
 _LOG_PREFIX_RE = re.compile(
     r"^(?:\s*(?:\[\d{4}-\d{2}-\d{2}[^\]]*\]|"
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?|"
@@ -344,9 +348,10 @@ _LOG_PREFIX_RE = re.compile(
 )
 _STRONG_FAULT_HEAD_RE = re.compile(
     r"(?i)^(?:"
+    r"\[(?:ERROR|ERR|FATAL|CRITICAL)\]\s*|"
     r"HTTP(?:/\d(?:\.\d)?)?\s*[:=]?\s*[45]\d\d\b|"
     r"(?:[A-Za-z_][A-Za-z0-9_.]*\.)?[A-Za-z_]\w*(?:Error|Exception|Fault)\b\s*[:(]|"
-    r"(?:API\s+)?(?:Error|Exception|Fatal|Failed|ERR)\b\s*[:(\-]|"
+    r"(?:API\s+)?(?:Error|Exception|Fatal|Failed|ERR)\b\s*[:：(\-]|"
     r"status(?:_?code)?\s*[:=]\s*[45]\d\d\b|"
     r"[45]\d\d\s+(?:not\s+found|unauthorized|forbidden|bad\s+gateway|service\s+unavailable|"
     r"gateway\s+time[\s-]?out|internal\s+server\s+error|model[_ -]?not[_ -]?found)|"
@@ -430,6 +435,7 @@ _UPSTREAM_PHRASE_RE = re.compile(
     r"|\bcapacity[\s_-]*exceeded\b"
     r"|\bcould[\s_-]*not[\s_-]*complete[\s_-]*this[\s_-]*request\b"
     r"|\bupstream[\s_-]*(?:connect[\s_-]*error|request[\s_-]*timeout|timed[\s_-]*out|error|unavailable|disconnect|reset)\b"
+    r"|\ball\s+upstream\s+lines\s+failed\b"
 )
 _CONNECT_FAULT_RE = re.compile(
     r"(?i)\bconnection[\s_-]*(?:refused|reset|timed?[\s_-]*out)(?:error)?\b"
@@ -437,7 +443,8 @@ _CONNECT_FAULT_RE = re.compile(
     r"|\bnetwork[\s_-]*unreachable\b"
     r"|\btemporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution\b"
     r"|\bname[\s_-]*or[\s_-]*service[\s_-]*not[\s_-]*known\b"
-    r"|\b(?:econnrefused|etimedout)\b"
+    r"|\b(?:econnrefused|etimedout|gaierror)\b"
+    r"|\bline=\S+\s+error=(?:gaierror|TimeoutError|URLError|SSLError|RemoteDisconnected|BadStatusLine)\b"
     r"|连不上"
 )
 _STARTUP_FAULT_RE = re.compile(
@@ -475,12 +482,13 @@ def _is_discussion_line(line):
     s = (line or "").strip()
     if not s:
         return True
+    no_ts = _TS_PREFIX_RE.sub("", s).lstrip()
     body = _LOG_PREFIX_RE.sub("", s).lstrip()
-    if _RELAY_RECORD_RE.match(body):
+    if _RELAY_RECORD_RE.match(no_ts) or _RELAY_RECORD_RE.match(body):
         return False
     if _REPORT_DONE_CN_RE.search(s):
         return True
-    strong_head = bool(_STRONG_FAULT_HEAD_RE.match(body))
+    strong_head = bool(_STRONG_FAULT_HEAD_RE.match(no_ts) or _STRONG_FAULT_HEAD_RE.match(body))
     if not _NEGATED_DONE_EN_RE.search(s):
         if strong_head:
             if _HEAD_REPORT_TAIL_EN_RE.search(s):
@@ -529,11 +537,13 @@ def _match_auth_stream(lines):
         if _is_noise_line(raw) or _is_discussion_line(raw):
             continue
         line = raw.strip()
+        no_ts = _TS_PREFIX_RE.sub("", line).lstrip()
         body = _LOG_PREFIX_RE.sub("", line).lstrip()
         if _AUTH_401_CTX_RE.search(line) or _AUTH_STRONG_RE.search(line):
             return line
         if _AUTH_UNAUTH_RE.search(line) and (
-            _STRONG_FAULT_HEAD_RE.match(body)
+            _STRONG_FAULT_HEAD_RE.match(no_ts)
+            or _STRONG_FAULT_HEAD_RE.match(body)
             or re.match(r"(?i)^unauthorized\b", body)
             or re.search(r"(?i)\b(?:error|failed|denied|api|token|key|auth)\b", body)
         ):
@@ -542,11 +552,14 @@ def _match_auth_stream(lines):
         if _is_noise_line(raw) or _is_discussion_line(raw):
             continue
         line = raw.strip()
+        no_ts = _TS_PREFIX_RE.sub("", line).lstrip()
         body = _LOG_PREFIX_RE.sub("", line).lstrip()
         if _AUTH_403_CTX_RE.search(line) or _AUTH_403_STRONG_RE.search(line):
             return line
         if _AUTH_FORBIDDEN_RE.search(line) and (
-            _STRONG_FAULT_HEAD_RE.match(body) or re.match(r"(?i)^(?:forbidden|access[\s_-]*denied)\b", body)
+            _STRONG_FAULT_HEAD_RE.match(no_ts)
+            or _STRONG_FAULT_HEAD_RE.match(body)
+            or re.match(r"(?i)^(?:forbidden|access[\s_-]*denied)\b", body)
         ):
             return line
     return ""
