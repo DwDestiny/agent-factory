@@ -916,6 +916,19 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **随 `0.16.0` 发版文档切片补齐（`新21`）**：一次性补齐 `features/` 地图增量（`health-score.md` 402/30 分钟冷却、`dispatch-room.md`/`prose-gates.md`/`accept-verdict.md`/`ui-gate.md` 泵瞬态等待与 UI 抓图注入、`remote-lifecycle.md`/`sanitize.md` `skill_sync` 白名单同步、`fulltest.md` `#238` 矩阵与 `verify-factory/SKILL.md` `ctl clean` 留证要求）。
    - **记入后续园丁跟进**：`text.sh` 支持连字符子命令并跳过 `weeds.md` 历史引用（`新17`）、`remote.sh ref_ok` 统一改用封闭扫描（`新15`/`新18`）、合批 `land.md` 首行短标题校验（`新14`）、`fulltest` 审查 r2 三条低项与 `split-factory/SKILL.md` 压缩补七条硬规。
 
+## 第五十二次巡园 2026-12-30（garden-sweep-1230-0724，pi-beam）
+
+窗口自 `2026-12-29 18:10:29` 起 6 提交（`7562d94d`、`ac0598ad`、`79be9bd0`、`e30162d1`、`22fb486f`，即 PR `#247`/`#248`/`#249`、`v0.16.0-beta.1` 与 `#250` 评审入表）；主桶 `37,821/38,000 B`（余 `179 B`，`0.16.0` 转正去掉 `-beta.1` 后自动回落 `7 B` 至 `37,814 B`）、`plan` 桶 `14,784/16,000 B`（余 `1,216 B`），保留占用 0；3 件 9 行过程打分（`v015b2-garden-hardening-再验`、`v015b3-patrol-sec-burst` 全过；`v015b3-ci-text-fixes` 未交结果表要求/规矩不过，由 `fac swept` 入账）。
+
+1. **新提 `新112`/`新113`/`新114` 与去向**：
+   - **`新112`（评审排入与依赖合入时序）**：`22fb486f` 为响应 `#250` 入队门禁先落排版本表，配套 `v016-pr251-enginefault` 已过跨家审验待随本批合入。
+   - **`新113`（主桶余量 `179 B` 紧绷）**：`v0.16.0` 发版仅改 `SKILL.md` 版本头（净减 `7 B`）；下一版 `v0.17.0` 任何新增主桶文档须先做零信息损失精简。
+   - **`新114`（无表轮次 `source=none` 杜绝假 PASS）**：`W1-A`（`f458bb5a`）已强制 `source=none` 落 `valid=false` 与 `BLOCKED`；后续在园丁 PR 补齐无表轮次强拦截复查。
+2. **随 `0.16.0` 发版文档切片收口与后续园丁项**：
+   - 5 页验收地图已随 PR `#249` 同步，剩余地图轻项（`dispatch-room.md:16` 覆盖指针、402 冷却行、#250 回归行）并入 `v0.16.0` 正式版发版文档切片一次补齐。
+   - 排入 `0.17` 园丁跟进：`.factory/brief-check.sh` 主桶余量与祖先链门禁、无表轮次强拦截复查。
+
+
 
 
 
