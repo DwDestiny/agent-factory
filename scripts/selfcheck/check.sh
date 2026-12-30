@@ -2286,7 +2286,7 @@ echo v99.0.0
 EDDHOM
 chmod +x "$DD_REMOTE/reltools/bin/node" "$DD_REMOTE/relonly/node" "$DPH/evil/bin/node" "$DD_REMOTE/hometool/bin/node"
 # FAC_ENGINE 换一个凑不出 kit 的名字，逼 remote_node_select 走 else 兜底分支；prepare 后续探测失败不影响已写出的 node-bin
-dd_prep() { local tag="$1"; shift; rm -f "$DD_REMOTE/fac/out/dpj/node-bin" "$DD_REMOTE/node-path.log"; DP_ENV prepare FAC_NODE_MIN=98 FAC_REMOTE_DEPS=off FAC_ENGINE=nokit "$@" > "$T/dd_$tag" 2>&1; }
+dd_prep() { local tag="$1"; shift; rm -f "$DD_REMOTE/fac/out/dpj/node-bin" "$DD_REMOTE/node-path.log" "$DD_REMOTE/home-node-ran"; DP_ENV prepare FAC_NODE_MIN=98 FAC_REMOTE_DEPS=off FAC_ENGINE=nokit "$@" > "$T/dd_$tag" 2>&1; }
 dd_want="$DD_REMOTE/.local/bin"
 dd_path="$dd_want:$DPSYS"
 dd_prep rel FAC_TOOLS_DIR=reltools
@@ -2296,6 +2296,11 @@ dd_prep slash FAC_TOOLS_DIR=/
 dd_prep dotdot FAC_TOOLS_DIR="$DD_REMOTE/../evil"
 [ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/evil-node-ran" ] && [ "$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)" = "$dd_path" ] || dd_r=1
 dd_prep home FAC_TOOLS_DIR="$DD_REMOTE"
+[ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/home-node-ran" ] && [ "$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)" = "$dd_path" ] || dd_r=1
+# 重复斜杠：FAC_TOOLS_DIR="$HOME//" 与 /// 折叠归一后同样命中家目录 / 根目录守卫，不放开、不执行其中的 node（折叠前 $HOME// 剥一个尾斜杠仍是家目录 + 斜杠，绕过守卫）
+dd_prep home2 FAC_TOOLS_DIR="$DD_REMOTE//"
+[ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/home-node-ran" ] && [ "$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)" = "$dd_path" ] || dd_r=1
+dd_prep slash3 FAC_TOOLS_DIR=///
 [ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ ! -e "$DD_REMOTE/home-node-ran" ] && [ "$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)" = "$dd_path" ] || dd_r=1
 # 相对 PATH 项里的 v99 节点绝不能被 try_node 选中写进 node-bin
 dd_prep relpath FAC_TOOLS_DIR="$DD_REMOTE/emptytools" DP_REMOTE_PATH="relonly:$DPSYS"
@@ -2309,8 +2314,8 @@ dd_prep empty FAC_TOOLS_DIR="$DD_REMOTE/emptytools" DP_SYSBIN="$DD_DECODE"
 dd_log="$(cat "$DD_REMOTE/node-path.log" 2>/dev/null || :)"
 [ "$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null)" = "$dd_want" ] && [ "$dd_log" = "$dd_want" ] || dd_r=1
 case "$dd_log" in *:) dd_r=1;; esac
-[ "$dd_r" = 0 ] || { echo "--dd rel/slash/dotdot/home/relpath/empty--"; for dd_t in rel slash dotdot home relpath empty; do echo "== $dd_t"; tail -4 "$T/dd_$dd_t" 2>/dev/null; done; echo "node-bin=$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null) path=$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)"; }
-ok "纵深防御：远端 FAC_TOOLS_DIR 相对路径、/、家目录或含 .. 段均不放开，相对 PATH 节点不入 node-bin，空 PATH 兜底拼接无尾冒号" "$dd_r"
+[ "$dd_r" = 0 ] || { echo "--dd rel/slash/dotdot/home/home2/slash3/relpath/empty--"; for dd_t in rel slash dotdot home home2 slash3 relpath empty; do echo "== $dd_t"; tail -4 "$T/dd_$dd_t" 2>/dev/null; done; echo "node-bin=$(cat "$DD_REMOTE/fac/out/dpj/node-bin" 2>/dev/null) path=$(cat "$DD_REMOTE/node-path.log" 2>/dev/null)"; }
+ok "纵深防御：远端 FAC_TOOLS_DIR 相对路径、/、家目录或含 .. 段均不放开，\$HOME// 与 /// 重复斜杠折叠归一后同样拒绝、不执行其中的 node，相对 PATH 节点不入 node-bin，空 PATH 兜底拼接无尾冒号" "$dd_r"
 if [ -d "$DPH/rh/fac/tools" ]; then chmod -R u+w "$DPH/rh/fac/tools" 2>/dev/null || :; fi
 
 # 自检临时目录里有只读缓存目录：收尾前补回写权限，方便自检自己的临时目录清理（生产共享缓存仍是只读）

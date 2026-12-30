@@ -528,8 +528,10 @@ else
   case \":\${PATH:-}:\" in *\":\$home/.local/bin:\"*) ;; *) PATH=\"\$home/.local/bin\${PATH:+:\$PATH}\";; esac
   _ftd=\"\${FAC_TOOLS_DIR:-\$home/fac/tools}\"
   case \"\$_ftd\" in \"~\") _ftd=\"\$home\";; \"~/\"*) _ftd=\"\$home/\${_ftd#\\~/}\";; esac
+  while :; do case \"\$_ftd\" in *//*) _ftd=\"\${_ftd%%//*}/\${_ftd#*//}\" ;; *) break ;; esac; done
   _ftd=\"\${_ftd%/}\"
-  case \"\$_ftd\" in \"\"|\"/\"|\"\$home\") _ftd=\"\";; /*) ;; *) _ftd=\"\";; esac
+  _fh=\"\$home\"; while :; do case \"\$_fh\" in *//*) _fh=\"\${_fh%%//*}/\${_fh#*//}\" ;; *) break ;; esac; done; _fh=\"\${_fh%/}\"
+  case \"\$_ftd\" in \"\"|\"/\"|\"\$_fh\") _ftd=\"\";; /*) ;; *) _ftd=\"\";; esac
   case \"/\$_ftd/\" in */../*|*/./*) _ftd=\"\";; esac
   if [ -n \"\$_ftd\" ]; then
   for _td in \"\$_ftd\"/*/bin; do
