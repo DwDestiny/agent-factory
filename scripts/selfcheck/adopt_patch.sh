@@ -25,7 +25,7 @@ ap_mkrepo() {
   git -C "$dir" commit -qm init
 }
 
-# 1. --patch --dry-run 预览不写盘；正式 --patch 补齐相对软链与 .codegraph/ exclude、输出 git add 提示；
+# 1. --patch --dry-run 预览不写盘；正式 --patch 补齐相对软链与 .codegraph/ exclude（按原始字节保留非 UTF-8 规则）、输出 git add 提示；
 #    绝不自动篡改高风险开关；不误报已移除的 verify-ctl；第二遍严格幂等
 P1="$AP_BASE/p1"; H1="$AP_BASE/h1"
 mkdir -p "$H1/dispatch"
@@ -34,6 +34,7 @@ printf '{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"fa
 ap_mkrepo "$P1"
 mkdir -p "$P1/.codegraph"
 printf 'idx\n' > "$P1/.codegraph/db.sqlite"
+python3 -c 'import sys; open(sys.argv[1], "ab").write(b"private-\xff/\n")' "$P1/.git/info/exclude"
 
 FAC_HOME="$H1" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
   bash "$F" adopt --root "$P1" --patch --dry-run --json > "$AP_BASE/p1_dry.json" 2> "$AP_BASE/p1_dry.err"; r1_dry=$?
@@ -70,7 +71,8 @@ for rel, want in (
 ):
     lp = os.path.join(root, rel)
     assert os.path.islink(lp) and os.readlink(lp) == want, rel
-assert ".codegraph/" in open(os.path.join(root, ".git", "info", "exclude"), encoding="utf-8").read().splitlines()
+ex_bytes = open(os.path.join(root, ".git", "info", "exclude"), "rb").read()
+assert b".codegraph/\n" in ex_bytes and b"private-\xff/\n" in ex_bytes and b"\xef\xbf\xbd" not in ex_bytes, ex_bytes
 
 # 高风险开关与人工拍板项绝不自动篡改；已移除 0.15.0-verify-ctl 不再误报
 dids = {x["id"] for x in r1["needs_decision"]}
@@ -159,10 +161,13 @@ chmod +x "$H3/engines/myworker-ok"
 # 3f) 独立自定义引擎（无 --quota）：仅温和提示 --quota，不把 --probe / # 收费：报成缺失
 printf '#!/usr/bin/env bash\necho my-worker\n' > "$H3/engines/myworker-noq"
 chmod +x "$H3/engines/myworker-noq"
+# 3f2) 带 .sh 后缀的自定义工人（按 README 可执行脚本契约，调度器认可）：不得因 .sh 扩展名跳过漂移与场所对齐
+printf '#!/usr/bin/env bash\n# 用的命令：zcode\necho reviewer-sh\n' > "$H3/engines/reviewer.sh"
+chmod +x "$H3/engines/reviewer.sh"
 
 # 3g) 场所配置：node-a 缺 zcode 与 opencode（FAC_AVOID=opencode 排除 opencode 但不得连坐异家同 CLI 的 opencode-ember！）；
 #     node-off 被停用；gh-ci(ci) 与 batch-q(batch) 属只列不调度类型必须排除
-printf 'FAC_ENGINES="codex zcode opencode opencode-ember"\nFAC_AVOID="opencode"\nFAC_DISABLED_PLACES="node-off"\n' > "$H3/config"
+printf 'FAC_ENGINES="codex zcode opencode opencode-ember reviewer.sh"\nFAC_AVOID="opencode"\nFAC_DISABLED_PLACES="node-off"\n' > "$H3/config"
 printf 'node-a host node-a\nnode-off host node-off\ngh-ci ci gh-ci\nbatch-q batch batch-q\n' > "$H3/places"
 printf '{"state":"ok","ts":1700000000,"facts":{"cli.codex":"yes","cli.zcode":"no","cli.opencode":"no"}}\n' > "$H3/probe/node-a"
 printf '{"state":"ok","ts":1700000000,"facts":{"cli.codex":"no","cli.zcode":"no"}}\n' > "$H3/probe/node-off"
@@ -201,13 +206,15 @@ for fname in ("p3_adopt.json", "p3_patch.json"):
     # 独立自定义引擎缺 --quota：不把 --probe / # 收费：判缺失
     assert "myworker-noq" in drifts and drifts["myworker-noq"]["relation"] == "custom", drifts["myworker-noq"]
     assert drifts["myworker-noq"]["missing_markers"] == ["--quota"], drifts["myworker-noq"]
+    # 带 .sh 扩展名的有效自定义工人不因后缀被跳过
+    assert "reviewer.sh" in drifts and drifts["reviewer.sh"]["relation"] == "variant", drifts
     assert "old-custom-codex" in open(os.path.join(home, "engines", "codex"), encoding="utf-8").read()
 
-    # 场所对齐：排除 ci/batch 与停用 node-off；FAC_AVOID=opencode 排除 opencode 但不连坐异家 opencode-ember
+    # 场所对齐：排除 ci/batch 与停用 node-off；FAC_AVOID=opencode 排除 opencode 但不连坐异家 opencode-ember；含 reviewer.sh
     par = {x["place"]: x for x in d["place_parity"]}
     assert set(par.keys()) == {"node-a"}, par
     assert par["node-a"]["available_engines"] == ["codex"], par["node-a"]
-    assert par["node-a"]["missing_engines"] == ["zcode", "opencode-ember"], par["node-a"]
+    assert par["node-a"]["missing_engines"] == ["zcode", "opencode-ember", "reviewer.sh"], par["node-a"]
 print("AP3OK")
 PYAP3
 r3_py=$?

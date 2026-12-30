@@ -184,7 +184,7 @@ def inspect_engine_drift(fac_home, skill_dir=None):
         return out
 
     for name in entries:
-        if name.startswith(".") or name in _HELPER_ENGINE_FILES or name.endswith((".md", ".py", ".sh", ".kit", ".env", ".bak", ".tmp")):
+        if name.startswith(".") or name in _HELPER_ENGINE_FILES or name.endswith((".md", ".kit", ".env", ".bak", ".tmp")):
             continue
         p = os.path.join(user_dir, name)
         if os.path.isdir(p) or not os.access(p, os.X_OK):
@@ -317,7 +317,7 @@ def inspect_place_parity(fac_home, skill_dir=None, root=None):
         engines = [
             n for n in quota.list_engines()
             if not n.startswith(".") and n not in _HELPER_ENGINE_FILES
-            and not n.endswith((".md", ".py", ".sh", ".kit", ".env"))
+            and not n.endswith((".md", ".kit", ".env", ".bak", ".tmp"))
         ]
         if not engines:
             return []

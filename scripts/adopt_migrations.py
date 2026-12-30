@@ -50,25 +50,25 @@ def _read_text(path, limit=None):
         return ""
 
 
-def _read_text_strict(path):
-    """严格读文本：仅 FileNotFoundError 视为空；权限拒绝等其他 OSError 返回错误，防止覆盖擦除既有文件内容。"""
+def _read_bytes_strict(path):
+    """严格按原始字节读文件：仅 FileNotFoundError 视为空；权限拒绝等返回错误，绝不做有损 UTF-8 替换。"""
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, "rb") as f:
             return f.read(), ""
     except FileNotFoundError:
-        return "", ""
+        return b"", ""
     except OSError as e:
-        return "", "读取 {} 失败：{}".format(_safe(path), _safe(e))
+        return b"", "读取 {} 失败：{}".format(_safe(path), _safe(e))
 
 
-def _atomic_write(path, text):
+def _atomic_write_bytes(path, data):
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
     tmp_path = "%s.%d.%d.tmp" % (path, os.getpid(), time.time_ns())
     try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(text)
+        with open(tmp_path, "wb") as f:
+            f.write(data)
         os.replace(tmp_path, path)
     except Exception:
         try:
@@ -159,23 +159,24 @@ def _git_is_tracked(root, rel_path):
 
 
 def _ensure_exclude_patterns(root, patterns, dry_run=False):
-    """幂等向 .git/info/exclude 追加排除规则；软链/越界/不可读均 fail-closed 绝不覆盖。"""
+    """幂等向 .git/info/exclude 追加排除规则；按原始字节保留既有非 UTF-8 规则，软链/越界/不可读均 fail-closed。"""
     want = [p.strip() for p in patterns if p and p.strip()]
     if not want:
         return [], ""
     ex_path, err = _git_info_exclude_path(root)
     if err:
         return [], err
-    existing_raw, read_err = _read_text_strict(ex_path)
+    existing_raw, read_err = _read_bytes_strict(ex_path)
     if read_err:
         return [], "拒绝覆写不可读的 exclude 文件（{}）".format(read_err)
-    lines = existing_raw.splitlines()
-    existing = {line.strip() for line in lines if line.strip() and not line.strip().startswith("#")}
-    to_add = [p for p in want if p not in existing]
+    existing = {bline.strip() for bline in existing_raw.splitlines() if bline.strip() and not bline.strip().startswith(b"#")}
+    to_add = [p for p in want if p.encode("utf-8") not in existing]
     if not to_add or dry_run:
         return to_add, ""
+    prefix = existing_raw + (b"\n" if existing_raw and not existing_raw.endswith(b"\n") else b"")
+    new_bytes = prefix + b"".join((p + "\n").encode("utf-8") for p in to_add)
     try:
-        _atomic_write(ex_path, "\n".join(list(lines) + to_add) + "\n")
+        _atomic_write_bytes(ex_path, new_bytes)
     except OSError as e:
         return [], "写 {} 失败：{}".format(_safe(ex_path), _safe(e))
     return to_add, ""
@@ -377,13 +378,13 @@ def _inspect_codegraph_exclude(ctx):
     if err:
         return _res("blocked", err, conflicts=[{"path": ".git/info/exclude", "reason": err}],
                     fix="检查 .git/info/exclude（禁止为软链或指向仓外）")
-    ex_raw, read_err = _read_text_strict(ex_path)
+    ex_raw, read_err = _read_bytes_strict(ex_path)
     if read_err:
         msg = "拒绝覆写不可读的 exclude 文件（{}）".format(read_err)
         return _res("blocked", msg, conflicts=[{"path": ".git/info/exclude", "reason": msg}],
                     fix="检查并修复 .git/info/exclude 文件读权限后再运行 fac adopt --patch")
-    lines = {x.strip() for x in ex_raw.splitlines() if x.strip() and not x.strip().startswith("#")}
-    if lines & {".codegraph/", "/.codegraph/", ".codegraph"}:
+    lines = {x.strip() for x in ex_raw.splitlines() if x.strip() and not x.strip().startswith(b"#")}
+    if lines & {b".codegraph/", b"/.codegraph/", b".codegraph"}:
         return _res("ok", ".git/info/exclude 已包含 .codegraph/")
     return _res("needed", "存在 .codegraph/ 但未排除，建议写入 .git/info/exclude",
                 actions=[{"kind": "exclude", "pattern": ".codegraph/"}],
