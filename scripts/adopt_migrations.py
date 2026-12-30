@@ -90,12 +90,8 @@ def _kv_file(path):
 
 def _res(status, summary, actions=None, conflicts=None, fix="", **extra):
     return {"status": status, "summary": summary, "actions": actions or [], "conflicts": conflicts or [], "fix": fix, **extra}
-
-
 def _apply_res(status, summary, applied=None, planned=None, blocked=None, **extra):
     return {"status": status, "applied": applied or [], "planned": planned or [], "blocked": blocked or [], "summary": summary, **extra}
-
-
 def _git_run(root, args, timeout_s=5):
     try:
         p = subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE,
@@ -103,6 +99,22 @@ def _git_run(root, args, timeout_s=5):
         return p.returncode, p.stdout or "", p.stderr or ""
     except (OSError, subprocess.SubprocessError) as e:
         return 127, "", str(e)
+def _within_root(path, root_real):
+    real = os.path.realpath(path)
+    return real == root_real or real.startswith(root_real + os.sep)
+def _git_is_ignored(root, rel_path):
+    return _git_run(root, ["check-ignore", "-q", "--", rel_path])[0] == 0
+def _git_is_tracked(root, rel_path):
+    return _git_run(root, ["ls-files", "--error-unmatch", "--", rel_path])[0] == 0
+def _manual_noop_apply(ctx, dry_run=False):
+    return _apply_res("manual", "人工拍板项，不自动修改")
+def _mig(mid, since, title, tier, check, apply_fn=_manual_noop_apply, persistent=False, dormant_id=""):
+    return {"id": mid, "since": since, "title": title, "tier": tier,
+            "persistent": persistent, "dormant_id": dormant_id, "check": check, "apply": apply_fn}
+def inspect_engine_drift(fac_home, skill_dir=None):
+    return adopt_deep_audit.inspect_engine_drift(fac_home, skill_dir) if adopt_deep_audit else []
+def inspect_place_parity(fac_home, skill_dir=None, root=None):
+    return adopt_deep_audit.inspect_place_parity(fac_home, skill_dir, root=root) if adopt_deep_audit else []
 
 
 def is_git_repo(root):
@@ -115,11 +127,6 @@ def is_git_repo(root):
         return bool(top) and os.path.realpath(top) == os.path.realpath(root)
     except OSError:
         return False
-
-
-def _within_root(path, root_real):
-    real = os.path.realpath(path)
-    return real == root_real or real.startswith(root_real + os.sep)
 
 
 def _git_info_exclude_path(root):
@@ -148,14 +155,6 @@ def _git_info_exclude_path(root):
         if not _within_root(p, common_real):
             return "", "拒绝写入：{} 真实路径越出 git common dir".format(label)
     return ex_path, ""
-
-
-def _git_is_ignored(root, rel_path):
-    return _git_run(root, ["check-ignore", "-q", "--", rel_path])[0] == 0
-
-
-def _git_is_tracked(root, rel_path):
-    return _git_run(root, ["ls-files", "--error-unmatch", "--", rel_path])[0] == 0
 
 
 def _ensure_exclude_patterns(root, patterns, dry_run=False):
@@ -287,10 +286,24 @@ def _inspect_skill_links(ctx):
 
     dedup_ex = list(dict.fromkeys(exclude_patterns))
     if dedup_ex and ctx["is_git"]:
-        _, ex_err = _git_info_exclude_path(root)
+        ex_path, ex_err = _git_info_exclude_path(root)
         if ex_err:
             conflicts.append({"path": ".git/info/exclude", "reason": ex_err})
             dedup_ex = []
+        else:
+            ex_raw, read_err = _read_bytes_strict(ex_path)
+            if read_err:
+                conflicts.append({"path": ".git/info/exclude", "reason": "拒绝覆写不可读的 exclude 文件（{}）".format(read_err)})
+                dedup_ex = []
+            else:
+                ex_lines = {x.strip() for x in ex_raw.splitlines() if x.strip() and not x.strip().startswith(b"#")}
+                keep_ex = []
+                for p in dedup_ex:
+                    if p.encode("utf-8") in ex_lines:
+                        conflicts.append({"path": p.lstrip("/"), "reason": ".git/info/exclude 已有 {} 但仍未被 git 忽略（可能被 .gitignore 反排除规则覆盖）".format(p)})
+                    else:
+                        keep_ex.append(p)
+                dedup_ex = keep_ex
 
     if conflicts and not actions and not dedup_ex:
         status, summary = "blocked", "发现 {} 处技能软链冲突/越界保护拦截，拒绝自动覆盖".format(len(conflicts))
@@ -355,6 +368,10 @@ def _apply_skill_links(ctx, dry_run=False):
             conflicts.append({"path": ".git/info/exclude", "reason": ex_err})
         else:
             applied.extend(".git/info/exclude += {}".format(p) for p in added)
+            for p in exclude_patterns:
+                rel = p.lstrip("/")
+                if not _git_is_ignored(root, rel):
+                    conflicts.append({"path": rel, "reason": "已写入 .git/info/exclude 但 {} 仍未被 git 忽略（可能被 .gitignore 反排除规则覆盖）".format(rel)})
 
     status = "blocked" if conflicts else ("applied" if applied else chk["status"])
     summary = ("已应用 {} 项{}".format(len(applied), "，另有 {} 项冲突被拦截".format(len(conflicts)) if conflicts else "")
@@ -472,15 +489,6 @@ def _inspect_split_bypass_lock(ctx):
                 fix="如希望明确拍板，请在 .factory/config 写入 FAC_SPLIT_ALLOW_BYPASS=off（锁死）或 on（放行）")
 
 
-def _manual_noop_apply(ctx, dry_run=False):
-    return _apply_res("manual", "人工拍板项，不自动修改")
-
-
-def _mig(mid, since, title, tier, check, apply_fn=_manual_noop_apply, persistent=False, dormant_id=""):
-    return {"id": mid, "since": since, "title": title, "tier": tier,
-            "persistent": persistent, "dormant_id": dormant_id, "check": check, "apply": apply_fn}
-
-
 # 版本化迁移注册表：按 (ver_tuple(since), id) 确定性排序。
 # safe=无损幂等可自动执行；manual=只报不改，persistent=False 的选配建议仅跨版本首次提醒一次。
 MIGRATIONS = sorted([
@@ -495,14 +503,6 @@ MIGRATIONS = sorted([
     _mig("0.16.0-skill-links", "0.16.0", ".agents/skills/* 相对软链同步至 .claude/.agent", "safe",
          _inspect_skill_links, _apply_skill_links),
 ], key=lambda m: (ver_tuple(m["since"]), m["id"]))
-
-
-def inspect_engine_drift(fac_home, skill_dir=None):
-    return adopt_deep_audit.inspect_engine_drift(fac_home, skill_dir) if adopt_deep_audit else []
-
-
-def inspect_place_parity(fac_home, skill_dir=None, root=None):
-    return adopt_deep_audit.inspect_place_parity(fac_home, skill_dir, root=root) if adopt_deep_audit else []
 
 
 def make_context(root, fac_home, skill_dir=None, synced_version=None):

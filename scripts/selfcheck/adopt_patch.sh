@@ -112,9 +112,23 @@ FAC_HOME="$H2" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FIL
 P2_ST="$(git -C "$P2" status --porcelain)"
 FAC_HOME="$H2" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
   bash "$F" adopt --root "$P2" --patch --json > "$AP_BASE/p2_again.json" 2> "$AP_BASE/p2_again.err"; r2_again=$?
-python3 - "$AP_BASE" "$P2" <<'PYAP2'
+# 2b) fac factory local 仓含 .gitignore 反排除 !/.claude/skills/* 时，exclude 写入不生效必须报 blocked 退 1 且禁止更新 synced-version
+P2N="$AP_BASE/p2_local_neg"; ap_mkrepo "$P2N"
+printf 'FAC_UI=no\nFAC_SPLIT_ALLOW_BYPASS=on\n' > "$P2N/.factory/config"
+printf '0.14.0\n' > "$P2N/.factory/pump/synced-version"
+printf '_tmp/\n!/.claude/skills/*\n!/.agent/skills/*\n' > "$P2N/.gitignore"
+git -C "$P2N" add -A && git -C "$P2N" commit -qm neglocal
+P2N_REAL="$(cd "$P2N" && pwd -P)"
+printf '%s\t2026-12-30\tlocal-neg\n' "$P2N_REAL" >> "$H2/factory-local"
+printf 'ask\n' > "$H2/issue-report-mode"
+FAC_HOME="$H2" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+  bash "$F" adopt --root "$P2N" --patch --json > "$AP_BASE/p2n1.json" 2> "$AP_BASE/p2n.err"; r2_n1=$?
+FAC_HOME="$H2" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+  bash "$F" adopt --root "$P2N" --patch --json > "$AP_BASE/p2n2.json" 2>> "$AP_BASE/p2n.err"; r2_n2=$?
+
+python3 - "$AP_BASE" "$P2" "$P2N" <<'PYAP2'
 import json, os, sys
-base, root = sys.argv[1:3]
+base, root, p2n = sys.argv[1:4]
 d1 = json.load(open(os.path.join(base, "p2.json"), encoding="utf-8"))
 d2 = json.load(open(os.path.join(base, "p2_again.json"), encoding="utf-8"))
 assert d1["ok"] is True and d1["is_factory_local"] is True and d1["git_add_paths"] == [], d1
@@ -125,12 +139,17 @@ assert ".git/info/exclude += /.claude/skills/split-local" in acts, acts
 assert not any("/.agent/skills/" in a and ".git/info/exclude" in a for a in acts), acts
 assert os.readlink(os.path.join(root, ".agent", "skills", "split-local")) == "../../.agents/skills/split-local"
 assert d2["ok"] is True and d2["applied"] == [] and d2["blocked"] == [], d2
+for fn in ("p2n1.json", "p2n2.json"):
+    dn = json.load(open(os.path.join(base, fn), encoding="utf-8"))
+    assert dn["ok"] is False and dn["synced_version_updated"] is False, (fn, dn)
+    assert any(x["path"].startswith(".claude/skills/") for x in dn["blocked"]), (fn, dn["blocked"])
+assert open(os.path.join(p2n, ".factory", "pump", "synced-version")).read().strip() == "0.14.0"
 print("AP2OK")
 PYAP2
 r2_py=$?
-[ "$r2_run" = 0 ] && [ "$r2_again" = 0 ] && [ -z "$P2_ST" ] && [ "$r2_py" = 0 ]; r2=$?
-[ "$r2" = 0 ] || { echo "--ap2 failed: run=$r2_run again=$r2_again st=[$P2_ST] py=$r2_py--"; cat "$AP_BASE/p2.err" 2>/dev/null; }
-ok "fac factory local 仓：未忽略软链自动写入 exclude 保持 git status 干净；已忽略路径在 symlink/relink 分支不冗余追加且不弹 git add 提示" "$r2"
+[ "$r2_run" = 0 ] && [ "$r2_again" = 0 ] && [ "$r2_n1" = 1 ] && [ "$r2_n2" = 1 ] && [ -z "$P2_ST" ] && [ "$r2_py" = 0 ]; r2=$?
+[ "$r2" = 0 ] || { echo "--ap2 failed: run=$r2_run again=$r2_again n=$r2_n1/$r2_n2 st=[$P2_ST] py=$r2_py--"; cat "$AP_BASE/p2.err" "$AP_BASE/p2n.err" 2>/dev/null; }
+ok "fac factory local 仓：未忽略软链自动写入 exclude 保持干净；已忽略路径不冗余追加；.gitignore 反排除导致未生效时必报 blocked 退 1 且不对齐版本" "$r2"
 
 # 3. 深度只读体检（零 SSH）：官方 6 行 exec 包装零漂移 + 同名覆盖 vs 异名变体区分 + 独立引擎不把 --probe/# 收费：报成缺失 +
 #    place_parity 排除 ci/batch 场所 + 复用 places.avoid_matches 不按 CLI 名连坐异家变体
