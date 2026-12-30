@@ -15,7 +15,8 @@ Pos:    规则只有一条：最终必测集 = 确定性底线 ∪ 作者加的 
         图谱这一侧只做扩面：FAC_CODEGRAPH 未关闭时查 scripts/codegraph.py 的 status/ensure_worktree_index/affected，
         只认 affected() 真信封的键（没有 affected_files）：covered_files、cross_tier_files、callers（取路径）经既有规则与 derive 推导，
         tests() 里映射得到自检节名/测试名的直接并进 tests（严格并集，绝不缩减）；uncovered_files 里有静态规则和推导都没管到的文件就回退全量；
-        图谱异常/超时吞掉并记 degraded_reason，绝不崩 compute_plan。auto_init 缺省关，FAC_CODEGRAPH_AUTO_INIT 明写 on/1/true/yes 才允许建索引。
+        图谱异常/超时吞掉并记 degraded_reason，绝不崩 compute_plan。auto_init 问 codegraph.should_auto_init：项目明写 on/1/true/yes 才开、明写 off 关，
+        没写或 auto 时本机全局授权过（<FAC_HOME>/codegraph-configured）才开，没授权的机器缺省关。
         关闭（FAC_CODEGRAPH=off/0/false/no）时零子进程短路。
 """
 import argparse
@@ -335,10 +336,24 @@ def render(cmd, test):
 ON_LIKE = ("on", "1", "true", "yes")
 
 
+def graph_auto_init(root):
+    """要不要自动建索引，统一问 codegraph.should_auto_init：项目明写 on/1/true/yes 才开，明写 off/0/false/no 关；没写、空串或 auto 跟本机全局授权走
+    （<FAC_HOME>/codegraph-configured 有效才开，没授权的隔离机器仍是关）。图谱模块加载不了、或还没有这个函数时退回只认项目明写 on/1/true/yes。"""
+    def explicit():
+        return setting(root, "FAC_CODEGRAPH_AUTO_INIT", "").strip().lower() in ON_LIKE
+    try:
+        import codegraph
+        if hasattr(codegraph, "should_auto_init"):
+            return codegraph.should_auto_init(root) is True
+    except Exception:
+        pass
+    return explicit()
+
+
 def graph_config(root):
     """图谱配置：环境变量优先，其次 .factory/config。off 时调用方必须零子进程短路。
-    auto_init 缺省关：建索引要拷快照、写 info/exclude，只有 FAC_CODEGRAPH_AUTO_INIT 明写 on/1/true/yes 才开；已有索引照用。"""
-    auto_init = setting(root, "FAC_CODEGRAPH_AUTO_INIT", "").strip().lower() in ON_LIKE
+    auto_init 问 graph_auto_init：建索引要拷快照、写 info/exclude，项目明写开或本机全局授权过才开；已有索引照用。"""
+    auto_init = graph_auto_init(root)
     raw = setting(root, "FAC_CODEGRAPH_TIMEOUT_S", "")
     try:
         timeout_s = float(raw) if raw.strip() else 5.0

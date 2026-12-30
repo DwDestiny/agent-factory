@@ -565,6 +565,119 @@ def s_configured_bin_abs():
         else: os.environ["FAC_HOME"] = old_home
     return "相对 bin（./evilcg、evilcg、../evilcg）与动态 cwd 写法（/proc/self、/proc/./self、/proc/thread-self、/proc/<pid>/cwd、前导 //、软链接文件与任意中间目录软链接）均拒绝且零执行；绝对路径 bin 正常识别并出 provider=codegraph"
 
+# v0.17 主仓同步与全局授权（负向核对：撤掉 main() 的 isdir 校验、should_auto_init/global_configured、sync_root_index 后，下面 4 条必红）
+def _auth_home(tag, mcp="true", binval=None):
+    home = os.path.join(T, "cg-auth-" + tag); os.makedirs(home, exist_ok=True)
+    with open(os.path.join(home, "codegraph-configured"), "w", encoding="utf-8") as f:
+        f.write("configured_at: 2026-01-01T00:00:00Z\nscope: global\ncli_version: x\nmcp_installed: %s\n" % mcp + (("bin: %s\n" % binval) if binval else ""))
+    return home
+def _sync_repo(name):
+    files = {("m%02d.py" % i): "def run():\n    return %d\n" % i for i in range(60)}; files[".gitignore"] = "_tmp/\n"
+    return repo(name, files)
+def _no_sub(fn):   # 这段里起了任何子进程就红
+    def spy(*a, **k): raise AssertionError("不该起子进程：" + repr(a[:1]))
+    real, codegraph._run = codegraph._run, spy
+    try: return fn()
+    finally: codegraph._run = real
+
+def s_bad_root():
+    use()
+    env = dict(os.environ); env.pop("FAC_HOME", None)
+    for cmd in ("profile", "status", "sync-root"):
+        p = subprocess.run([sys.executable, os.path.join(S, "codegraph.py"), cmd, "--root", "/nonexistent/dir"], env=env, capture_output=True, text=True, timeout=30)
+        d = json.loads(p.stdout) if p.stdout.strip().startswith("{") else {}
+        assert p.returncode == 2 and d.get("ok") is False and d.get("provider") == "none" and "不存在" in (d.get("degraded_reason") or ""), (cmd, p.returncode, p.stdout[:300], p.stderr[-200:])
+        assert "不存在" in p.stderr, p.stderr
+    p = subprocess.run([sys.executable, os.path.join(S, "codegraph.py"), "profile", "--root", BIG], env=env, capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0 and json.loads(p.stdout)["ok"] is True, (p.returncode, p.stdout[:200])
+    return "profile/status/sync-root 对不存在的 --root 都退 2，stdout 是 ok=False、provider=none、原因「目标目录不存在」的降级信封，stderr 中文报错；存在的目录照常退 0"
+
+def s_auto_init_truth():
+    use()
+    iso = os.path.join(T, "cg-auth-iso"); os.makedirs(iso, exist_ok=True)
+    ask = lambda env=None: codegraph.should_auto_init(BIG, env=env)
+    assert codegraph.global_configured({"FAC_HOME": iso}) is False and codegraph.global_configured() is False   # 自检的 FAC_HOME 本来就是隔离的
+    assert ask({"FAC_HOME": iso}) is False and ask({"FAC_HOME": iso, "FAC_CODEGRAPH_AUTO_INIT": "auto"}) is False
+    assert ask({"FAC_HOME": iso, "FAC_CODEGRAPH_AUTO_INIT": "on"}) is True and ask({"FAC_HOME": iso, "FAC_CODEGRAPH_AUTO_INIT": " ON "}) is True
+    auth = {"FAC_HOME": _auth_home("ok")}
+    assert codegraph.global_configured(auth) is True
+    for v in (None, "", "auto", " AUTO "):
+        assert ask(auth if v is None else dict(auth, FAC_CODEGRAPH_AUTO_INIT=v)) is True, v
+    for e in (dict(auth, FAC_CODEGRAPH_AUTO_INIT="off"), dict(auth, FAC_CODEGRAPH_AUTO_INIT="0"), dict(auth, FAC_CODEGRAPH_AUTO_INIT="maybe"),
+              dict(auth, FAC_CODEGRAPH="off"), dict(auth, FAC_CODEGRAPH="OFF", FAC_CODEGRAPH_AUTO_INIT="on")):
+        assert ask(e) is False, e
+    case = {"FAC_HOME": _auth_home("case", mcp="TrUe")}
+    with open(os.path.join(case["FAC_HOME"], "codegraph-configured"), "a", encoding="utf-8") as f: f.write("MCP_INSTALLED: TRUE\n")
+    assert codegraph.global_configured(case) is True, "键和值都不该分大小写"
+    nop = {"PATH": os.path.join(T, "没有这个目录")}
+    for tag, mcp, binval in (("false", "false", None), ("empty", "", None), ("yes", "yes", None), ("nocli", "true", os.path.join(BIN, "没有这个文件"))):
+        e = dict(nop, FAC_HOME=_auth_home(tag, mcp=mcp, binval=binval))
+        assert codegraph.global_configured(e) is False and ask(e) is False and ask(dict(e, FAC_CODEGRAPH_AUTO_INIT="auto")) is False, tag
+    assert codegraph.global_configured(dict(nop, FAC_HOME=auth["FAC_HOME"], FAC_CODEGRAPH_BIN=os.path.join(BIN, "codegraph"))) is True   # 文件里没写 bin 也行：环境变量给的 CLI 算
+    w(BIG, ".factory/config", "FAC_CODEGRAPH_AUTO_INIT=off\n")
+    try:
+        assert ask(auth) is False, "项目 .factory/config 明写 off 要拦住本机全局授权"
+    finally:
+        os.unlink(os.path.join(BIG, ".factory", "config"))
+    return "无 codegraph-configured：空串/auto 都是 False、on 是 True；有效 codegraph-configured：空串/auto 是 True、off/0/别的词/FAC_CODEGRAPH=off/项目 config 明写 off 都是 False；mcp_installed 不是 true、空文件、认不出 CLI 都算没授权；键值不分大小写"
+
+def s_sync_root():
+    use(CG_FAKE_SHAPE="v167")
+    auth = {"FAC_HOME": _auth_home("sync")}
+    R = _sync_repo("cg-syncroot")
+    calls = lambda n: open(os.path.join(R, ".codegraph", n), encoding="utf-8").read().splitlines() if os.path.isfile(os.path.join(R, ".codegraph", n)) else []
+    ex = os.path.join(R, git(R, "rev-parse", "--git-path", "info/exclude").strip())
+    excl = lambda: [x.strip() for x in open(ex, encoding="utf-8").read().splitlines()].count(".codegraph/")
+    assert not os.path.exists(os.path.join(R, ".codegraph")) and excl() == 0
+    r = codegraph.sync_root_index(R, env=auth)
+    assert r["ok"] and r["synced"] is True and r["skipped"] is False and r["auto_initialized"] is True and r["provider"] == "codegraph" and r["fresh"] is True, r
+    assert calls(".init-calls") == ["init -y --local-only ."] and calls(".calls") == ["init", "sync"], (calls(".init-calls"), calls(".calls"))
+    assert excl() == 1 and git(R, "status", "--porcelain") == "", (excl(), git(R, "status", "--porcelain"))
+    assert open(os.path.join(R, ".codegraph", ".sync-cwd"), encoding="utf-8").read() == R   # sync 跑在主仓里
+    r = codegraph.sync_root_index(R, env=auth); r2 = codegraph.sync_root_index(R, env=dict(auth, FAC_CODEGRAPH_AUTO_INIT="off"))
+    assert r["synced"] and r["auto_initialized"] is False and r2["synced"], (r, r2)   # 已有索引照用，项目明写关只拦建库
+    assert calls(".init-calls") == ["init -y --local-only ."] and calls(".calls") == ["init", "sync", "sync", "sync"] and excl() == 1, (calls(".init-calls"), calls(".calls"))
+    assert git(R, "status", "--porcelain") == "", git(R, "status", "--porcelain")
+    R2 = _sync_repo("cg-syncroot-skip")
+    for e, why in ((dict(auth, FAC_CODEGRAPH_AUTO_INIT="off"), "未允许自动初始化"), ({"FAC_HOME": os.path.join(T, "cg-auth-iso")}, "未允许自动初始化")):
+        s = _no_sub(lambda: codegraph.sync_root_index(R2, env=e))
+        assert s["ok"] and s["skipped"] is True and s["synced"] is False and why in s["degraded_reason"] and s["provider"] == "codegraph", s
+    s = _no_sub(lambda: codegraph.sync_root_index(R2, env=auth, allow_global_auto_init=False))
+    assert s["ok"] and s["skipped"] is True and "未允许自动初始化" in s["degraded_reason"], s
+    assert not os.path.exists(os.path.join(R2, ".codegraph")) and not os.path.isdir(os.path.join(R2, "_tmp")), "跳过时不落盘"
+    s = _no_sub(lambda: codegraph.sync_root_index(SMALL, env=auth))
+    assert s["ok"] and s["skipped"] is True and s["synced"] is False and s["provider"] == "none" and "Tier 3" in s["degraded_reason"], s
+    s = _no_sub(lambda: codegraph.sync_root_index(R, env=dict(auth, FAC_CODEGRAPH="off")))
+    assert s["ok"] and s["skipped"] is True and s["degraded_reason"].startswith("FAC_CODEGRAPH=off"), s
+    s = _no_sub(lambda: codegraph.sync_root_index(R, env=dict(auth, PATH=os.path.join(T, "没有这个目录"))))
+    assert s["ok"] and s["skipped"] is True and "codegraph CLI" in s["degraded_reason"], s
+    return "缺 .codegraph 且本机已全局授权的 Tier 1 仓 sync_root_index 自动 init -y --local-only . + sync、info/exclude 只写一条、git status 空；已有 .codegraph 只 sync 不重复 init（项目明写 off 也照用）；未授权/明写 off/allow_global_auto_init=False/Tier 3/FAC_CODEGRAPH=off/缺 CLI 都是零子进程跳过"
+
+def s_sync_root_degrade():
+    use(CG_FAKE_SHAPE="v167")
+    auth = {"FAC_HOME": _auth_home("degrade")}
+    R = _sync_repo("cg-syncroot-bad")
+    assert codegraph.sync_root_index(R, env=auth)["synced"] is True
+    use(CG_FAKE_SHAPE="v167", CG_FAKE="bad")
+    bad = codegraph.sync_root_index(R, env=auth)
+    assert bad["ok"] is False and bad["synced"] is False and bad["skipped"] is False and bad["provider"] == "none" and "codegraph sync 失败" in bad["degraded_reason"], bad
+    use(CG_FAKE_SHAPE="v167", CG_FAKE="slow")
+    slow = codegraph.sync_root_index(R, timeout_s=0.5, env=auth)
+    assert slow["ok"] is False and slow["synced"] is False and "超时" in slow["degraded_reason"], slow
+    faildir = os.path.join(T, "cg-initfail-bin"); os.makedirs(faildir, exist_ok=True)
+    w(faildir, "codegraph", "#!/usr/bin/env python3\nimport json, os, sys\na = sys.argv[1:]\nif a[:1] == ['init']: sys.stderr.write('init 坏了'); sys.exit(3)\n"
+      "os.makedirs('.codegraph', exist_ok=True)\nprint(json.dumps({'ok': True, 'pendingChanges': {'added': 0, 'modified': 0, 'removed': 0}, 'index': {'state': 'complete'}}))\n")
+    os.chmod(os.path.join(faildir, "codegraph"), 0o755)
+    R3 = _sync_repo("cg-syncroot-initfail")
+    r = codegraph.sync_root_index(R3, env=dict(auth, FAC_CODEGRAPH_BIN=os.path.join(faildir, "codegraph")))
+    assert r["ok"] is False and r["synced"] is False and r["skipped"] is False and "codegraph init 失败" in r["degraded_reason"], r
+    for fake, word in (("bad", "sync 失败"), ("slow", "超时"), ("", "")):
+        env = dict(os.environ, FAC_HOME=auth["FAC_HOME"], CG_FAKE_SHAPE="v167", CG_FAKE=fake)
+        p = subprocess.run([sys.executable, os.path.join(S, "codegraph.py"), "sync-root", "--root", R, "--timeout-s", "0.5"], env=env, capture_output=True, text=True, timeout=30)
+        d = json.loads(p.stdout)
+        assert p.returncode == 0 and d["synced"] is (fake == "") and d["skipped"] is False and word in d["degraded_reason"], (fake, p.returncode, p.stdout[:300], p.stderr[-200:])
+    return "sync 退非 0 或超时、init 退非 0 都只回 ok=False 的降级信封（synced=False）；sync-root 命令行三种情况都退 0，成了 synced=True"
+
 
 def s_probe_remote_codegraph():
     base = os.path.join(T, "cg-probe-remote"); home = os.path.join(base, "home")
@@ -785,6 +898,10 @@ CHECKS = [
     ("codegraph-configured bin 必须绝对路径：相对路径拒执行、绝对路径正常识别", s_configured_bin_abs),
     ("远端 PROBE_SH 探 codegraph 与版本（PATH、~/.local/bin、~/.cargo/bin），缺失不报故障", s_probe_remote_codegraph),
     ("远端 prepare 按需共享建库、start 隔离快照与 FAC_EXTRA_PATH，缺 CLI/off/失败/超时优雅退化", s_remote_codegraph),
+    ("--root 不存在目录：profile/status/sync-root 退 2 并出降级信封", s_bad_root),
+    ("should_auto_init 真值表：明写开/关、空串或 auto 跟本机全局授权、未授权机器缺省关", s_auto_init_truth),
+    ("sync_root_index 主仓非阻断同步：有索引只 sync、缺索引且全局授权才 init、其余零子进程跳过", s_sync_root),
+    ("sync/init 失败或超时只回降级信封，sync-root 命令行仍退 0", s_sync_root_degrade),
 ]
 for label, fn in CHECKS:
     try:
@@ -800,7 +917,7 @@ PY
 t0=$(date +%s)
 python3 "$T/cg_probe.py" "$H" "$T" > "$T/cg_probe.out" 2> "$T/cg_probe.err"; prc=$?
 cgt=$(( $(date +%s) - t0 ))
-# 第 39 片从 13 条探针扩到 23 条（含 4 套假 SSH 远端 prepare/start 与慢超时夹具），2-vCPU CI 并发跑 4 片时实测 19～21 秒；
+# 第 39 片从 13 条探针扩到 27 条（含 4 套假 SSH 远端 prepare/start 与慢超时夹具，v0.17 加主仓同步 4 条），2-vCPU CI 并发跑 4 片时实测 19～21 秒；
 # 稳态上限默认 45 秒（CG_SELFCHECK_MAX_S 可覆盖；空、非负整数以外的值退回 45），只拦真正挂死。
 # 负向核对：CG_SELFCHECK_MAX_S=0 或退回 15 秒这类过紧阈值时，下面这条耗时项必红。
 max_s="${CG_SELFCHECK_MAX_S:-45}"

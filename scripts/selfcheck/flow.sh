@@ -906,6 +906,9 @@ if a[:1] == ["status"]:
     print(json.dumps({"ok": True, "indexedCommit": head, "complete": True}))
 elif a[:1] == ["sync"]:
     sys.exit(0)
+elif a[:1] == ["init"]:
+    os.makedirs(".codegraph", exist_ok=True)   # 真实 v1.6.7 CLI 的 init -y --local-only . 会建出 .codegraph/
+    sys.exit(0)
 elif a[:1] == ["impact"]:
     if os.environ.get("FCG_MODE") == "impactfail": sys.stderr.write("command timed out"); sys.exit(124)
     with open(os.environ["FCG_EDGES"]) as f: print(json.dumps({"ok": True, "indexedCommit": head, "edges": json.load(f)}))
@@ -1003,7 +1006,7 @@ def need(name, cond, detail=""):
     if not cond: raise AssertionError(name + "：" + str(detail)[:600])
     print("过 " + name)
 def cli(args, edges=(), mode="ok", path=None, **extra):
-    shutil.rmtree(repo + "/_tmp", ignore_errors=True); open(LOG, "w").close(); json.dump(list(edges), open(EDGES, "w"))
+    shutil.rmtree(repo + "/_tmp", ignore_errors=True); shutil.rmtree(repo + "/.codegraph", ignore_errors=True); open(LOG, "w").close(); json.dump(list(edges), open(EDGES, "w"))
     env = {k: v for k, v in os.environ.items() if not k.startswith("FAC_CODEGRAPH")}
     env.setdefault("FAC_CODEGRAPH", "codegraph")   # 夹具仓库太小，auto 会落到 Tier 3 不探测；要探的用例显式点名 codegraph
     env.update({"FCG_MODE": mode, "PATH": (fcg + "/bin:" + os.environ["PATH"]) if path is None else path}); env.update(extra)
@@ -1044,6 +1047,14 @@ rc, out, err = cli(["--graph", "--json", "--dir", dag], edge, FAC_CODEGRAPH_AUTO
 need("FAC_CODEGRAPH_AUTO_INIT=（空串）退 0：不去建索引（没有 sync）", rc == 0 and not [x for x in logs() if x[:1] == ["sync"]] and os.path.isdir(repo + "/.codegraph") is False, (rc, logs()))
 rc, out, err = cli(["--graph", "--json", "--dir", dag], edge, FAC_CODEGRAPH_AUTO_INIT="on")
 need("对照：写 on 才自动建索引（有 sync）", rc == 0 and [x for x in logs() if x[:1] == ["sync"]] == [["sync"]], (rc, logs(), out[-300:]))
+# v0.17：本机全局授权（有效的 <FAC_HOME>/codegraph-configured）后空串自动允许建索引；明写 off 仍拦（负向核对：flow._cg_auto_init 改回只认显式 on，授权那条红）
+home = fcg + "/fachome"; os.makedirs(home, exist_ok=True)
+with open(home + "/codegraph-configured", "w", encoding="utf-8") as f: f.write("configured_at: 2026-01-01T00:00:00Z\nscope: global\nmcp_installed: true\nbin: %s/bin/codegraph\n" % fcg)
+built = lambda: [x[:1] for x in logs() if x[:1] in (["init"], ["sync"])]
+rc, out, err = cli(["--graph", "--json", "--dir", dag], edge, FAC_CODEGRAPH_AUTO_INIT="", FAC_HOME=home); j = json.loads(out[out.find("{"):])
+need("本机全局授权后 FAC_CODEGRAPH_AUTO_INIT=（空串）自动允许：跑了 init 再 sync、建出 .codegraph、退 0 且探得出边", rc == 0 and built() == [["init"], ["sync"]] and os.path.isdir(repo + "/.codegraph") and [(x["a"], x["b"]) for x in j["symbol_coupling_warnings"]] == [("a", "b")], (rc, built(), os.path.isdir(repo + "/.codegraph"), out[-300:]))
+rc, out, err = cli(["--graph", "--json", "--dir", dag], edge, FAC_CODEGRAPH_AUTO_INIT="off", FAC_HOME=home)
+need("对照：全局授权下明写 off 仍不建索引（没有 init/sync、没有 .codegraph），探测照常退 0", rc == 0 and built() == [] and not os.path.exists(repo + "/.codegraph"), (rc, built()))
 rc, out, err = cli(["--graph", "--dir", "/nonexistent"])
 need("对照：退出码不是 0 的照样单独核（目录不存在退 2）", rc == 2 and "没有这个任务书目录" in out + err, (rc, out, err))
 print("ALL_OK")
@@ -1051,7 +1062,7 @@ PY
 )"
 echo "$fCGout" | tail -9
 has "$fCGout" "ALL_OK" && fCGok=0 || fCGok=1
-[ "$fCGok" = 0 ]; ok "fCG2 隐性符号耦合（命令）：不带 --graph 零多余行；带 --graph 探完才印「无」，off/没装 CLI/impact 失败印「未探测（…）」且 JSON 留真实原因；空串 FAC_CODEGRAPH_AUTO_INIT 不建索引；每次调用单独核退出码" $fCGok
+[ "$fCGok" = 0 ]; ok "fCG2 隐性符号耦合（命令）：不带 --graph 零多余行；带 --graph 探完才印「无」，off/没装 CLI/impact 失败印「未探测（…）」且 JSON 留真实原因；空串 FAC_CODEGRAPH_AUTO_INIT 不建索引，本机全局授权（有效 codegraph-configured）后空串自动 init+sync 建索引、明写 off 仍拦；每次调用单独核退出码" $fCGok
 rm -rf "$fCGdir"
 
 # fCG3. 回归 1：write_ref_context 第二轮删旧只读参考（空内容/命中敏感词），父目录不可写返回非空 reason（chmod 555，验证完立刻恢复 755）；
