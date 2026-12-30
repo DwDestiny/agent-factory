@@ -3,7 +3,8 @@
 # 拦截本仓历史高频返工项：判据缺箭头、判据依赖“作者报告”、判据用远端无分支的 origin/<branch> 两点 diff、改主桶文稿未写 gates_hard 复验、
 # 判据里 --only 引用了不存在的自检节名（新35）；判据节别名、→ 两侧空格容错与空判据拦截与 scripts/forms.py 同口径（新18/41/45）；
 # 判据调本仓脚本的样子和真实 CLI 对不上（新92）；时限不够跑点名的长自检节（新78）；发版活正文点名不存在的仓内路径（新68）；主桶余量不足只提醒不拦（新26）；
-# 发版/体验文档活正文引用的提交（「提交 <sha>」「commit <sha>」、链接 /commit/<sha>）不在目标工作树 HEAD 祖先链里（新115）；主桶余量 < 500 B 提醒先做零信息损失精简（新113）；
+# 发版/体验文档活正文引用的提交（「提交 <sha>」「commit(s) <sha> [<sha>…]」不分大小写、链接 /commit/<sha>）不在目标工作树 HEAD 祖先链里（新115）；主桶余量 < 500 B 提醒先做零信息损失精简（新113）；
+# 新68/新115 的围栏只跳过程序/命令代码块（sh/bash/python/json…），CHANGELOG 草稿放进 markdown/无语言围栏照查；
 # 新68/新115/新113 看正文和地盘、不看判据，任务书没有判据节也照查；地盘点名自检节脚本提醒实测校准估时（新97）。
 set -eu
 brief="${1:-}"
@@ -87,12 +88,22 @@ lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 sections = []
 st = {"in": False, "fence": False, "title": "", "line": 0, "valid": 0, "err0": 0, "lines": []}
 fence_of = []   # 每一行是不是在围栏代码块里
+code_fenced = []   # 每一行是不是在程序/命令代码块里（开栏语言标签在 CODE_LANGS 白名单里，不分大小写）。发版活 新68/新115 只跳这种：
+                   # markdown/md/txt/text、无语言标签、不认识的标签一律当正文照查（返工 F1：CHANGELOG 草稿常放进 markdown 或无语言围栏，以前整块跳过放行；查不出算拦）
+CODE_LANGS = {"sh", "bash", "zsh", "shell", "console", "python", "py", "js", "javascript", "ts", "typescript", "json", "yaml", "yml",
+              "toml", "go", "rust", "sql", "diff", "patch", "c", "cpp", "java", "ruby", "php", "makefile", "dockerfile"}
+_open_lang = ""
 for _l in lines:
     if FENCE_RE.match(_l):
+        if not st["fence"]:   # 开栏行：语言标签是围栏符后面第一个词
+            _mf = re.match(r"^[ \t]*(?:```+|~~~+)[ \t]*([^\s`]+)", _l)
+            _open_lang = _mf.group(1).lower() if _mf else ""
         fence_of.append(True)
+        code_fenced.append(_open_lang in CODE_LANGS)
         st["fence"] = not st["fence"]
         continue
     fence_of.append(st["fence"])
+    code_fenced.append(st["fence"] and _open_lang in CODE_LANGS)
 st["fence"] = False
 def close_section():
     if not st["in"]:
@@ -420,8 +431,9 @@ if crit_body:
                 errs.append(msg)
 # 新68：发版/文档活（地盘含 CHANGELOG.md）正文反引号里点名的 scripts/<名>.sh|py、.agents/skills/… 文件必须真在仓里（或在 地盘： 里）。
 # 发版说明写了不存在的脚本名，多半是切片没合进来就先写了说明。只看反引号里的，散文里提到的不管。
+# 围栏只跳过程序/命令代码块（CODE_LANGS）；CHANGELOG 草稿放进 markdown/无语言围栏照查，与 新115 同口径。
 if "CHANGELOG.md" in territory:
-    prose = "\n".join(l for l, fenced in zip(lines, fence_of) if not fenced and l.strip() not in ("```", "~~~"))
+    prose = "\n".join(l for l, fenced in zip(lines, code_fenced) if not fenced and l.strip() not in ("```", "~~~"))
     spans = "\n".join(m.group(1) for m in re.finditer(r"`([^`\n]+)`", prose))
     ghost_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts/[A-Za-z0-9_/*?\[\]-]+\.(?:sh|py)|\.agents/skills/[A-Za-z0-9_./*?\[\]-]+))")
     check_paths(spans, ghost_re, "发版活正文（反引号里）点名的仓库路径不存在")
@@ -436,11 +448,27 @@ if "CHANGELOG.md" in territory or ".factory/trial" in territory:
     p = named_tree if os.path.isabs(named_tree) else os.path.join(root, named_tree)
     if named_tree and os.path.exists(os.path.join(p, ".git")):
         tree = os.path.realpath(p)
-    prose = "\n".join(l for l, fenced in zip(lines, fence_of) if not fenced)
-    # 提交号紧跟在 提交/commit 后面，中间只隔冒号、空白、反引号或 /（https://github.com/org/repo/commit/<sha> 这种链接写法）
-    sha_re = re.compile(r"(?:提交|commit)[：:\s`/]*([0-9a-f]{7,40})(?![0-9a-fA-F])")
+    prose = "\n".join(l for l, fenced in zip(lines, code_fenced) if not fenced)
+    # 提交号紧跟在 提交/commit(s)、链接 /commit/<sha> 后面（不分大小写，中间只隔冒号、空白、反引号或 /）；后面还可以用空白、逗号、顿号、and/&、
+    # 反引号连着写更多提交号，逐个核；遇到别的文本就停，没有前缀的裸词不碰（返工 F2）
+    sha_re = re.compile(r"(?:提交|commits?)[：:\s`/]*", re.IGNORECASE)
+    one_re = re.compile(r"[0-9a-fA-F]{7,40}(?![0-9a-fA-F])")
+    sep_re = re.compile(r"(?:[\s,，、&`]|\band\b)+", re.IGNORECASE)
+    shas = []
+    for m in sha_re.finditer(prose):
+        i = m.end()
+        while True:
+            ms = one_re.match(prose, i)
+            if not ms:
+                break
+            if ms.group(0).lower() not in shas:
+                shas.append(ms.group(0).lower())
+            mg = sep_re.match(prose, ms.end())
+            if not mg:
+                break
+            i = mg.end()
     bad = []
-    for sha in dict.fromkeys(m.group(1) for m in sha_re.finditer(prose)):
+    for sha in shas:
         try:
             pr = subprocess.run(["git", "-C", tree, "merge-base", "--is-ancestor", sha, "HEAD"],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
