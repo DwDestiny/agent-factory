@@ -536,7 +536,7 @@ PYAUDITSAMPLE
 ok "过程打分抽样·新91/新84：跳过 rc=73/75/76/124、quota-exhausted 与 0B/空白 stdout 且空 raw 的空轮；brief.full.md 优先、老目录回退 brief.run.md，真失败排前且原过滤不变" $?
 
 # 15. 新115：发版/体验文档活（地盘含 CHANGELOG.md 或 .factory/trial/）正文写的提交号必须在目标工作树 HEAD 祖先链里：
-#     没合入的子提交、仓库里没有的提交都退 2 拦下并给出路；祖先提交放行；地盘不沾发版文档、或提交号只在围栏代码块里，不查。
+#     没合入的子提交、仓库里没有的提交都退 2 拦下并给出路；祖先提交放行；地盘不沾发版文档、或提交号只在 ```sh 程序代码块里，不查（markdown/无语言围栏照查，见 20）。
 #     目标工作树按头部 工作树： 取（和 pump._brief_tree_root 同口径），点名的树不在就看当前仓库根。
 #     （负向核对见 A1 撤修：去掉新115 那段，child/ghost/fallback 三条退 2 红）
 mkdir -p "$T/n115"; N115W="$T/n115/wt"
@@ -551,7 +551,7 @@ n115brief "_tmp/wt-n115-none" "CHANGELOG.md" "修复提交：deadbeefcafe1234 �
 n115brief "$N115W" "CHANGELOG.md" "发版说明写：修复提交 \`$n115_bsha\` 已合入。" ancestor
 n115brief "$N115W" "scripts/forms.py" "修复提交 \`$n115_csha\` 已合入。" notdoc
 n115brief "$N115W" "CHANGELOG.md" "说明：
-\`\`\`
+\`\`\`sh
 提交 $n115_csha
 \`\`\`
 完。" fenced
@@ -567,7 +567,7 @@ n115_c="$(cat "$T/n115/child.out")"; n115_g="$(cat "$T/n115/ghost.out")"; n115_f
   && [ "$(cat "$T/n115/notdoc.rc")" = 0 ] && [ ! -s "$T/n115/notdoc.out" ] \
   && [ "$(cat "$T/n115/fenced.rc")" = 0 ] && [ ! -s "$T/n115/fenced.out" ]; r=$?
 [ $r = 0 ] || { echo "--n115--"; for nm in child ghost fallback ancestor notdoc fenced; do echo "# $nm rc=$(cat "$T/n115/$nm.rc")"; cut -c1-240 "$T/n115/$nm.out"; done; }
-ok "入队硬检查·新115：发版/体验文档活引用没合入或不存在的提交退 2 并指路（先合入依赖提交或变基，判据加 merge-base --is-ancestor）；祖先提交放行，地盘不沾发版文档与只在围栏里的提交号不查，点名的工作树不在时看当前仓库根" $r
+ok "入队硬检查·新115：发版/体验文档活引用没合入或不存在的提交退 2 并指路（先合入依赖提交或变基，判据加 merge-base --is-ancestor）；祖先提交放行，地盘不沾发版文档与只在 \`\`\`sh 程序代码块里的提交号不查，点名的工作树不在时看当前仓库根" $r
 
 # 16. 新113：地盘动主桶而主桶余量 < 500 B：退 0 不拦，stderr 写明当前字节数与余量，并提醒先做零信息损失精简或把示例挪到 assets/examples/；
 #     余量够、或地盘不沾主桶时不提醒。（负向核对见 A1 撤修：把新113 那句改回旧文案，hint 断言红）
@@ -636,13 +636,13 @@ FAC_PROJECT_ROOT="$T/n113/big" bash "$H/.factory/brief-check.sh" "$T/n113/ncothe
 ok "入队硬检查·新115/新113/新68 没有判据节也照查：地盘含 CHANGELOG.md 或 .factory/trial/、正文引用没合入或不存在的提交、无判据节 → 退 2 并指路；祖先提交与不沾发版文档放行；无判据节而主桶余 400 B 时退 0 且 stderr 照样提醒，余量够或地盘不沾主桶不提醒；无判据节而发版活正文反引号点名不存在的脚本路径同样退 2" $r
 
 # 19. 新115 认链接写法 /commit/<sha>（返工 F2）：以前正则只认「提交 <sha>」「commit <sha>」，CHANGELOG 常见的
-#     https://github.com/org/repo/commit/<sha> 提不到提交号、退 0 放行。现在没合入的子提交、仓库里没有的提交照拦，祖先提交放行；链接只在围栏代码块里不查。
+#     https://github.com/org/repo/commit/<sha> 提不到提交号、退 0 放行。现在没合入的子提交、仓库里没有的提交照拦，祖先提交放行；链接只在 ```sh 程序代码块里不查。
 #     （负向核对见 A1 撤修：把 sha_re 的 [：:\s`/] 改回 [：:\s`]，urlchild/urlghost 红）
 n115brief "$N115W" "CHANGELOG.md" "见 https://github.com/org/repo/commit/$n115_csha 已修。" urlchild
 n115brief "$N115W" "CHANGELOG.md" "见 https://github.com/org/repo/commit/$n115_bsha 已修。" urlanc
 n115brief "$N115W" ".factory/trial/0.16.md" "见 https://github.com/org/repo/commit/deadbeefcafe1234 已修。" urlghost
 n115brief "$N115W" "CHANGELOG.md" "说明：
-\`\`\`
+\`\`\`sh
 https://github.com/org/repo/commit/$n115_csha
 \`\`\`
 完。" urlfenced
@@ -655,4 +655,98 @@ done
   && [ "$(cat "$T/n115/urlanc.rc")" = 0 ] && [ ! -s "$T/n115/urlanc.out" ] \
   && [ "$(cat "$T/n115/urlfenced.rc")" = 0 ] && [ ! -s "$T/n115/urlfenced.out" ]; r=$?
 [ $r = 0 ] || { echo "--n115-url--"; for nm in urlchild urlanc urlghost urlfenced; do echo "# $nm rc=$(cat "$T/n115/$nm.rc")"; cut -c1-240 "$T/n115/$nm.out"; done; }
-ok "入队硬检查·新115 认链接写法 /commit/<sha>：没合入的子提交、仓库里没有的提交退 2 并指路；祖先提交放行；链接只在围栏代码块里不查" $r
+ok "入队硬检查·新115 认链接写法 /commit/<sha>：没合入的子提交、仓库里没有的提交退 2 并指路；祖先提交放行；链接只在 \`\`\`sh 程序代码块里不查" $r
+
+# 20. 新115/新68 围栏只跳过程序/命令代码块（返工 F1）：以前所有围栏整块跳过，CHANGELOG 草稿放进 markdown 或无语言围栏就绕过祖先链和幽灵路径检查。
+#     现在 markdown/无语言/不认识的标签（查不出算拦）照当正文查：里面写没合入的子提交、点名不存在的脚本路径都退 2；祖先提交放行；
+#     ```sh、大写 ```BASH 这类程序代码块照旧跳过不误拦。
+#     （负向核对见 A1 撤修：把 新68/新115 两处 code_fenced 改回 fence_of，mdchild/plainchild/ghostmd 红）
+n115brief "$N115W" "CHANGELOG.md" "草稿：
+\`\`\`markdown
+## 0.16.1
+- 修复提交 $n115_csha 已合入。
+\`\`\`" mdchild
+n115brief "$N115W" "CHANGELOG.md" "草稿：
+\`\`\`
+- 修复提交 $n115_csha 已合入。
+\`\`\`" plainchild
+n115brief "$N115W" ".factory/trial/0.16.md" "草稿：
+\`\`\`Markdown
+- commit: $n115_csha
+\`\`\`" capfchild
+n115brief "$N115W" "CHANGELOG.md" "草稿：
+\`\`\`elixir
+- 提交：$n115_csha
+\`\`\`" unkchild
+n115brief "$N115W" "CHANGELOG.md" "示例：
+\`\`\`sh
+提交 $n115_csha
+\`\`\`
+完。" shchild
+n115brief "$N115W" "CHANGELOG.md" "示例：
+\`\`\`BASH
+提交 $n115_csha
+\`\`\`
+完。" capfsh
+n115brief "$N115W" "CHANGELOG.md" "草稿：
+\`\`\`markdown
+- 修复提交 $n115_bsha 已合入。
+\`\`\`" mdanc
+n115brief "$N115W" "CHANGELOG.md" "草稿：
+\`\`\`
+- 修复提交 $n115_bsha 已合入。
+\`\`\`" plainanc
+n115brief "$N115W" "CHANGELOG.md" "草稿：
+\`\`\`markdown
+- \`scripts/nope-ghost.py\` 修了泄漏。
+\`\`\`" ghostmd
+n115brief "$N115W" "CHANGELOG.md" "示例：
+\`\`\`sh
+python3 \`scripts/nope-ghost.py\`
+\`\`\`" ghostsh
+n115f_names="mdchild plainchild capfchild unkchild shchild capfsh mdanc plainanc ghostmd ghostsh"
+for nm in $n115f_names; do
+  (cd "$H" && bash .factory/brief-check.sh "$T/n115/$nm.md" testjob 作者) > "$T/n115/$nm.out" 2>&1; echo $? > "$T/n115/$nm.rc"
+done
+n115f_bad=0
+for nm in mdchild plainchild capfchild unkchild; do
+  { [ "$(cat "$T/n115/$nm.rc")" = 2 ] && has "$(cat "$T/n115/$nm.out")" "$n115_csha" && has "$(cat "$T/n115/$nm.out")" '不在 HEAD 祖先链里'; } || n115f_bad=1
+done
+{ [ "$(cat "$T/n115/shchild.rc")" = 0 ] && [ ! -s "$T/n115/shchild.out" ] && [ "$(cat "$T/n115/capfsh.rc")" = 0 ] && [ ! -s "$T/n115/capfsh.out" ] \
+  && [ "$(cat "$T/n115/mdanc.rc")" = 0 ] && [ ! -s "$T/n115/mdanc.out" ] && [ "$(cat "$T/n115/plainanc.rc")" = 0 ] && [ ! -s "$T/n115/plainanc.out" ] \
+  && [ "$(cat "$T/n115/ghostmd.rc")" = 2 ] && has "$(cat "$T/n115/ghostmd.out")" '发版活正文（反引号里）点名的仓库路径不存在' && has "$(cat "$T/n115/ghostmd.out")" 'scripts/nope-ghost.py' \
+  && [ "$(cat "$T/n115/ghostsh.rc")" = 0 ] && [ ! -s "$T/n115/ghostsh.out" ]; } || n115f_bad=1
+[ "$n115f_bad" = 0 ] || { echo "--n115-fence--"; for nm in $n115f_names; do echo "# $nm rc=$(cat "$T/n115/$nm.rc")"; cut -c1-240 "$T/n115/$nm.out"; done; }
+ok "入队硬检查·新115/新68 围栏只跳过程序代码块：CHANGELOG 草稿放进 markdown/无语言/不认识的围栏，里面没合入的子提交、不存在的脚本路径照样退 2；祖先提交放行；\`\`\`sh 与大写 \`\`\`BASH 代码块不误拦" $n115f_bad
+
+# 21. 新115 认不分大小写、复数和连写的多个提交号（返工 F2）：以前正则区分大小写、只认单数 commit，Release notes: Commit <未合入> 和
+#     Includes commits <祖先> <未合入> 都提不到提交号、退 0 放行。现在 Commits/COMMIT、链接 /COMMIT/ 同样核；前缀后面用空白、逗号、顿号、and/&、反引号
+#     连着的提交号逐个核，混进没合入的就退 2 并只点名坏的；全是祖先放行；遇到别的文本就停，没有前缀的裸词不碰。
+#     （负向核对见 A1 撤修：把 sha_re 改回区分大小写的 (?:提交|commit)[：:\s\`/]*([0-9a-f]{7,40})(?![0-9a-fA-F]) 并去掉后面的连写提取，capchild/manychild 红）
+git -C "$N115W" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base2   # 再叠一个祖先提交，凑两个祖先
+n115_h2="$(git -C "$N115W" rev-parse HEAD)"
+n115brief "$N115W" "CHANGELOG.md" "Release notes: Commit $n115_csha" capchild
+n115brief "$N115W" "CHANGELOG.md" "见 https://github.com/org/repo/COMMIT/$n115_csha 已修。" caplink
+n115brief "$N115W" "CHANGELOG.md" "Includes commits $n115_bsha $n115_csha" manychild
+n115brief "$N115W" "CHANGELOG.md" "Includes commits $n115_bsha $n115_h2" manyok
+n115brief "$N115W" "CHANGELOG.md" "Includes commits $n115_bsha then $n115_csha" stoptext
+n115brief "$N115W" "CHANGELOG.md" "占位词 deadbeefcafe1234 不是提交号。" bareword
+n115_i=0
+for n115_sep in '、' ',' ' and ' '&'; do
+  n115_i=$((n115_i + 1))
+  n115brief "$N115W" "CHANGELOG.md" "Includes commits $n115_bsha${n115_sep}$n115_csha" "sep$n115_i"
+done
+n115brief "$N115W" "CHANGELOG.md" "Includes commits \`$n115_bsha\`, \`$n115_csha\`" sepbt
+n115m_names="capchild caplink manychild manyok stoptext bareword sep1 sep2 sep3 sep4 sepbt"
+for nm in $n115m_names; do
+  (cd "$H" && bash .factory/brief-check.sh "$T/n115/$nm.md" testjob 作者) > "$T/n115/$nm.out" 2>&1; echo $? > "$T/n115/$nm.rc"
+done
+n115m_bad=0
+for nm in $n115m_names; do
+  case "$nm" in manyok|stoptext|bareword) continue ;; esac   # 这三条是放行的
+  { [ "$(cat "$T/n115/$nm.rc")" = 2 ] && has "$(cat "$T/n115/$nm.out")" "$n115_csha" && has "$(cat "$T/n115/$nm.out")" '不在 HEAD 祖先链里' && ! has "$(cat "$T/n115/$nm.out")" "$n115_bsha"; } || n115m_bad=1
+done
+{ [ "$(cat "$T/n115/manyok.rc")" = 0 ] && [ ! -s "$T/n115/manyok.out" ] && [ "$(cat "$T/n115/stoptext.rc")" = 0 ] && [ ! -s "$T/n115/stoptext.out" ] \
+  && [ "$(cat "$T/n115/bareword.rc")" = 0 ] && [ ! -s "$T/n115/bareword.out" ]; } || n115m_bad=1
+[ "$n115m_bad" = 0 ] || { echo "--n115-multi--"; for nm in $n115m_names; do echo "# $nm rc=$(cat "$T/n115/$nm.rc")"; cut -c1-240 "$T/n115/$nm.out"; done; }
+ok "入队硬检查·新115 认不分大小写的 Commit/COMMIT、复数 commits 和连写的多个提交号：大写 Commit、链接 /COMMIT/、commits 后混进没合入的提交（空白、逗号、顿号、and/&、反引号分隔）都退 2 且只点名坏的；全是祖先放行；遇别的文本就停，没前缀的裸词不碰" $n115m_bad
