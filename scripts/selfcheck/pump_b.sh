@@ -791,6 +791,39 @@ case "$arauto_out" in *ARAUTOOK*) arauto_ok=0;; (*) arauto_ok=1;; esac
 [ "$arauto_rc$arauto_ok" = 00 ] || { echo "--53 FAC_AUTO_REWORK 五道护栏--"; printf '%s\n' "$arauto_out" | tail -45; }
 ok "FAC_AUTO_REWORK 默认 2 轮与五道硬护栏：0|1|2 解析/钳位/非法告警；默认 2 轮内不同错自动入队、到顶/同错两轮/BLOCKED/ENV/判不了/敏感领域/扩地盘/删断言任一停并升级主控 AI；events.jsonl 审计；返工书锁原地盘禁删断言且交卷照跑审查+验收+CI；显式 =0 保持手动返工" $(( arauto_rc | arauto_ok ))
 
+# 53a. FAC_AUTO_REWORK 越界钳位可见提示：5 / 99 / 带空白的 7 钳成 2 并往 stderr 提示恰好一行（带原值、上限 2、钳为 2、可选写法）；
+#     正好到顶（2、带空白或前导 0 的 2）、开着（on/true/yes）、关着（0/off/false）、1、空串完全静默；认不出的仍是“警告”退回默认 2
+#     （负向：>2 钳位不出声，断言红；把 2/on/true/yes/0/1/空串也打上提示，断言红）
+arewc_out="$(python3 - "$H" <<'PYAREWORKC' 2>&1
+import contextlib, io, os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump_rework
+def rounds(raw):
+    """读一次 FAC_AUTO_REWORK 的轮数，回 (轮数, 这一行的 stderr)。"""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        n = pump_rework.auto_rework_rounds(raw)
+    return n, err.getvalue()
+# 超过上限：5、99、带空白的 7 都钳成 2，stderr 恰好一行“提示”（带变量名、原值、上限 2、钳为 2、可选写法）
+for raw in ("5", "99", " 7 "):
+    n, err = rounds(raw)
+    assert n == 2, (raw, n)
+    assert err.count("\n") == 1 and "提示" in err and "FAC_AUTO_REWORK" in err and raw in err, (raw, err)
+    assert "超过上限 2" in err and "钳位为 2" in err and "off/false" in err, (raw, err)
+# 正好到顶、开着、关着、空串、带空白或前导 0 的 2：完全静默，一个字都不多打
+for raw in ("2", "on", "true", "yes", "1", "0", "off", "false", "", " 2 ", "02", "+2"):
+    n, err = rounds(raw)
+    assert err == "", (raw, err)
+assert rounds("2")[0] == 2 and rounds("on")[0] == 2 and rounds("0")[0] == 0 and rounds("")[0] == 2
+# 认不出的仍是“警告”退回默认 2，不是钳位提示
+n, err = rounds("bogus")
+assert n == 2 and err.count("\n") == 1 and "警告" in err and "认不出" in err and "钳位" not in err, err
+print("AREWORKCLAMPOK")
+PYAREWORKC
+)"; arewc_rc=$?
+case "$arewc_out" in *AREWORKCLAMPOK*) arewc_ok=0;; (*) arewc_ok=1;; esac
+[ "$arewc_rc$arewc_ok" = 00 ] || { echo "--53a FAC_AUTO_REWORK 越界钳位提示--"; printf '%s\n' "$arewc_out" | tail -20; }
+ok "FAC_AUTO_REWORK 越界钳位提示：>2 钳成 2 并往 stderr 提示一行；2/on/true/yes/0/1/空串静默；认不出仍是警告退回 2" $(( arewc_rc | arewc_ok ))
+
 # 53b. 返工护栏边界回归 F1–F4：
 #     F1 护栏② 明确拒绝 step.block=True 与阻断级 severity（阻断/blocker/critical/high，无敏感词也拦）并升级主控；局部[中] block=False 局部单测失败允许自动返工；
 #     F2 护栏③ 失败指纹只取 status==FAIL 的步骤，同一失败在 CI=SKIP 与 CI=PASS 两轮算出完全一致的 fail_sig，第 2 轮同错立刻触发护栏③升级主控；
