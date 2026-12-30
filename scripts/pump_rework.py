@@ -4,6 +4,7 @@ scripts/pump.py 的 finalize_one 只调这里的入口，别处不改。情况�
 退回旧做法（环境变量，缺省都走新的）：FAC_AUTO_REWORK=off（NO 照旧通知主控）、FAC_AUTO_ACCEPT=off（不自动生成验收）、
 FAC_AUTO_REVIEW=off（风险件也不自动生成审查）、FAC_NOVERDICT_RETRY=off（没结论照旧算没过记一轮）。
 Pos: 调度改造“泵接返工”。只做机械的事：抄报告里的“[级别] 文件:行 …”各行，不判断对错。"""
+import ast
 import fnmatch
 import hashlib
 import json
@@ -436,10 +437,62 @@ def _paren_delta(body):
     return len(re.findall(r"[(\[]", s)) - len(re.findall(r"[)\]]", s))
 
 
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def _py_line_states(text, n):
+    """能当 Python 解析的文件：按语法树取每行是不是 assert 语句跨到的行、是不是在测试函数体里
+    （包住这一行的几层函数里取最里层，它叫 test_ 才算；测试函数里嵌套的 def 之后回到外层照样算）。
+    解析不了（语法错、别的语言）回 (None, None)，调用方退回按行判断。"""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None, None
+    asserts = [x for x in ast.walk(tree) if isinstance(x, ast.Assert)]
+    fns = [x for x in ast.walk(tree) if isinstance(x, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    regions, in_tests = [], []
+    for i in range(1, n + 1):
+        regions.append(any(x.lineno <= i <= (x.end_lineno or x.lineno) for x in asserts))
+        hit = None
+        for f in fns:      # 包住这一行的函数里最里层的那个（起始行最大）
+            if f.lineno <= i <= (f.end_lineno or f.lineno) and (hit is None or f.lineno >= hit.lineno):
+                hit = f
+        in_tests.append(bool(hit and hit.name.startswith("test_")))
+    return regions, in_tests
+
+
+def _line_states(text):
+    """整份文件逐行算两样状态（不看 diff 上下文窗口）：返回 (regions, in_tests)。
+    regions[i]：第 i+1 行在多行断言区间里——assert 开了括号还没合上（含开头那行），或 Python assert 语句跨到的行；
+    in_tests[i]：第 i+1 行在测试函数体里——按 def/it(/test(/describe( 行起、缩回那一级止，
+    能当 Python 解析的再并上语法树的结果。读不到/解析不了的按行判断，偏严不偏松。"""
+    lines = text.split("\n")
+    regions, in_tests = [], []
+    depth, kind, ind = 0, None, -1
+    for body in lines:
+        hit = depth > 0 or bool(TEST_ASSERT_RE.search(body))
+        regions.append(hit)
+        if hit:
+            depth = max(0, depth + _paren_delta(body))
+        cur = _test_def_kind(body)
+        if cur is not None:
+            kind, ind = cur, len(body) - len(body.lstrip())
+        elif body.strip() and not body.lstrip().startswith("#") and len(body) - len(body.lstrip()) <= ind:
+            kind = None   # 缩回到 def 那一级：这个函数到此为止
+        in_tests.append(bool(kind))
+    py_regions, py_tests = _py_line_states(text, len(lines))
+    if py_regions is not None:
+        regions = [a or b for a, b in zip(regions, py_regions)]
+        in_tests = [a or b for a, b in zip(in_tests, py_tests)]
+    return regions, in_tests
+
+
 def _test_diff_violation(wt, base_ref=""):
     """护栏④真实 diff：检查工作树本轮返工范围（base_ref..HEAD；没给/无效就回退 HEAD^..HEAD）里
     测试文件是否删除了任意断言/用例行（deleted_total > 0，一删一增改写也拦；多行断言 assert ( … ) 区间里的行也算）、
     新增跳过标记，或测试函数里新增早退 return / 测试文件里新增裸 return。
+    每行的状态按整份文件算（改前、改后各一份），hunk 里的行按自己的行号去查，不靠 diff 的上下文窗口：
+    离 assert ( 多远的多行断言、离 def 多深的 return 都一样看得到。
     工作树不存在、不是 git 仓、没有新提交都安全跳过返回空串。"""
     if not wt or not os.path.isdir(wt):
         return ""
@@ -475,7 +528,7 @@ def _test_diff_violation(wt, base_ref=""):
             return ""
         base = "HEAD^"
     rng = base + "..HEAD"
-    p = git("diff", "--name-only", "-z", rng)
+    p = git("diff", "--name-only", "-z", "--no-renames", rng)   # 不认改名：改名的测试文件两头都当测试文件查
     if not p or p.returncode != 0:
         return ""
     names = [x for x in (p.stdout or "").split("\0") if x]
@@ -485,47 +538,38 @@ def _test_diff_violation(wt, base_ref=""):
     deleted_total = added_total = 0
     skip_hits = []
     return_hits = []
-    # v0.16 发版前体验 T03：--unified=5 带上下文——多行断言（assert (\n x == 1\n)）开了括号没合上的区间里，
-    # - 行哪怕没有 assert 关键字也算删改断言；测试函数里新增的早退 return、测试文件里新增的裸 return 也拦
+    def blob(rev):
+        p = git("show", rev + ":" + name)
+        return p.stdout if p and p.returncode == 0 else ""
+
     for name in test_names:
-        d = git("diff", "--no-color", "--unified=5", rng, "--", name)
+        d = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0", rng, "--", name)
         if not d or d.returncode != 0:
             continue
-        in_hunk = False
-        depth = 0          # 多行断言区间：> 0 表示上一条 assert 行的括号还没合上
-        in_test = False    # hunk 所在函数（按最近的上下文 def/it(/test(/describe( 行）是测试函数
+        old_regions, _ = _line_states(blob(base))     # - 行查改前那份；+ 行查改后那份
+        _, new_tests = _line_states(blob(head))
+        o = n = 0          # 下一条 - / + 行在改前 / 改后文件里的行号（hunk 头给的起点，逐行往下数）
         for line in (d.stdout or "").splitlines():
-            if line.startswith("@@"):
-                in_hunk = True
-                depth = 0
-                in_test = False
+            m = _HUNK_RE.match(line)
+            if m:
+                o, n = int(m.group(1)), int(m.group(2))
                 continue
-            if not in_hunk:
+            if not o and not n:   # 第一个 hunk 头之前：--- / +++ 文件头
                 continue
-            if line.startswith("+"):
+            if line.startswith("-"):
+                if o - 1 >= len(old_regions) or old_regions[o - 1]:   # 行号对不上（内容读不到）算删了断言
+                    deleted_total += 1
+                o += 1
+            elif line.startswith("+"):
                 body = line[1:]
+                in_test = n - 1 >= len(new_tests) or new_tests[n - 1]   # 读不到内容算在测试函数里
+                n += 1
                 if TEST_SKIP_RE.search(body):
                     skip_hits.append("{}:{}".format(name, body.strip()[:80]))
                 if TEST_ASSERT_RE.search(body):
                     added_total += 1
                 if (in_test and _ANY_RETURN_RE.match(body)) or _BARE_RETURN_RE.match(body):
                     return_hits.append("{}:{}".format(name, body.strip()[:80]))
-                kind = _test_def_kind(body)      # 新增的 def 行之后就是另一个函数了（测试函数里新写的 helper）
-                if kind is not None:
-                    in_test = kind
-            elif line.startswith("-"):
-                body = line[1:]
-                if depth > 0 or TEST_ASSERT_RE.search(body):
-                    deleted_total += 1
-                if depth > 0 or TEST_ASSERT_RE.search(body):
-                    depth = max(0, depth + _paren_delta(body))
-            elif line.startswith(" "):
-                body = line[1:]
-                if depth > 0 or TEST_ASSERT_RE.search(body):
-                    depth = max(0, depth + _paren_delta(body))
-                kind = _test_def_kind(body)
-                if kind is not None:
-                    in_test = kind
     if skip_hits:
         return "测试文件新增跳过标记（{}）".format("；".join(skip_hits[:3]))
     if return_hits:

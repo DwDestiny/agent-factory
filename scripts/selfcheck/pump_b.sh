@@ -796,6 +796,7 @@ ok "FAC_AUTO_REWORK 默认 2 轮与五道硬护栏：0|1|2 解析/钳位/非法�
 #     F2 护栏③ 失败指纹只取 status==FAIL 的步骤，同一失败在 CI=SKIP 与 CI=PASS 两轮算出完全一致的 fail_sig，第 2 轮同错立刻触发护栏③升级主控；
 #     F3 护栏⑤ 模拟主控 >30 分钟未读，自动返工/升级审计仍直接原子落盘 .factory/pump/events.jsonl（统一 JSON 行），绝不落进 events.pending.json；
 #     F4 护栏④ 真实临时 git 仓工作树本轮返工范围（before_head..HEAD，缺省回退 HEAD^..HEAD）diff：测试文件删除/改写任意断言/用例行（一删一增改写也不抵消）或新增 skip 标记立刻拦停升级主控；纯新增断言行或只改实现文件放行；无工作树/非 git/无 HEAD^/无新提交安全跳过
+#         行的状态按整份文件逐行算、不靠 diff 上下文窗口：离 assert ( 超 5 行的多行断言改中间行、离 def 超 5 行的 return x、嵌套 def 之后的 return 都拦；helper 的 return 值放行
 #     （负向核对：护栏② 不看 block/severity、护栏③ 把 PASS/SKIP 算进签名、护栏⑤ 走 append_event 落 pending、护栏④ 不看真实 diff / 只看最后一提交 / 一删一增抵消，对应断言各红）
 arfix_out="$(python3 - "$H" "$T" <<'PYARFIX' 2>&1
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -968,6 +969,36 @@ try:
     ok, why = pump_rework.check_auto_rework(root=root, thing="f4add", max_rounds=2, rounds=0,
                                             statuses=["FAIL"], findings=["tests/test_a.py:1 局部单测失败"])
     assert ok and "五道护栏通过" in why, (ok, why)
+    # 负向③：多行断言 assert ( 开了括号，离 assert 超过 5 行的中间行改期望值 → 拦停（状态按整份文件逐行算，不靠 diff 上下文窗口）
+    wtl = wt_for("f4long")
+    long_body = "def test_long():\n    assert (\n" + "        1 == 1,\n" * 6
+    open(os.path.join(wtl, "tests", "test_long.py"), "w", encoding="utf-8").write(long_body + "        result == 1,\n    )\n")
+    git("add", "-A", cwd=wtl); git("commit", "-qm", "新增长断言", cwd=wtl)
+    open(os.path.join(wtl, "tests", "test_long.py"), "w", encoding="utf-8").write(long_body + "        result == 2,\n    )\n")
+    git("add", "-A", cwd=wtl); git("commit", "-qm", "返工改长断言中间行", cwd=wtl)
+    assert "删除或改写了断言" in pump_rework._test_diff_violation(wtl), "长多行断言离 assert 超 5 行的中间行被改，必须拦"
+    # 负向④：测试函数里离 def 超 5 行处新增 return x，跳过后面的断言 → 拦停
+    wtr2 = wt_for("f4deep")
+    open(os.path.join(wtr2, "tests", "test_a.py"), "w", encoding="utf-8").write(
+        "def test_ok():\n" + "    x = 1\n" * 8 + "    return x\n    assert 1 == 1\n    assert 2 == 2\n")
+    git("add", "-A", cwd=wtr2); git("commit", "-qm", "返工深层早退", cwd=wtr2)
+    ok, why = pump_rework.check_auto_rework(root=root, thing="f4deep", max_rounds=2, rounds=0,
+                                            statuses=["FAIL"], findings=["tests/test_a.py:1 局部单测失败"])
+    assert not ok and "护栏④" in why and "早退 return" in why, (ok, why)
+    # 负向④b：测试函数里先写个嵌套 def 再 return x（按最近的 def 算会当成 helper 放过）→ 仍拦
+    wtn = wt_for("f4nest")
+    open(os.path.join(wtn, "tests", "test_a.py"), "w", encoding="utf-8").write(
+        "def test_ok():\n    def _noop():\n        pass\n    return x\n    assert 1 == 1\n    assert 2 == 2\n")
+    git("add", "-A", cwd=wtn); git("commit", "-qm", "返工嵌套 def 后早退", cwd=wtn)
+    assert "早退 return" in pump_rework._test_diff_violation(wtn), "测试函数里嵌套 def 之后的 return 仍算早退"
+    # 正向：测试文件里新增带 return 值的 helper 和一条新用例，没动既有断言 → 放行（helper 的 return 不算早退）
+    wth = wt_for("f4helper")
+    open(os.path.join(wth, "tests", "test_a.py"), "w", encoding="utf-8").write(
+        "def helper():\n    return 1\n\ndef test_ok():\n    assert 1 == 1\n    assert 2 == 2\n\ndef test_new():\n    assert helper() == 1\n")
+    git("add", "-A", cwd=wth); git("commit", "-qm", "返工加 helper 和用例", cwd=wth)
+    ok, why = pump_rework.check_auto_rework(root=root, thing="f4helper", max_rounds=2, rounds=0,
+                                            statuses=["FAIL"], findings=["tests/test_a.py:1 局部单测失败"])
+    assert ok and "五道护栏通过" in why, ("helper 的 return 值不应算早退", ok, why)
     print("ARFIXOK")
 finally:
     shutil.rmtree(root, ignore_errors=True)
