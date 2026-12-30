@@ -170,10 +170,11 @@ got_down_same = case({"stderr.txt": "try_files /$1 =404;\nError: HTTP 404 - mode
 assert got_down_same and got_down_same["kind"] == "下架" and "model foo does not exist" in got_down_same["detail"] and "try_files" not in got_down_same["detail"], got_down_same
 assert case({"stderr.txt": "Error: HTTP 404 - model test_model does not exist\n"})["kind"] == "下架"
 assert case({"stderr.txt": "HTTP 404: models/gemini-x is not found for API version v1beta\n"})["kind"] == "下架"
-got_down_block = case({"stderr.txt": 'HTTP/1.1 404 Not Found\n{\n  "error": {\n    "type": "not_found_error",\n    "message": "The model foo does not exist"\n  }\n}\n'})
+got_down_block = case({"stderr.txt": 'HTTP/1.1 404 Not Found\n{\n  "error": {\n    "type": "not_found_error",\n    "message": "The model foo does not exist. See docs for supported models."\n  }\n}\n'})
 assert got_down_block and got_down_block["kind"] == "下架" and "does not exist" in got_down_block["detail"], got_down_block
 assert case({"stderr.txt": "HTTP 502 Bad Gateway from upstream\n"})["kind"] == "上游故障"
 assert case({"stderr.txt": "HTTP/1.1 503 Service Unavailable\n"})["kind"] == "上游故障"
+assert case({"stderr.txt": "openai.error.ServiceUnavailableError: The server had an error while processing your request\n"})["kind"] == "上游故障"
 assert case({"stderr.txt": "HTTP/1.1 507 Insufficient Storage\n"})["kind"] == "上游故障"
 assert case({"relay.log": "status=507 upstream storage full\n"})["kind"] == "上游故障"
 assert case({"relay.log": "line=primary error=ConnectionRefusedError\n"})["kind"] == "上游故障"

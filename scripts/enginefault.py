@@ -366,7 +366,7 @@ _HTTP_KV_HEADER_RE = re.compile(
     r"cache-control|location|retry-after|vary|etag|x-[a-z0-9-]+)\s*:"
 )
 
-_MODEL_NOT_FOUND_RE = re.compile(r"(?i)\bmodel[_ -]?not[_ -]?found\b")
+_MODEL_NOT_FOUND_RE = re.compile(r"(?i)\bmodel[_ -]?not[_ -]?found(?:error|exception)?\b")
 _HTTP_404_CTX_RE = re.compile(
     r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?)\s*[:=\-]?\s*404\b"
     r"|[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?404[\"']?(?=\s*[,}\]]|$)"
@@ -400,7 +400,7 @@ _AUTH_STRONG_RE = re.compile(
     r"|\blogin[\s_-]*required\b|\bnot[\s_-]*logged[\s_-]*in\b"
     r"|未登录|登录失效|登录已过期"
 )
-_AUTH_UNAUTH_RE = re.compile(r"(?i)\bunauthorized\b")
+_AUTH_UNAUTH_RE = re.compile(r"(?i)\bunauthorized(?:error|exception)?\b")
 _AUTH_403_CTX_RE = re.compile(
     r"(?i)(?:\bHTTP(?:/\d(?:\.\d)?)?|\bstatus(?:\s*_?code)?|\b(?:API\s*)?error(?:\s+code)?)\s*[:=\-]?\s*403\b"
     r"|[\"'](?:status|status_code|statusCode|code)[\"']\s*:\s*[\"']?403[\"']?(?=\s*[,}\]]|$)"
@@ -422,10 +422,10 @@ _UPSTREAM_5XX_CTX_RE = re.compile(
     r"cloudflare|a\s+timeout\s+occurred|timeout\b|error\b)"
 )
 _UPSTREAM_PHRASE_RE = re.compile(
-    r"(?i)\bbad[\s_-]*gateway\b"
-    r"|\bgateway[\s_-]*time[\s_-]?out\b"
-    r"|\bservice[\s_-]*unavailable\b"
-    r"|\binternal[\s_-]*server[\s_-]*error\b"
+    r"(?i)\bbad[\s_-]*gateway(?:error|exception)?\b"
+    r"|\bgateway[\s_-]*time[\s_-]?out(?:error|exception)?\b"
+    r"|\bservice[\s_-]*unavailable(?:error|exception)?\b"
+    r"|\binternal[\s_-]*server[\s_-]*error(?:exception)?\b"
     r"|\b(?:this\s+|the\s+)?model[\s_-]*is[\s_-]*(?:currently[\s_-]*)?unavailable\b"
     r"|\btemporarily[\s_-]*unavailable\b"
     r"|\boverloaded[_ -]?error\b"
@@ -438,13 +438,13 @@ _UPSTREAM_PHRASE_RE = re.compile(
     r"|\ball\s+upstream\s+lines\s+failed\b"
 )
 _CONNECT_FAULT_RE = re.compile(
-    r"(?i)\bconnection[\s_-]*(?:refused|reset|timed?[\s_-]*out)(?:error)?\b"
+    r"(?i)\bconnection[\s_-]*(?:refused|reset|timed?[\s_-]*out)(?:error|exception)?\b"
     r"|\bcould[\s_-]*not[\s_-]*connect\b"
     r"|\bnetwork[\s_-]*unreachable\b"
     r"|\btemporary[\s_-]*failure[\s_-]*in[\s_-]*name[\s_-]*resolution\b"
     r"|\bname[\s_-]*or[\s_-]*service[\s_-]*not[\s_-]*known\b"
     r"|\b(?:econnrefused|etimedout|gaierror)\b"
-    r"|\bline=\S+\s+error=(?:gaierror|TimeoutError|URLError|SSLError|RemoteDisconnected|BadStatusLine)\b"
+    r"|\bline=\S+\s+error=(?:gaierror|TimeoutError|URLError|SSLError|RemoteDisconnected|BadStatusLine|ConnectionError|ConnectionAbortedError)\b"
     r"|连不上"
 )
 _STARTUP_FAULT_RE = re.compile(
@@ -516,15 +516,20 @@ def _match_down_stream(lines):
             for j in range(i + 1, min(n, i + 7)):
                 nxt_raw = lines[j]
                 nxt = nxt_raw.strip()
-                if not nxt or _is_noise_line(nxt_raw) or _is_discussion_line(nxt_raw):
+                if not nxt or _is_noise_line(nxt_raw):
+                    break
+                if "{" in nxt:
+                    in_json = True
+                json_field = bool(in_json and _JSON_FIELD_LINE_RE.match(nxt))
+                if not json_field and _is_discussion_line(nxt_raw):
+                    break
+                if json_field and (_REPORT_DONE_CN_RE.search(nxt) or (not _NEGATED_DONE_EN_RE.search(nxt) and _HEAD_REPORT_TAIL_EN_RE.search(nxt))):
                     break
                 if _MODEL_NOT_FOUND_RE.search(nxt) or (_MODEL_WORD_RE.search(nxt) and _NOT_FOUND_WORD_RE.search(nxt)):
                     return "{} {}".format(line, nxt)
-                if "{" in nxt:
-                    in_json = True
                 if _HTTP_KV_HEADER_RE.match(nxt) or nxt in ("{", "}", "},"):
                     continue
-                if in_json and _JSON_FIELD_LINE_RE.match(nxt):
+                if json_field:
                     continue
                 if j >= i + 2:
                     break
