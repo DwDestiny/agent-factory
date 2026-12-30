@@ -1471,6 +1471,8 @@ tools_resolve() {
   fi
   TOOLS_DIR="${FAC_TOOLS_DIR:-$HOME/fac/tools}"
   case "$TOOLS_DIR" in "~") TOOLS_DIR="$HOME";; "~/"*) TOOLS_DIR="$HOME/${TOOLS_DIR#\~/}";; esac
+  while :; do case "$TOOLS_DIR" in *//*) TOOLS_DIR="${TOOLS_DIR%%//*}/${TOOLS_DIR#*//}" ;; *) break ;; esac; done   # 重复斜杠折叠、去尾斜杠后再核：$HOME// 与 $HOME、/// 与 / 同口径（和 remote_node_select 一样），不然只剥一个尾斜杠的家目录就绕过守卫
+  TOOLS_DIR="${TOOLS_DIR%/}"
 }
 tools_bad() { TOOLS_GUARD_WHY="$1"; return 3; }
 tools_ctrl() { (LC_ALL=C; case "$1" in *[[:cntrl:]]*) exit 0;; esac; exit 1); }
