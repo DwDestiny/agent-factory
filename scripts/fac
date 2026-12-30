@@ -744,10 +744,45 @@ doing() { LC_ALL=C awk -F'|' '/^\|/{s=$(NF-1); gsub(/^ +| +$/,"",s); if(s=="在�
 cur_ver() { local d; if [ -f "$(scope_file)" ]; then d="$(doing)"; [ "$(printf '%s\n' "$d" | grep -c .)" = 1 ] && echo "$d"
   else d="$(ls -t "$(pfile trial)"/*.md 2>/dev/null | head -1)"; [ -z "$d" ] || basename "$d" .md; fi; }   # 没有版本规划就看最近一份体验清单
 one_doing() { echo "$(scope_file) 里要恰好一版标“在做”，现在是：$(doing | tr '\n' ' ' | grep . || echo 没有)"; }
-# 发版前体验：清单写全了，“这版修”每条最后一格是“复验过”，“告诉用户”写了日子
+# 发版前体验：清单写全了，“这版修”每条最后一格是“复验过”，“告诉用户”写了日子，点名的修复提交都在当前 HEAD 的祖先里（trial_ancestors）
 trial_check() { local g r; case "$1" in */*|.*|'') echo "版本名不对：$1"; return 1;; esac; g="$(pfile "trial/$1.md")"
   doc_check "$g" "$SKD/assets/templates/trial.md" || return 1
-  r="$(LC_ALL=C awk '/^## /{s=$0;h=0;next} s=="## 这版修"&&/^\|/{if(!h++)next; if($0~/^\|[-| ]+$/)next; n=split($0,x,"|"); v=x[n-1]; gsub(/^ +| +$/,"",v); if(v!="复验过")print "没复验："$0} s=="## 告诉用户"&&/[0-9]+(-|\/|月)[0-9]+/{d=1} END{if(!d)print "告诉用户：写上哪天说的"}' "$g")"; [ -z "$r" ] || { echo "$r"; return 1; }; }
+  r="$(LC_ALL=C awk '/^## /{s=$0;h=0;next} s=="## 这版修"&&/^\|/{if(!h++)next; if($0~/^\|[-| ]+$/)next; n=split($0,x,"|"); v=x[n-1]; gsub(/^ +| +$/,"",v); if(v!="复验过")print "没复验："$0} s=="## 告诉用户"&&/[0-9]+(-|\/|月)[0-9]+/{d=1} END{if(!d)print "告诉用户：写上哪天说的"}' "$g")"; [ -z "$r" ] || { echo "$r"; return 1; }
+  trial_ancestors "$g"; }
+# “这版修”里点了名的修复提交，要在当前 HEAD 的祖先里：清单可以先于修复合入就写上“复验过”，只看字面会放行（v0.16 收口时漏过一次）。
+# 只认紧跟“提交”/“commit”的十六进制串（空格、冒号、反引号隔着都算；隔着记号又一位数字都没有的不算，多半是英文词），没写提交号的行不拦；别的节不看。
+# 不在 git 仓库里没处核，不拦。点到名的核不上（没有、不是祖先），或 git、python 没跑成，一律算没过
+trial_ancestors() { python3 - "$1" "$ROOT" <<'PY' 2>&1
+import re, subprocess, sys
+doc, root = sys.argv[1], sys.argv[2]
+def git(*a): return subprocess.run(["git", "-C", root] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+if git("rev-parse", "--is-inside-work-tree").stdout.strip() != "true": sys.exit(0)
+RX = re.compile(r"(?:提交|commit)(?P<gap>[\s：:`]*)(?P<sha>[0-9a-f]{7,})(?![0-9a-f])", re.I)
+refs, sec = {}, ""   # 提交号 → 点名它的几处（行号、编号）
+try:
+    with open(doc, encoding="utf-8", errors="replace") as f: lines = f.read().split("\n")
+except OSError as e: print("修复提交核不了：读不了 %s（%s）" % (doc, e.strerror)); sys.exit(1)
+for n, line in enumerate(lines, 1):
+    if line.startswith("## "): sec = line.strip(); continue
+    if sec != "## 这版修": continue
+    cells = [c.strip() for c in line.split("|")]
+    for m in RX.finditer(line):
+        sha = m.group("sha").lower()
+        if m.group("gap") and not re.search("[0-9]", sha): continue
+        spot = (n, cells[1] if line.startswith("|") and len(cells) > 2 else "")
+        if spot not in refs.setdefault(sha, []): refs[sha].append(spot)
+bad = []
+for sha, spots in refs.items():
+    at = "；".join("行：%d%s" % (n, "，" + tid if tid else "") for n, tid in spots)
+    if git("cat-file", "-e", sha + "^{commit}").returncode != 0: bad.append("修复提交未合入当前 HEAD：%s（%s）：当前仓库里没有这个提交" % (sha, at))
+    else:
+        rc = git("merge-base", "--is-ancestor", sha, "HEAD").returncode
+        if rc == 1: bad.append("修复提交未合入当前 HEAD：%s（%s）：仓库里有，但不在 HEAD 的历史里（合进主线的多半是别的提交号）" % (sha, at))
+        elif rc != 0: bad.append("修复提交核不了：%s（%s）：git 没跑成，退出 %d" % (sha, at, rc))
+if bad:
+    print("\n".join(bad)); print("“这版修”点名的修复提交都在当前 HEAD 的祖先里才算修了：把提交号改成合入主线后的那个，或等修复合入再跑 fac trial"); sys.exit(1)
+PY
+}
 # 一份文档照模板写全没有：doc_check <文档> <模板>
 doc_check() { local g="$1" t="$2" h r; [ -f "$g" ] || { echo "还没有 ${g}，照 $t 写"; return 1; }
   r="$(LC_ALL=C awk '/^## /{s=$0} /^> 例：/{print "例子没删："s} /^>/{next} s!="## 先这么假设"&&/(待定|猜的)(：|:)/{print "没定："$0} /^(\| *)?<.*>( *\|.*)?$/{print "没填："s" "$0}' "$g"

@@ -650,6 +650,21 @@ has "$o" '放行：' && [ "$ft_g" = 0 ]; ft_h=$?
 [ $ft_r = 0 ] || { echo "--fulltest ready a=$ft_a b=$ft_b c=$ft_c d=$ft_d e=$ft_e f=$ft_f g=$ft_g h=$ft_h--"; printf '%s\n' "$o"; cat _tmp/factory/bypass.tsv 2>/dev/null; }
 ok "完整测试接 fac ready：正式大版本无记录拦下，ready --beta 无水位线也硬拦，FAC_NO_FULLTEST 绕闸记 bypass.tsv，记录 VERIFIED 后放行" $ft_r
 
+# 11e. fac trial 机核“这版修”点名的修复提交都在当前 HEAD 的祖先里：清单可以先于修复合入就写“复验过”，只看最后一格的字面会放行（v0.16 收口时漏过一次）。
+# 另一支上没合入的提交、仓库里没有的提交都拦下，点名提交号、行号和编号；合入 HEAD 的、老式不写提交号的照过；“走的人”里的基线提交、PR 号、日期、隔开写的英文词不当提交号
+# （负向核对：拿掉 trial_check 里的 trial_ancestors 那一行，头两条红；正则不认 commit、或把“走的人”也扫进去，后两条红）
+TUN="$(printf '另一支上没合入的修复\n' | git commit-tree 'HEAD^{tree}' -p HEAD)"; git branch -q factory/trial-unmerged "$TUN"; TUN8="$(git rev-parse --short=8 "$TUN")"; THD="$(git rev-parse --short=8 HEAD)"; TFK=deadbe00
+t9() { printf '%s\n' '## 走的人' "$1" '## 这版修' '| 编号 | 在哪一步、看到什么 | 类别 | 级别 | 来源 | 状态 |' '|---|---|---|---|---|---|' "$2" '## 以后修' '无' '## 要用户定' '无' '## 核实过不修' '无' '## 告诉用户' '12-30 说过了' > .factory/trial/9.9.md; o="$(bash "$F" trial 9.9 2>&1)"; }
+t9 '住户' '| T01 | 修了（`v016-x` 提交 '"$TUN8"'） | 逻辑 | 中 | 住户#1 | 复验过 |'; ta=$?; has "$o" "修复提交未合入当前 HEAD：$TUN8（行：6，T01）：仓库里有，但不在 HEAD 的历史里"; tb=$?
+t9 '住户' '| T01 | 修了（提交：'"$TFK"'） | 逻辑 | 中 | 住户#1 | 复验过 |'; tc=$?; has "$o" "修复提交未合入当前 HEAD：$TFK（行：6，T01）：当前仓库里没有这个提交"; td=$?
+t9 '住户（提交 '"$TFK"'，`trial-x` 提交 '"$TUN8"'）' '| T01 | 修了（`v016-x` 提交 '"$THD"'，PR #257） | 逻辑 | 中 | 住户#1 | 复验过 |
+| T02 | 老式不写提交号（提交 #257，2026-12-30，commit acceded） | 逻辑 | 中 | 住户#2 | 复验过 |'; te=$?; has "$o" '发版前体验 9.9：过了'; tf=$?
+t9 '住户' '| T01 | 修了（提交 `'"$TFK"'`，Commit '"$TUN8"' 与提交'"$TFK"'） | 逻辑 | 中 | 住户#1 | 复验过 |'; tg=$?; has "$o" "修复提交未合入当前 HEAD：$TFK（行：6，T01）"; th=$?; has "$o" "修复提交未合入当前 HEAD：$TUN8（行：6，T01）"; ti=$?; has "$o" "HEAD：$THD"; tj=$?
+[ $ta -ne 0 ] && [ $tb = 0 ] && [ $tc -ne 0 ] && [ $td = 0 ] && [ $te = 0 ] && [ $tf = 0 ] && [ $tg -ne 0 ] && [ $th = 0 ] && [ $ti = 0 ] && [ $tj -ne 0 ]; tr_r=$?
+[ "$tr_r" = 0 ] || echo "--trial 祖先链 ${ta}${tb}/${tc}${td}/${te}${tf}/${tg}${th}${ti}${tj}：$(printf '%s' "$o" | head -3)--"
+ok "fac trial 机核修复提交：“这版修”点名的提交在另一支上没合入、仓库里没有，都报“修复提交未合入当前 HEAD”带行号和编号、退非 0；合入 HEAD 的和老式不写提交号的照过，“走的人”里的基线提交、PR 号、日期、隔开写的英文词不算；反引号、全角冒号、Commit、一行点两个都认" "$tr_r"
+git branch -qD factory/trial-unmerged; rm -f .factory/trial/9.9.md
+
 
 # 12. 返工回归：F1 完整测试任务书动态段写真实轮次令牌，端到端走通生成→派工→verdict→check VERIFIED→ready 放行
 cd "$FT" || exit 2
