@@ -608,7 +608,8 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
                       last_fail_sig="", fail_sig=None, brief_text="", territory=None,
                       files=None, raw=None, audit=True, **kwargs):
     """五道硬护栏，返回 AutoReworkDecision(ok, reason)。任一不满足立即停自动返工并升级主控 AI 技术决策：
-    ① 轮次 < max_rounds 且仅含明确 FAIL（含 BLOCKED/ENV/判不了一律叫主控；plan 不是 dict 或 steps 是 list 等半坏结构同样叫主控）；
+    ① 轮次 < max_rounds 且仅含明确 FAIL（含 BLOCKED/ENV/判不了一律叫主控；plan 为空、缺 steps、steps 为空、步骤值不是 dict
+       等半坏结构同样叫主控；结构合法但没有任何 FAIL 步骤——status 为空或只有 PASS/SKIP——也叫主控）；
     ② 仅限局部单测/lint/类型/代码小缺陷；步骤 block=True 或 finding severity 属阻断级（阻断/blocker/critical/high），
        或 findings/problem 正文写着「阻断」（非阻断/无阻断/0 阻断 不算），或触及契约/接口协议/.factory/goal.md/schema/扩地盘越界/外部凭据/安全权限，一律叫主控；
     ③ 对比上轮失败指纹 last_fail_sig（只取 FAIL 步骤，忽略 PASS/SKIP），同错连犯两轮立刻叫主控换层；
@@ -622,8 +623,11 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
         rounds = kwargs.get("round_no")
     if "round" in kwargs and not rounds:
         rounds = kwargs.get("round")
-    # v0.16 发版前体验 T03：plan 结构损坏（不是 dict、steps 是 list 等半坏结构）一律 fail-closed，不往下当成「没有失败步骤」放行
-    if plan is not None and (not isinstance(plan, dict) or ("steps" in plan and not isinstance(plan.get("steps"), dict))):
+    # v0.16 发版前体验 T03 + 验收 F1：plan 结构损坏一律 fail-closed，不往下当成「没有失败步骤」放行——
+    # 不是 dict、steps 缺失/不是 dict/是空 dict、任一步骤值不是 dict（字符串、None、list）都算
+    if plan is not None and (not isinstance(plan, dict) or not isinstance(plan.get("steps"), dict)
+                             or not plan.get("steps")
+                             or any(not isinstance(sv, dict) for sv in plan["steps"].values())):
         broken = "护栏①：plan 结构损坏，不是明确 FAIL，停止自动返工，升级主控 AI 做技术决策"
         if audit:
             _audit(root, st, thing, "自动返工升级", "【主控技术决策·不甩给用户】{} 自动返工已停止：{}。请主控 AI 定技术方案/拆分/换层，不要转给用户。".format(thing or "活", broken))
@@ -669,7 +673,10 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
     elif any(s.upper() in ("BLOCKED", "ENV", "STOPPED", "DROPPED") or s == "判不了" for s in status_vals + verdict_vals) \
             or re.search(r"\b(?:BLOCKED|ENV)\b|判不了", all_text):
         deny = "护栏①：结论含 BLOCKED/ENV/判不了，不是明确 FAIL，停止自动返工，升级主控 AI 做技术决策"
-    elif status_vals and not any(s.upper() == "FAIL" for s in status_vals) and not findings and not problems:
+    # 验收 F1：带 plan 的调用（结构已合法）必须至少有一个明确 FAIL 步骤——status_vals 为空（{"steps": {"审查": {}}}）
+    # 或只有 PASS/SKIP 都拦，不像老调用那样靠 findings/problems 非空放行；plan is None 的老调用（decide、自检）照旧
+    elif not any(s.upper() == "FAIL" for s in status_vals) \
+            and (plan is not None or (status_vals and not findings and not problems)):
         deny = "护栏①：没有明确 FAIL，停止自动返工，升级主控 AI 做技术决策"
 
     # ② 仅限局部单测/lint/类型/代码小缺陷；阻断级/敏感领域一律叫主控
