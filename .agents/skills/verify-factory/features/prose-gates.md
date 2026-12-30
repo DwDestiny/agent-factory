@@ -38,6 +38,10 @@ bash "$FACTORY_ROOT/scripts/verify-check.sh" "$FACTORY_ROOT/.agents/skills/verif
 
 完整回归：`./fac selfcheck --only gates_hard`（git-guard 对真 git、拦下后改动真没被丢、brief-check 与任务书材料/判据硬拦、verify-check 正反样本）与 `./fac selfcheck --only forms`（`scripts/forms.py` 判据别名节、箭头空格容错、空判据/非法验法必报）；`--only` 节名检查在 `./fac selfcheck --only pstep_b`；慢节估时提醒由 `./fac selfcheck --only cli_health` 按 `common.sh` 分片表实时估时核对（不写死秒数）。负向核对：去掉别名节、把 `A→B` 改回要求两侧空格、去掉空判据拦截或 `--only` 节名核验时对应断言变红。
 
+发版前体验门禁的回归按落点跑：`scripts/fac` 的 `skill_links_check` 目录级 fail-closed（有 `.agents/skills/*` 时 `.claude/skills`/`.agent/skills` 缺失、断链、指向仓外绝对软链都退 1，合法相对软链放行）在 `./fac selfcheck --only gates_hard`；`scripts/fulltest.py` 的 `line_proves_pass` 严格否定与 ANSI 清洗（先剥颜色码，再拦无冒号 `exit code 1`、同行 `NOT_VERIFIED`/`INCONCLUSIVE`/`BLOCKED`/`判不了`、`not passed`、`0/10 tests passed`、前导零 `00 passed` 与整词 `zero passed`）与验收 F2 的零通过按数值认在 `./fac selfcheck --only gates2c`；`scripts/pump_rework.py` 五道自动返工护栏（空/半坏 `plan` fail-closed、正文「阻断」、伪造 `fail_signature`、整份文件逐行识别改写的 `assert (...)` 与早退 `return`、词界 `skip`）与验收 F1 在 `./fac selfcheck --only dloop`；`fac repo <dir>`/`fac agents` 的绝对路径提示与「0 家，不足两家」在 `./fac selfcheck --only cli_health`。
+
+估时核对注意事项：`gates2c.sh` 这类合并续节实测耗时远高于分片表旧估时，`brief-check` 的「时限 ≥ 2× 估时」与「估时 ≥240 秒提醒」都按 `scripts/selfcheck/common.sh` 里的数字算，估时偏低时入队检查放行、验收 A1 却整节跑到超时。新增或扩写自检节先实测耗时，再同步校准 `common.sh` 的估时；验收 A1 写整节前先单跑新用例，整节只跑 1 遍。
+
 ## 容易看错的地方
 
 - `git-guard.sh` 按真 git 的选项解析来判断 `-f` 和分支名：`-lf`、`-qlf`、`-tf` 里的 `f` 也是强制，`-b` / `-c` / `-C` 后面才是分支名；别只按字面参数列表写测试。
