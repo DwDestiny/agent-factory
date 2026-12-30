@@ -2579,3 +2579,149 @@ x_rc=$?
 rm -f "$T/ps17"*.json "$T/ps17"*.err "$T/ps17"*.out "$T/ps17.pid" "$T/ps17n.txt" "$T/ps17x.txt"
 [ $(( d_all | n_all | u_all | v_all | w_all | f_all | x_rc )) = 0 ]; r17=$?
 ok "fac stop <活>-ci：--drop 写动作：drop+dropped_by_user、泵收尾记 DROPPED 不自增 tries、下一步不重跑、下一轮新排的 CI 不被旧标记误取消；不带 --drop 记 BLOCKED 不重跑；proc_start 对不上不杀、明说、只清过期登记，不带 --drop 时当场出结论（said 置真、一条要决定事件、不写 ready.tsv），泵一步不重跑不再叫；state.json 写不成非 0 且 ok=false；没登记 not_found=true；没有 /proc（macOS 形态）pid_alive 照样核启动时间（对得上 True、对不上/读不到 False、僵尸/不存在的号 False），proc_state 走 ps 回退" $r17
+
+# ps-pfn. FAC_CROSS_FAMILY=prefer 同家兜底：作者家只剩近限流 near 软提醒时照样 0 秒退回，
+#      不再被 if line: 当硬拦截滤掉、返回空引擎干等异族冷却；干净的优先；cooling/quota95/capped 硬阻塞绝不放行，
+#      near 后面还压着 capped / solo 的照硬阻塞算（③b）；85–94.9% 警示线本来就走 clean 路径，quota90 只是不退化守卫；
+#      strict / no_single_fallback 照旧不回落；has_alternative 同口径（select_engine 放宽派出的同家 near 不弹回）
+#      （负向核对：author_fallback_available 仍 if line: 全滤，nearcool/nearcap 的 pick 变空、alt 变空，红（quota90 不红）；
+#       has_alternative 仍有 line 就拒，nearcool 的 alt 变空，红；soft 排到 clean 前面，cleanfirst 变 zb，红；
+#       硬阻塞也进 soft，authorcool/authorq95/authorcap 变 za，红；strict/nofb 也回落，变 za，红；
+#       soft 分支只看头一条 near、不跳过软提醒复核底下压着的硬阻塞，nearcap_hard/nearsolo_hard 派出 za 或空引擎丢 until，红；
+#       has_alternative 的复核同样只看头一条，altgate 给出 za/zb，红）
+Dpn="$T/pfn"; DHpn="$Dpn/h"; DRpn="$Dpn/r"
+mkdir -p "$DHpn/engines" "$DHpn/cooldown" "$DHpn/quota" "$DHpn/near-limit" "$DHpn/leases" "$DRpn/_tmp/factory" "$DRpn/.factory"
+for epn in za dv pe; do printf '#!/usr/bin/env bash\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$DHpn/engines/$epn"; done
+printf '#!/usr/bin/env bash\n# 同一家：za\n# 收费：订阅\necho 0 > "$3/rc"\n' > "$DHpn/engines/zb"
+chmod +x "$DHpn/engines/"*
+pfn="$(FAC_HOME="$DHpn" python3 - "$H" "$Dpn" <<'PYPN'
+import contextlib, io, json, os, sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import quota
+D = sys.argv[2]; root = os.path.join(D, "r"); home = os.environ["FAC_HOME"]
+now = time.time()
+cd = os.path.join(home, "cooldown"); qd = os.path.join(home, "quota")
+nl = os.path.join(home, "near-limit"); ld = os.path.join(home, "leases")
+os.environ["FAC_ENGINES"] = "za zb dv pe"
+os.environ.pop("FAC_CROSS_FAMILY", None)
+os.environ.pop("FAC_AUTHOR", None)
+cfgp = os.path.join(root, ".factory", "config")
+brief = os.path.join(D, "brief.md")
+open(brief, "w", encoding="utf-8").write("角色：验收\n改动作者：za\n\n# 验\n")
+pin = os.path.join(D, "brief-pin.md")   # 点名审验：写了引擎且带理由，#200 绝不回退作者家
+open(pin, "w", encoding="utf-8").write("角色：验收\n改动作者：za\n引擎：dv 这条它最熟\n\n# 验\n")
+
+def clean():
+    for n in ("za", "zb", "dv", "pe"):
+        for p in (os.path.join(cd, n), os.path.join(cd, n + ".solo-trial"), os.path.join(nl, n),
+                  os.path.join(qd, n + ".json"), os.path.join(ld, "l-" + n + ".json")):
+            try: os.remove(p)
+            except OSError: pass
+        os.environ.pop("FAC_CAP_" + n.upper(), None)
+        os.environ.pop("FAC_COST_" + n.upper(), None)
+    try: os.remove(cfgp)
+    except OSError: pass
+    os.environ.pop("FAC_CROSS_FAMILY", None)
+
+def cool(names, sec):
+    for n in names:
+        open(os.path.join(cd, n), "w", encoding="utf-8").write("%d 额度用完\n" % int(now + sec))
+
+def near(names):
+    for n in names:
+        open(os.path.join(nl, n), "w", encoding="utf-8").write("%f\n" % now)
+
+def putq(names, pct):
+    iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 300))
+    for n in names:
+        open(os.path.join(qd, n + ".json"), "w", encoding="utf-8").write(json.dumps(
+            {"plan": "p", "windows": [{"name": "5小时", "used_pct": pct, "resets_at": iso}]}))
+
+def cap(names):
+    for n in names:
+        os.environ["FAC_CAP_" + n.upper()] = "1"
+        open(os.path.join(ld, "l-" + n + ".json"), "w", encoding="utf-8").write(json.dumps(
+            {"engine": n, "kind": "worker", "held": "自检", "place_type": "local"}))
+
+def solo(names):   # 免费引擎额度刚恢复（过期冷却文件还没清，到点就是解冻点）、首件还在单飞试跑：TTL 内的同步占位
+    th = float(int(now - 30))
+    for n in names:
+        os.environ["FAC_COST_" + n.upper()] = "免费"
+        open(os.path.join(cd, n), "w", encoding="utf-8").write("%d 免费额度用完\n" % int(th))
+        open(os.path.join(cd, n + ".solo-trial"), "w", encoding="utf-8").write(json.dumps(
+            {"thawed": th, "claimed_at": now - 10, "ttl": 180, "job": "首试"}))
+
+def pick(label, want_eng, want_note, want_until=None, **kw):   # want_until=None 只管引擎空不空
+    kw.setdefault("authors", ["za"])
+    r = quota.select_engine(root, "验收", **kw)
+    got = (r.get("engine") or "", quota.PREFER_FALLBACK_NOTE in (r.get("note") or ""), bool(r.get("until")))
+    assert got[0] == want_eng and got[1] == want_note and (want_until is None or got[2] == want_until), \
+        "%s pick 得到 %r，要 %r" % (label, got, (want_eng, want_note, want_until))
+    print(label, "pick", repr(got[0]), got[1], got[2])
+
+def alt(label, want, engine="dv", brf=None):   # brf 给了就是点名审验（引擎：带非空理由）
+    got = quota.has_alternative(root, "验收", engine, brief=brf or brief)
+    assert got == want, "%s alt 得到 %r，要 %r" % (label, got, want)
+    print(label, "alt", repr(got))
+
+def altgate(label, want, stub_eng):   # 只核 has_alternative 自己那一关：select_engine 替身照放宽派出的样子给出这家，看它弹不弹回
+    real = quota.select_engine
+    quota.select_engine = lambda *a, **k: {"engine": stub_eng, "note": quota.PREFER_FALLBACK_NOTE}
+    try:
+        got = quota.has_alternative(root, "验收", "dv", brief=brief)
+    finally:
+        quota.select_engine = real
+    assert got == want, "%s 复核得到 %r，要 %r" % (label, got, want)
+    print(label, "altgate", repr(got))
+
+def nxt(label, wait="dv"):   # fac next 的预览（quota.py next --role 验收）：退 2，stderr 给“等 dv 冷却至”的等待行，标准输出不给工人
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = quota.main(["next", "--root", root, "--role", "验收", "--brief", brief])
+    assert rc == 2 and ("等 %s 冷却至" % wait) in err.getvalue() and not out.getvalue().strip(), \
+        "%s next rc=%r out=%r err=%r" % (label, rc, out.getvalue(), err.getvalue())
+    print(label, "next", rc, err.getvalue().strip())
+
+assert quota.cross_family_mode(root) == "prefer"
+# ① 异族全阻塞（短冷却 / 并发满 / 被 exclude_engines 排除完），作者家只剩 near 软提醒：退回作者家并带 note；
+#    quota90 是 85–94.9% 不退化守卫（engine_block_line 对这段不出 line、走 clean 路径，不是本次才放行的软提醒）
+clean(); cool(["dv", "pe"], 300); near(["za", "zb"])
+pick("nearcool", "za", True, False); alt("nearcool", "za")
+clean(); cool(["dv"], 300); cap(["pe"]); near(["za", "zb"])
+pick("nearcap", "za", True, False); alt("nearcap", "za"); pick("nearexcl", "za", True, False, exclude_engines=["dv"])
+clean(); cool(["dv", "pe"], 300); putq(["za", "zb"], 90.0)
+pick("quota90", "za", True, False); alt("quota90", "za")
+# ② 作者家既有干净的有 near 的：干净的先上
+clean(); cool(["dv", "pe"], 300); near(["zb"])
+pick("cleanfirst", "za", True, False)
+# ③ 作者家硬阻塞（cooling / quota95 / capped，含 near 后面压着停派线）：绝不放行，照常空引擎等恢复
+for label, setup in (("authorcool", lambda: cool(["za", "zb"], 300)), ("authorq95", lambda: putq(["za", "zb"], 96.0)),
+                     ("authorcap", lambda: cap(["za", "zb"])), ("nearq95", lambda: (near(["za", "zb"]), putq(["za", "zb"], 96.0)))):
+    clean(); cool(["dv", "pe"], 300); setup()
+    pick(label, "", False, True); alt(label, "")
+# ③b near 后面还压着硬阻塞（engine_block_line 按 cooling → trial → near → capped → solo → 额度只报头一条）：
+#     作者家 near+capped、near+solo 都不算“只剩软提醒”，异族全冷却时同 ③：空引擎带 until 等恢复、has_alternative 给空、
+#     fac next 预览退 2 给等待行；has_alternative 自己那一关也认（select_engine 替身照放宽派出的样子给出这家，照样弹回）
+clean(); cool(["dv", "pe"], 300); near(["za", "zb"]); cap(["za", "zb"])
+pick("nearcap_hard", "", False, True); alt("nearcap_hard", ""); altgate("nearcap_hard", "", "za"); nxt("nearcap_hard")
+clean(); cool(["dv", "pe"], 300); near(["za", "zb"]); solo(["za", "zb"])
+pick("nearsolo_hard", "", False, True); alt("nearsolo_hard", ""); altgate("nearsolo_hard", "", "zb"); nxt("nearsolo_hard")
+# ④ strict（非全长冷却）与点名审验 no_single_fallback：照旧严格拦截，不回落作者家
+clean(); cool(["dv", "pe"], 300); near(["za", "zb"]); os.environ["FAC_CROSS_FAMILY"] = "strict"
+assert quota.cross_family_mode(root) == "strict"
+pick("strict", "", False, True); alt("strict", ""); os.environ.pop("FAC_CROSS_FAMILY")
+clean(); cool(["dv", "pe"], 300); near(["za", "zb"])
+pick("nofb", "", False, True, no_single_fallback=True); alt("nofb", "", brf=pin); alt("pin", "", brf=pin)
+clean()
+PYPN
+)"; a=$?
+has "$pfn" "nearcool pick 'za' True False" && has "$pfn" "nearcool alt 'za'" && has "$pfn" "nearexcl pick 'za' True False" \
+  && has "$pfn" "quota90 pick 'za' True False" && has "$pfn" "cleanfirst pick 'za' True False" \
+  && has "$pfn" "authorcool pick '' False True" && has "$pfn" "authorq95 pick '' False True" \
+  && has "$pfn" "authorcap pick '' False True" && has "$pfn" "nearq95 pick '' False True" \
+  && has "$pfn" "nearcap_hard pick '' False True" && has "$pfn" "nearcap_hard alt ''" && has "$pfn" "nearcap_hard altgate ''" && has "$pfn" "nearcap_hard next 2" \
+  && has "$pfn" "nearsolo_hard pick '' False True" && has "$pfn" "nearsolo_hard alt ''" && has "$pfn" "nearsolo_hard altgate ''" && has "$pfn" "nearsolo_hard next 2" \
+  && has "$pfn" "strict pick '' False True" && has "$pfn" "strict alt ''" && has "$pfn" "nofb pick '' False True"; b=$?
+[ $a = 0 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--ps-pfn py=$a 逐条=$b--"; echo "$pfn" | tail -12; }
+ok "泵一步·prefer 同家兜底：作者家只剩 near 软提醒时照样 0 秒退回并带 PREFER_FALLBACK_NOTE（异族冷却、并发满、被 exclude_engines 排除完都一样），85–94.9% 警示线照旧走 clean 路径退回；干净的同家优先；cooling/quota95/capped 硬阻塞绝不放行、照常空引擎等恢复，near 后面压着 capped / solo 的同样空引擎带 until、fac next 预览退 2 给等待行；strict 与点名审验 no_single_fallback 照旧不回落；has_alternative 同口径不弹回同家 near、底下压着硬阻塞的照样弹回" $r
+rm -rf "$Dpn"
