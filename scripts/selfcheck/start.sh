@@ -229,6 +229,21 @@ runf env FAC_HOME="$T/h4empty" FAC_ENGINES='' bash "$F" start --json > "$T/a4.1"
 m2="$(jget "$T/a4.1" M2)"; has "$m2" 'failed' && has "$m2" '一家都没有'; b=$?
 [ $a = 1 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--a4 none a=$a--"; cat "$T/a4.1"; cat "$T/a4.1" | head -30; }
 ok "A4 一家都没有：停在 M2，说得清“一家都没有”" $r
+# v016 试跑运行时 T09：一家都没有时 M2 的提示说真路径——工人脚本目录是这次用的 FAC_HOME/engines（不写死 ~/.config/factory/engines/），
+#     装法指向仓库 scripts/engines/README.md 的绝对路径；fac start --json 的输出和直接调 check_m2(cache_only=True) 两处都核。
+#     （负向核对：start.py 提示改回写死的 ~/.config/factory/engines/ 和相对路径 scripts/engines/README.md，rdh 变 False，红）
+has "$m2" 'h4empty/engines 没有脚本' && ! has "$m2" '~/.config/factory'; rdh_b=$?
+rdh="$(env -u FAC_INTERNAL FAC_HOME="$T/h4empty2" FAC_ENGINES=none python3 - "$PWD" <<'PYVHH'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import start
+det = start.check_m2(sys.argv[1], cache_only=True).get("detail", "")
+readme = os.path.join(os.path.dirname(os.path.abspath(start.__file__)), "engines", "README.md")
+print("rdh", os.path.join(os.environ["FAC_HOME"], "engines") in det, readme in det and os.path.isabs(readme), "~/.config/factory" not in det)
+PYVHH
+)"; rdh_a=$?
+has "$rdh" 'rdh True True True'; rdh_c=$?
+[ "$rdh_a$rdh_b$rdh_c" = 000 ] || { echo "--v016 m2 hint a=$rdh_a b=$rdh_b c=$rdh_c--"; echo "$rdh"; echo "$m2"; }
+ok "v016 T09 一家都没有的 M2 提示说真路径：工人脚本目录是这次用的 FAC_HOME/engines，装法指向仓库 scripts/engines/README.md 的绝对路径（fac start --json 与 check_m2 两处） $(( rdh_a | rdh_b | rdh_c ))"
 mkdir -p "$T/h4b/engines"; cat > "$T/h4b/engines/bad" <<'E'
 #!/usr/bin/env bash
 echo '未登录，请先登录' >&2; echo 1 > "$3/rc"; exit 1

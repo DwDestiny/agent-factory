@@ -2111,6 +2111,25 @@ ND_ENV prepare FAC_REMOTE_DEPS_INSTALL=off > "$T/ndmiss" 2>&1; nd_ms=$?
 [ "$nd_p1$nd_p2$nd_a$nd_b$nd_c$nd_d$nd_e" = 0000000 ]; nd_r=$?
 [ "$nd_r" = 0 ] || { echo "--nd p=$nd_p1/$nd_p2 push=$nd_push prep=$nd_prep a=$nd_a b=$nd_b start=$nd_start c=$nd_c nm=$nd_nm/$nd_d ms=$nd_ms/$nd_e--"; tail -8 "$T/ndpush" "$T/ndprep" "$T/ndstart" "$T/ndnomatch" "$T/ndmiss" 2>/dev/null; cat "$NDOUT" 2>/dev/null; cat "$NDEX" 2>/dev/null | tail -5; }
 ok "#225 多子目录 lockfile + Node 主版本：plan 递归识别根/workspace/两级子目录并跳过深层与 node_modules；required_node_major 按 FAC_NODE_MIN→.nvmrc→engines.node 取最低主版本；prepare 选最高满足版本写入 FAC_EXTRA_PATH，shell/node_modules 软链共享缓存并写 /shell/node_modules 到 info/exclude、git status 干净，start 工人 PATH 用上 v98；无匹配 Node 或离线缺子目录缓存 prepare 立刻退非 0" $nd_r
+# v016 试跑运行时 T08：远程依赖扫描跳过 Python 环境/工具缓存目录——.venv、venv、.tox、.mypy_cache 下的清单（根下和两级子目录下）都不进 plan，
+#     lib/requirements.txt、tools/lib/requirements.txt 这类项目自己的清单照进（试跑里 .venv 里的 requirements.txt 被当成项目清单传去远程打工机）。
+#     （负向核对：SKIP_DIRS 去掉 .venv/venv/.tox/.mypy_cache，plan 多出 5 行、rels 和 rdsk 都变，红）
+NDV="$T/ndvenvskip"; mkdir -p "$NDV/.venv" "$NDV/venv" "$NDV/.tox" "$NDV/.mypy_cache" "$NDV/lib" "$NDV/tools/.tox" "$NDV/tools/lib"
+printf 'requests==2.31.0\n' > "$NDV/.venv/requirements.txt"; printf 'requests==2.31.0\n' > "$NDV/venv/requirements.txt"
+printf 'pytest==8.0.0\n' > "$NDV/.tox/requirements-dev.txt"; printf 'mypy==1.9.0\n' > "$NDV/.mypy_cache/requirements.txt"
+printf 'pytest==8.0.0\n' > "$NDV/tools/.tox/requirements-dev.txt"; printf 'pydantic==2.6.0\n' > "$NDV/lib/requirements.txt"; printf 'click==8.1.0\n' > "$NDV/tools/lib/requirements.txt"
+ndv_p="$(python3 - "$H/scripts" "$NDV" <<'PYVSK'
+import sys; sys.path.insert(0, sys.argv[1]); import remote_deps
+rows = remote_deps.plan(sys.argv[2])
+rels = sorted(r["rel"] for r in rows)
+print("rels", rels)
+print("rdsk", rels == ["lib/requirements.txt", "tools/lib/requirements.txt"], all(r["kind"] == "py" and r["rel_dir"] in ("lib", "tools/lib") for r in rows))
+PYVSK
+)"; ndv_a=$?
+has "$ndv_p" "rels ['lib/requirements.txt', 'tools/lib/requirements.txt']" && has "$ndv_p" 'rdsk True True'; ndv_b=$?
+rm -rf "$NDV"
+[ "$ndv_a$ndv_b" = 00 ] || { echo "--ndvenv a=$ndv_a b=$ndv_b--"; echo "$ndv_p"; }
+ok "v016 T08 远程依赖扫描跳过环境目录：.venv / venv / .tox / .mypy_cache 下的 requirements*.txt（根下和两级子目录下）都不进 plan，lib/ 与 tools/lib/ 的 requirements.txt 照进 $(( ndv_a | ndv_b ))"
 
 # PROBE_SH 记录 node_ver；缺 node 时记空且不报错（假 node/curl，离线）
 NDPB="$T/ndprobebin"; NDNB="$T/ndnobin"; mkdir -p "$NDPB" "$NDNB" "$T/ndhome" "$T/ndtools"
