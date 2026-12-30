@@ -744,14 +744,24 @@ def _free_day_lock(engine):
                 pass
 
 
-def _valid_cooldown_until(engine, now):
+def _cooldown_row(engine, now):
+    """读 cooldown/<eng>：返回 (until, reason)；兼容只有时间戳的 1 列旧文件（reason 空）。
+    until 为 0 表示无效/过期。"""
     try:
         with open(cooldown_path(engine), encoding="utf-8", errors="replace") as f:
             row = f.read().split(None, 1)
         t = int(float(row[0]))
+        reason = row[1].strip() if len(row) > 1 else ""
     except (OSError, ValueError, IndexError, OverflowError):
-        return 0
-    return t if now < t < now + 691200 else 0
+        return 0, ""
+    if not (now < t < now + 691200):
+        return 0, ""
+    return t, reason
+
+
+def _valid_cooldown_until(engine, now):
+    until, _ = _cooldown_row(engine, now)
+    return until
 
 
 def _sync_free_cooldown_streak(engine, now=None):
@@ -761,11 +771,16 @@ def _sync_free_cooldown_streak(engine, now=None):
     now = time.time() if now is None else float(now)
     if not engine or _bad_cooldown_engine(str(engine)):
         return 0
-    until = _valid_cooldown_until(engine, now)
+    until, reason = _cooldown_row(engine, now)
     if not until:
         return 0
     if cost_of(engine) != "免费":
         return 0
+    _NON_QUOTA_MARKERS = ("上游故障", "engine_fault", "402", "billing", "wallet",
+                          "payment_required", "time" + "out", "超时", "手动", "manual")
+    rl = (reason or "").lower()
+    if any(m.lower() in rl for m in _NON_QUOTA_MARKERS):
+        return _free_day_count(engine, now)
     day_now = _free_day_utc(now)
     with _free_day_lock(engine) as locked:
         if not locked:

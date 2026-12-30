@@ -459,7 +459,12 @@ def _exception_blocking_line(line):
         return False
     if re.search(r"错误示例|错误例子", s):
         return True
-    if _CJK_REPORT_RE.search(s) or _EN_REPORT_START_RE.match(s) or _REPORT_VERB_RE.search(s):
+    if (_CJK_REPORT_RE.search(s) or _EN_REPORT_START_RE.match(s) or _REPORT_VERB_RE.search(s)
+            or _EN_COMPLETION_RE.search(s) or _STREAM_COMPLETION_RE.search(s)):
+        return True
+    if re.search(r"\b\d+\s+(?:tests?\s+)?(?:passed|succeeded)\b", s):
+        return True
+    if re.match(r"^\s*(?:VERIFIED|PASS)\b", s):
         return True
     if ((_is_valid_json_header(s) or _ERR_START_RE.search(_LOG_PREFIX_RE.sub("", s).lstrip()))
             and _line_has_report_verb(s)):
@@ -796,7 +801,10 @@ def main():
     text = "\n".join(streams)
     state = {}
     if len(sys.argv) > 3:
-        try: state = json.load(open(sys.argv[3], encoding="utf-8"))
+        try:
+            state = json.load(open(sys.argv[3], encoding="utf-8"))
+            if not isinstance(state, dict):
+                state = {}
         except (OSError, ValueError): state = {}
     low = text.lower()
     scrub = _scrub_paths(low)
