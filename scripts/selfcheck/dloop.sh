@@ -3302,7 +3302,7 @@ ok "长串行链：>=3 件线性 依赖： 链在 fac split --graph 打 Wave 0 �
 # v0.16 发版前体验 T03：pump_rework 五道护栏对抗加固——
 #   ① 多行断言 assert (\n x() == 1\n) 只改中间行为 True（这一行没有 assert 关键字）必拦；合法局部修复（改普通变量行、helper 写 return 值）放行；
 #   ② 测试函数里新增早退 return / return None / if … return 必拦；
-#   ③ 调用方传 fail_sig="" 或伪造串盖不掉实际失败指纹，同错连犯照样拦，不同错放行；入参全空时显式传的同一指纹照旧沿用；
+#   ③ 调用方传 fail_sig="" 或伪造串盖不掉实际失败指纹，同错连犯照样拦，不同错放行；调用方显式传的非空 fail_sig 与上轮一致同样算命中（含入参全空的老调用）；
 #   ④ 正文含「阻断发布」必拦，「非阻断/无阻断/0 阻断/未阻断/不阻断/没有阻断」放行；
 #   ⑤ 半坏 plan（"bad"、{"steps": []}、{"steps": "x"}、list）必拦并记审计。
 #   （负向核对：--unified=0 改回去 ① 必红；去掉 return 检测 ② 必红；护栏③ 回到 fail_sig 优先 ③ 必红；不扫正文 ④ 必红；去掉结构检查 ⑤ 必红）
@@ -3356,8 +3356,12 @@ try:
     for forged in ("", psig[:4] + "x"):
         ok, why = pr.check_auto_rework(max_rounds=2, rounds=1, plan=plan, last_fail_sig=psig, fail_sig=forged, audit=False)
         assert not ok and "护栏③" in why, ("plan 下伪造 fail_sig 绕过了同错拦截", forged, ok, why)
+    other = pr.fail_signature(findings=["另一处局部失败"], statuses=["FAIL"])
+    ok, why = pr.check_auto_rework(max_rounds=2, rounds=1, statuses=["FAIL"], findings=["另一处局部失败"], last_fail_sig=sig, fail_sig=other, audit=False)
+    assert ok and "五道护栏通过" in why, ("不同错不该被拦", ok, why)
+    # 入参带了 findings，调用方显式传的非空 fail_sig 仍与上轮一致：同样算同错命中（不只是入参全空时才沿用）
     ok, why = pr.check_auto_rework(max_rounds=2, rounds=1, statuses=["FAIL"], findings=["另一处局部失败"], last_fail_sig=sig, fail_sig=sig, audit=False)
-    assert ok, ("不同错不该被拦", why)
+    assert not ok and "护栏③" in why and "同错连犯两轮" in why, ("显式 fail_sig 与上轮一致没拦", ok, why)
     ok, why = pr.check_auto_rework(max_rounds=2, rounds=1, last_fail_sig="abc", fail_sig="abc", audit=False)
     assert not ok and "护栏③" in why, ("入参全空时显式传的同一指纹该沿用（兼容老调用）", ok, why)
     # ④ 正文含「阻断发布」必拦，「非阻断 / 无阻断 / 0 阻断 / 未阻断」放行

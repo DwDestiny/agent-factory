@@ -568,7 +568,7 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
     ② 仅限局部单测/lint/类型/代码小缺陷；步骤 block=True 或 finding severity 属阻断级（阻断/blocker/critical/high），
        或 findings/problem 正文写着「阻断」（非阻断/无阻断/0 阻断 不算），或触及契约/接口协议/.factory/goal.md/schema/扩地盘越界/外部凭据/安全权限，一律叫主控；
     ③ 对比上轮失败指纹 last_fail_sig（只取 FAIL 步骤，忽略 PASS/SKIP），同错连犯两轮立刻叫主控换层；
-       指纹按 plan/findings/problems/statuses 实际算，调用方传的 fail_sig 盖不掉；
+       指纹按 plan/findings/problems/statuses 实际算，调用方传的 fail_sig 盖不掉；调用方显式传的非空 fail_sig 与上轮一致也算同错；
     ④ 锁死原地盘、禁删测试断言（含本轮返工起始基线..HEAD 真实 diff 的删除/改写断言、多行断言区间、新增 skip/早退 return 检查）；
     ⑤ 记 events.jsonl 审计，交卷后照跑全套跨家审查+验收+CI。"""
     # 参数兼容：也认 round_no/round 与把 plan 当第一个位置参数
@@ -643,15 +643,17 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
             deny = "护栏②：改动文件扩地盘越界（{} 不在原地盘 {}），升级主控 AI 做技术决策".format("、".join(outside[:5]), " ".join(territory[:5]))
 
     # ③ 同错连犯两轮（失败指纹）
-    # v0.16 发版前体验 T03：plan 或 findings/problems/statuses 有一个非空，就以实际算出的指纹为准，
-    # 调用方传的 fail_sig="" 或伪造串盖不掉（以前传个空串/别的串就绕过同错拦截）；入参全空时才沿用调用方显式传的非空 fail_sig
+    # v0.16 发版前体验 T03 + 返工：按 plan/findings/problems/statuses 实际算出的指纹与上轮一致就拦，
+    # 调用方传的 fail_sig="" 或伪造串盖不掉（以前传个空串/别的串就绕过同错拦截）；
+    # 调用方显式传的非空 fail_sig 与上轮一致同样算命中（入参全空的老调用、传占位指纹的调用照常生效）
     if not deny:
-        raw_any = plan is not None or any(bool(_as_list(x)) for x in (raw_findings, raw_problems, raw_statuses))
         computed = fail_signature(plan=plan, findings=raw_findings, problems=raw_problems, statuses=raw_statuses)
-        cur_sig = computed if (raw_any or not fail_sig) else fail_sig
         prev = last_fail_sig if last_fail_sig else stored_last_fail_sig(st, thing)
-        if prev and cur_sig and str(prev) == str(cur_sig):
-            deny = "护栏③：同错连犯两轮（失败指纹 {} 一致），立刻停止自动返工、升级主控 AI 换层/改方案".format(str(cur_sig)[:12])
+        same_computed = bool(computed) and str(prev) == str(computed)
+        same_explicit = fail_sig is not None and bool(str(fail_sig).strip()) and str(prev) == str(fail_sig)
+        if prev and (same_computed or same_explicit):
+            deny = "护栏③：同错连犯两轮（失败指纹 {} 一致），立刻停止自动返工、升级主控 AI 换层/改方案".format(
+                str(computed if same_computed else fail_sig)[:12])
 
     # ④ 锁死原地盘与禁删测试断言
     if not deny:

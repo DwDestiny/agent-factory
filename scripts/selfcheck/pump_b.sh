@@ -822,10 +822,10 @@ try:
     assert ok and "五道护栏通过" in why, (ok, why)
 
     # F2：只取 FAIL 步骤；CI=SKIP 与 CI=PASS 两轮同一审查失败 fail_sig 严格一致，第 2 轮立刻触发护栏③
-    def plan_ci(ci_status):
+    def plan_ci(ci_status, what="局部断言失败"):
         return {"steps": {
             "审查": {"status": "FAIL", "block": False,
-                     "findings": [{"severity": "中", "where": "tests/test_a.py:12", "what": "局部断言失败", "expect": "改对"}]},
+                     "findings": [{"severity": "中", "where": "tests/test_a.py:12", "what": what, "expect": "改对"}]},
             "验收": {"status": "PASS"},
             "CI": {"status": ci_status},
         }}
@@ -837,10 +837,18 @@ try:
     ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=1, plan=plan_ci("PASS"),
                                             last_fail_sig=sig_skip, fail_sig=sig_pass, audit=False)
     assert not ok and "护栏③" in why and "同错连犯两轮" in why and "主控" in why and "换层" in why, (ok, why)
+    # 真正不同的失败（另一处局部失败）：plan_other 的实际指纹与 sig_skip 不同，照常放行
+    plan_other = plan_ci("PASS", "另一处局部失败")
     sig_other = pump_rework.fail_signature(findings=["另一处局部失败"])
-    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=1, plan=plan_ci("PASS"),
+    assert pump_rework.fail_signature(plan=plan_other) != sig_skip, "plan_other 必须是与 sig_skip 不同的失败"
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=1, plan=plan_other,
                                             last_fail_sig=sig_skip, fail_sig=sig_other, audit=False)
-    assert ok, (ok, why)
+    assert ok and "五道护栏通过" in why, (ok, why)
+    # 同错 plan + 伪造/空 fail_sig（验收员实测的绕过口子）：护栏③ 必拦，外传 fail_sig 盖不掉实际指纹
+    for forged in (sig_other, "", None):
+        ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=1, plan=plan_ci("PASS"),
+                                                last_fail_sig=sig_skip, fail_sig=forged, audit=False)
+        assert not ok and "护栏③" in why and "同错连犯两轮" in why, ("同错 plan 伪造 fail_sig 绕过了护栏③", forged, ok, why)
 
     # F3：主控 >30 分钟未读，自动返工/升级审计仍落 events.jsonl，不落 events.pending.json
     f3 = tempfile.mkdtemp(dir=os.path.abspath(T))
