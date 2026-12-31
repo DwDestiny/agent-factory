@@ -439,7 +439,7 @@ cat > "$T/nbc/legit1.md" <<'EBC'
 预估：5 分 10 行
 # 任务
 ## 判据
-- A1 [测试] git diff --name-only 06210167...HEAD → 退出 0
+- A1 [测试] git diff --name-only 06210167...HEAD | grep -q . → 退出 0
 EBC
 cat > "$T/nbc/legit2.md" <<'EBC'
 角色：作者
@@ -447,7 +447,7 @@ cat > "$T/nbc/legit2.md" <<'EBC'
 预估：5 分 10 行
 # 任务
 ## 判据
-- A1 [测试] git diff HEAD^..HEAD → 退出 0
+- A1 [测试] git diff --exit-code HEAD^..HEAD → 退出 0
 EBC
 cat > "$T/nbc/log.md" <<'EBC'
 角色：作者
@@ -750,3 +750,308 @@ done
   && [ "$(cat "$T/n115/bareword.rc")" = 0 ] && [ ! -s "$T/n115/bareword.out" ]; } || n115m_bad=1
 [ "$n115m_bad" = 0 ] || { echo "--n115-multi--"; for nm in $n115m_names; do echo "# $nm rc=$(cat "$T/n115/$nm.rc")"; cut -c1-240 "$T/n115/$nm.out"; done; }
 ok "入队硬检查·新115 认不分大小写的 Commit/COMMIT、复数 commits 和连写的多个提交号：大写 Commit、链接 /COMMIT/、commits 后混进没合入的提交（空白、逗号、顿号、and/&、反引号分隔）都退 2 且只点名坏的；全是祖先放行；遇别的文本就停，没前缀的裸词不碰" $n115m_bad
+
+# 22. 新118：[测试] 判据里无断言、恒退 0 的裸 git status / 展示型 git diff 一律退 2 并指路，真断言与 [人看] 放行：
+#     裸 git status（含 git -C . status --porcelain、与前半段 && 串写、整段被反引号/单双引号/圆括号/花括号包住）一律拦；
+#     展示型 git diff（--name-only/--name-status/--stat/--numstat/--shortstat/--raw/--dirstat）不带 --exit-code/--quiet 且无真断言，
+#     不看期望文案用词（包括只写「退出 0」）一律拦。
+#     bash/sh -c "…" 里的复合命令按 && / || / ; 拆段逐个看；test -z "$(…)"、[ -z "$(…)" ]、管道 grep、python3 -c "... assert ..."、--exit-code、[人看] 放行。
+#     F1 前后带散文（跑 `git status --short` 看输出、运行 git status --short 并确认无输出）、F2 段里有 $( 但不是真断言（echo/printf/cat <<<）、
+#     F3 管道末端不是真断言（| cat / | head / | wc -l / | awk 1 / | test 1 = 1 / | python3 -c "import sys" / | jq -R . / | perl -pe 1）、
+#     外层包装（timeout/nice）、bash -x -c、绝对路径 /usr/bin/git、全角引号、--raw/--dirstat、范围同义词（只有/没有多余/在地盘里）、
+#     间接 git（$(command -v git) / `command -v git` / ${GIT:-git} / $GIT 后跟 status 或展示型 diff）以及段首 python3 -c 列表调 git（无 assert）一律退 2；
+#     列表里的选项带引号和逗号（['git','diff','--name-only',…]、[\"git\", \"diff\", \"--name-only\", …]）照样认；列表里带 --exit-code 与直接写 --exit-code 同样放行。
+#     第 4 轮 F1/F2/F3/F5：真断言白名单 A 认 if/elif、! 与 跑/运行/执行 前导；同行先存变量再断言（VAR="$(git status …)" && [ -z "$VAR" ]、
+#     后续段 printf "$VAR" | grep）放行，后续段只有 echo 展示或断言的是别的变量仍拦；管道末端认 cmp；awk/perl/node/ruby 要显式非 0 退出
+#     （| awk 'END{exit}'、| perl -ne 'exit if 0' 拦，| awk 'END{exit(1)}' 放）；[接口] 与 [测试] 同口径拦；
+#     不带 --exit-code/--quiet 的任意 git diff（裸 diff、--summary、--patch-with-stat、--patch-with-raw）一律拦，
+#     --exit-code 后面接管道（退出码被吞）也拦，带 --exit-code 再接真断言管道不误拦。
+#     真断言对照（test "$(git status --short | wc -l)" = 0、[ -z "$(git status --porcelain)" ]、
+#     git diff ... | grep -q、[ "$(git diff ... | wc -l)" = 1 ] && ... | grep -qx、awk exit、jq -Re、python3 -c assert）放行。
+#     （负向核对见 A1 撤修：去掉新118 那段，st_chain/st_clean/st_porcelain/diff_scope/diff_stat/plain 等退 2 红；
+#      把管道白名单退回只看动词或恢复 N118_SCOPE，f2_pipe_* / diff_limited 红；去掉间接 git 识别，f3_* 红；
+#      git diff 判定退回只认七个展示选项，bad_diff_* 红；去掉 var/if/! 放行，ok_if_n/ok_var_*/ok_not_bracket 红；
+#      管道末端退回「有 exit 就算」，bad_awk_bare/bad_perl_if0 红；判据种类退回只看 测试，bad_api_* 红）
+mkdir -p "$T/n118"
+n118brief() { { printf '角色：作者\n地盘：scripts/forms.py\n预估：5 分 10 行\n\n# 任务\n\n改一行。\n\n## 判据\n'; cat; } > "$T/n118/$1.md"; }
+n118brief st_chain <<'E'
+- A3 [测试] git diff --name-only 25be47f8..HEAD && git status --short → 退出 0
+E
+n118brief st_clean <<'E'
+- A3 [测试] git status --short → 工作树干净
+E
+n118brief st_porcelain <<'E'
+- A3 [测试] git -C . status --porcelain → 无输出
+E
+n118brief diff_scope <<'E'
+- A3 [测试] git diff --name-only 25be47f8..HEAD → 仅限 scripts/fac
+E
+n118brief diff_stat <<'E'
+- A3 [测试] git diff --stat HEAD^..HEAD → 只改地盘内 2 个文件
+E
+n118brief tz <<'E'
+- A3 [测试] test -z "$(git status --short)" → 退出 0
+E
+n118brief pipe <<'E'
+- A3 [测试] git diff --name-only 25be47f8..HEAD | grep -qx scripts/fac → 退出 0
+E
+n118brief py <<'E'
+- A3 [测试] python3 -c "import subprocess; f=subprocess.check_output(['git','diff','--name-only','25be47f8..HEAD'],text=True).splitlines(); assert set(f)<={'scripts/fac'}" && test -z "$(git status --short)" → 退出 0
+E
+n118brief exitcode <<'E'
+- A3 [测试] git diff --exit-code --stat HEAD^..HEAD → 退出 0
+E
+n118brief bracket <<'E'
+- A3 [测试] [ -z "$(git status --porcelain)" ] → 退出 0
+E
+n118brief human <<'E'
+- A3 [人看] git status --short → 工作树干净
+E
+n118brief plain <<'E'
+- A3 [测试] git diff --name-only 25be47f8..HEAD → 退出 0
+E
+n118brief tick <<'E'
+- A3 [测试] `git status --short` → 工作树干净
+E
+n118brief dquote <<'E'
+- A3 [测试] "git status --short" → 工作树干净
+E
+n118brief squote <<'E'
+- A3 [测试] 'git status --short' → 工作树干净
+E
+n118brief paren <<'E'
+- A3 [测试] (git status --short) → 工作树干净
+E
+n118brief brace <<'E'
+- A3 [测试] { git status --short; } → 工作树干净
+E
+n118brief bashc_and <<'E'
+- A3 [测试] bash -c "true && git status --short" → 退出 0
+E
+n118brief tick_diff <<'E'
+- A3 [测试] `git diff --name-only 25be47f8..HEAD` → 仅限 scripts/fac
+E
+n118brief shc_and_diff <<'E'
+- A3 [测试] sh -c 'true && git diff --name-only HEAD^..HEAD' → 只改 1 个文件
+E
+n118brief tick_testz <<'E'
+- A3 [测试] `test -z "$(git status --short)"` → 退出 0
+E
+n118brief bashc_testz <<'E'
+- A3 [测试] bash -c 'test -z "$(git status --short)"' → 退出 0
+E
+n118brief tick_pipe <<'E'
+- A3 [测试] `git diff --name-only 25be47f8..HEAD | grep -qx scripts/fac` → 退出 0
+E
+n118brief f1_runtilde <<'E'
+- A3 [测试] 跑 `git status --short` 看输出 → 工作树干净
+E
+n118brief f1_runplain <<'E'
+- A3 [测试] 运行 git status --short 并确认无输出 → 工作树干净
+E
+n118brief f2_echo <<'E'
+- A3 [测试] echo "$(git status --short)" → 输出为空
+E
+n118brief f2_printf <<'E'
+- A3 [测试] printf '%s\n' "$(git diff --name-only 25be47f8..HEAD)" → 仅限 scripts/fac
+E
+n118brief f2_cathere <<'E'
+- A3 [测试] cat <<<"$(git status --short)" → 无输出
+E
+n118brief f3_pipecat <<'E'
+- A3 [测试] git status --short | cat → 无输出
+E
+{ printf '角色：作者\n地盘：scripts/forms.py\n预估：5 分 10 行\n\n# 任务\n\n改一行。\n\n## 判据\n'; printf -- '- A3 [测试] %s 5 git status --short → 工作树干净\n' time''out; } > "$T/n118/f3_timeout.md"
+n118brief f3_niceabs <<'E'
+- A3 [测试] nice -n 5 /usr/bin/git status --short → 工作树干净
+E
+n118brief f3_bashxc <<'E'
+- A3 [测试] bash -x -c "true && git status --short" → 退出 0
+E
+n118brief f3_fullquote <<'E'
+- A3 [测试] “git status --short” → 工作树干净
+E
+n118brief f3_diffraw <<'E'
+- A3 [测试] git diff --raw 25be47f8..HEAD → 只有 scripts/fac 没有多余改动
+E
+n118brief diff_limited <<'E'
+- A3 [测试] git diff --name-only 25be47f8..HEAD → 限于 scripts/fac
+E
+n118brief f2_pipe_awk1 <<'E'
+- A3 [测试] git status --short | awk 1 → 无输出
+E
+n118brief f2_pipe_test <<'E'
+- A3 [测试] git status --short | test 1 = 1 → 退出 0
+E
+n118brief f2_pipe_pysys <<'E'
+- A3 [测试] git status --short | python3 -c "import sys" → 退出 0
+E
+n118brief f2_pipe_jq <<'E'
+- A3 [测试] git status --short | jq -R . → 无输出
+E
+n118brief f2_pipe_perl <<'E'
+- A3 [测试] git status --short | perl -pe 1 → 无输出
+E
+n118brief f3_py_list <<'E'
+- A3 [测试] python3 -c "import subprocess; print(subprocess.check_output(['git','status','--short']))" → 输出为空
+E
+n118brief f3_cmdv <<'E'
+- A3 [测试] $(command -v git) status --short → 工作树干净
+E
+n118brief f3_cmdv_bt <<'E'
+- A3 [测试] `command -v git` status --short → 工作树干净
+E
+n118brief f3_gitvar <<'E'
+- A3 [测试] ${GIT:-git} status --short → 工作树干净
+E
+n118brief f3_gitvar_diff <<'E'
+- A3 [测试] $GIT diff --name-only 25be47f8..HEAD → 退出 0
+E
+n118brief f3_py_list_diff <<'E'
+- A3 [测试] python3 -c "import subprocess; print(subprocess.check_output(['git','diff','--name-only','25be47f8..HEAD']))" → 仅限 scripts/fac
+E
+n118brief f3_py_list_diff_esc <<'E'
+- A3 [测试] python3 -c "import subprocess; print(subprocess.check_output([\"git\", \"diff\", \"--name-only\", \"25be47f8..HEAD\"]))" → 退出 0
+E
+n118brief ok_py_list_exitcode <<'E'
+- A3 [测试] python3 -c "import subprocess; subprocess.check_output(['git','diff','--exit-code','--name-only','25be47f8..HEAD'])" → 退出 0
+E
+n118brief ok_awk_exit <<'E'
+- A3 [测试] git status --short | awk 'END{if(NR>0) exit 1}' → 退出 0
+E
+n118brief ok_jq_e <<'E'
+- A3 [测试] git status --short | jq -Re 'length==0' → 退出 0
+E
+n118brief ok_py_assert <<'E'
+- A3 [测试] python3 -c "import subprocess; f=subprocess.check_output(['git','status','--short'],text=True); assert f == ''" → 退出 0
+E
+printf -- '- A3 [测试] [ "$(git diff --name-only 25be47f8..HEAD | %s -l)" = 1 ] && git diff --name-only 25be47f8..HEAD | grep -qx scripts/fac → 退出 0\n' w''c | n118brief ok_wc_pipe
+{ printf '角色：作者\n地盘：scripts/forms.py\n预估：5 分 10 行\n\n# 任务\n\n改一行。\n\n## 判据\n'; printf -- '- A3 [测试] test "$(git status --short | %s -l)" = 0 → 退出 0\n' w''c; } > "$T/n118/ok_wccount.md"
+n118brief ok_bracket2 <<'E'
+- A3 [测试] [ -z "$(git status --porcelain)" ] → 退出 0
+E
+# 第 4 轮 F1/F2/F3/F5 正反回归
+n118brief ok_if_n <<'E'
+- A3 [测试] if [ -n "$(git status --short)" ]; then echo dirty; exit 1; fi → 退出 0
+E
+n118brief ok_not_bracket <<'E'
+- A3 [测试] ! [ -n "$(git status --short)" ] → 退出 0
+E
+n118brief ok_var_bracket <<'E'
+- A3 [测试] S="$(git status --short)"; [ -z "$S" ] → 退出 0
+E
+n118brief ok_var_diff <<'E'
+- A3 [测试] F="$(git diff --name-only 25be47f8..HEAD)" && [ "$F" = "scripts/fac" ] → 退出 0
+E
+n118brief ok_run_test <<'E'
+- A3 [测试] 跑 test -z "$(git status --short)" → 退出 0
+E
+n118brief ok_cmp <<'E'
+- A3 [测试] git status --porcelain | cmp - /dev/null → 退出 0
+E
+n118brief ok_var_pf_grep <<'E'
+- A3 [测试] S="$(git status --porcelain)"; printf '%s' "$S" | grep -qx "" → 退出 0
+E
+n118brief ok_awk_exit_paren <<'E'
+- A3 [测试] git status --short | awk 'END{if(NR>0) exit(1)}' → 退出 0
+E
+n118brief ok_perl_exit1 <<'E'
+- A3 [测试] git status --short | perl -ne 'END{exit 1 if $. > 0}' → 退出 0
+E
+n118brief ok_exitcode_pipe_grep <<'E'
+- A3 [测试] git diff --exit-code --name-only HEAD^..HEAD | grep -q . → 有输出
+E
+n118brief bad_var_echo <<'E'
+- A3 [测试] S="$(git status --short)"; echo "$S" → 输出为空
+E
+n118brief bad_var_other <<'E'
+- A3 [测试] S="$(git status --short)"; [ -z "$T" ] → 退出 0
+E
+n118brief bad_api_status <<'E'
+- A3 [接口] git status --short → 工作树干净
+E
+n118brief bad_api_diff <<'E'
+- A3 [接口] git diff --name-only 25be47f8..HEAD → 仅限 scripts/fac
+E
+n118brief bad_diff_bare <<'E'
+- A3 [测试] git diff 25be47f8..HEAD → 只改 scripts/fac
+E
+n118brief bad_diff_summary <<'E'
+- A3 [测试] git diff --summary 25be47f8..HEAD → 退出 0
+E
+n118brief bad_diff_pws <<'E'
+- A3 [测试] git diff --patch-with-stat 25be47f8..HEAD → 退出 0
+E
+n118brief bad_diff_pwr <<'E'
+- A3 [测试] git diff --patch-with-raw 25be47f8..HEAD → 退出 0
+E
+n118brief bad_awk_bare <<'E'
+- A3 [测试] git status --short | awk 'END{exit}' → 退出 0
+E
+n118brief bad_perl_if0 <<'E'
+- A3 [测试] git status --short | perl -ne 'exit if 0' → 退出 0
+E
+n118brief bad_exitcode_pipe_cat <<'E'
+- A3 [测试] git diff --exit-code --stat HEAD^..HEAD | cat → 退出 0
+E
+# 第 5 轮 F1/F2 正反回归：bash -c/eval 转义引号载荷、(( ... )) 算术断言、${S:-}/${#S} 参数展开
+n118brief f1_esc_dq <<'E'
+- A3 [测试] bash -c "echo \"==\" && git status --short" → 退出 0
+E
+n118brief f1_esc_var <<'E'
+- A3 [测试] bash -c "cd \"$D\" && git status --short" → 退出 0
+E
+n118brief f1_eval_esc <<'E'
+- A3 [测试] eval "echo \"ok\"; git status --short" → 退出 0
+E
+n118brief f1_esc_ok <<'E'
+- A3 [测试] bash -c "test -z \"\$(git status --short)\"" → 退出 0
+E
+n118brief f1_rem <<'E'
+- A3 [测试] bash -c "ok" $(git status --short) → 退出 0
+E
+n118brief f1_unclosed <<'E'
+- A3 [测试] bash -c "git status --short → 退出 0
+E
+n118brief f2_arith_cmd <<'E'
+- A3 [测试] (( $(git status --short | wc -l) == 0 )) → 退出 0
+E
+n118brief f2_arith_not <<'E'
+- A3 [测试] ((! $(git status --short | wc -l))) → 退出 0
+E
+n118brief f2_arith_var <<'E'
+- A3 [测试] S="$(git status --short | wc -l)"; (( S == 0 )) → 退出 0
+E
+n118brief f2_arith_bad <<'E'
+- A3 [测试] ((git status --short)) → 退出 0
+E
+n118brief f2_arith_and <<'E'
+- A3 [测试] (( 1 )) && git status --short → 退出 0
+E
+n118brief f2_param_default <<'E'
+- A3 [测试] S="$(git status --short)"; [ -z "${S:-}" ] → 退出 0
+E
+n118brief f2_param_len <<'E'
+- A3 [测试] S="$(git status --short)"; [ "${#S}" -eq 0 ] → 退出 0
+E
+n118brief f2_param_other <<'E'
+- A3 [测试] S="$(git status --short)"; [ -z "${S2:-}" ] → 退出 0
+E
+n118_names="st_chain st_clean st_porcelain diff_scope diff_stat tz pipe py exitcode bracket human plain tick dquote squote paren brace bashc_and tick_diff shc_and_diff tick_testz bashc_testz tick_pipe f1_runtilde f1_runplain f2_echo f2_printf f2_cathere f3_pipecat f3_timeout f3_niceabs f3_bashxc f3_fullquote f3_diffraw diff_limited f2_pipe_awk1 f2_pipe_test f2_pipe_pysys f2_pipe_jq f2_pipe_perl f3_py_list f3_py_list_diff f3_py_list_diff_esc f3_cmdv f3_cmdv_bt f3_gitvar f3_gitvar_diff ok_wccount ok_awk_exit ok_jq_e ok_py_assert ok_py_list_exitcode ok_wc_pipe ok_bracket2 ok_if_n ok_not_bracket ok_var_bracket ok_var_diff ok_run_test ok_cmp ok_var_pf_grep ok_awk_exit_paren ok_perl_exit1 ok_exitcode_pipe_grep bad_var_echo bad_var_other bad_api_status bad_api_diff bad_diff_bare bad_diff_summary bad_diff_pws bad_diff_pwr bad_awk_bare bad_perl_if0 bad_exitcode_pipe_cat f1_esc_dq f1_esc_var f1_eval_esc f1_esc_ok f1_rem f1_unclosed f2_arith_cmd f2_arith_not f2_arith_var f2_arith_bad f2_arith_and f2_param_default f2_param_len f2_param_other"
+for nm in $n118_names; do
+  (cd "$H" && bash .factory/brief-check.sh "$T/n118/$nm.md" testjob 作者) > "$T/n118/$nm.out" 2>&1; echo $? > "$T/n118/$nm.rc"
+done
+n118_bad=0
+for nm in st_chain st_clean st_porcelain tick dquote squote paren brace bashc_and f1_runtilde f1_runplain f2_echo f2_cathere f3_pipecat f3_timeout f3_niceabs f3_bashxc f3_fullquote f2_pipe_awk1 f2_pipe_test f2_pipe_pysys f2_pipe_jq f2_pipe_perl f3_py_list f3_cmdv f3_cmdv_bt f3_gitvar bad_var_echo bad_var_other bad_api_status bad_awk_bare bad_perl_if0 f1_esc_dq f1_esc_var f1_eval_esc f1_rem f1_unclosed f2_arith_bad f2_arith_and f2_param_other; do
+  { [ "$(cat "$T/n118/$nm.rc")" = 2 ] && has "$(cat "$T/n118/$nm.out")" '无断言的 `git status`' && has "$(cat "$T/n118/$nm.out")" '仍恒退 0' \
+    && has "$(cat "$T/n118/$nm.out")" 'test -z "$(git status --short)"'; } || n118_bad=1
+done
+for nm in diff_scope diff_stat tick_diff shc_and_diff f2_printf f3_diffraw plain diff_limited f3_gitvar_diff f3_py_list_diff f3_py_list_diff_esc bad_api_diff bad_diff_bare bad_diff_summary bad_diff_pws bad_diff_pwr bad_exitcode_pipe_cat; do
+  { [ "$(cat "$T/n118/$nm.rc")" = 2 ] && has "$(cat "$T/n118/$nm.out")" '无断言的 `git diff --name-only`/`--stat`' && has "$(cat "$T/n118/$nm.out")" '不会拦越界文件' \
+    && has "$(cat "$T/n118/$nm.out")" 'assert set(files) <= {' && has "$(cat "$T/n118/$nm.out")" '仅限'; } || n118_bad=1
+done
+for nm in tz pipe py exitcode bracket human tick_testz bashc_testz tick_pipe ok_wccount ok_awk_exit ok_jq_e ok_py_assert ok_py_list_exitcode ok_wc_pipe ok_bracket2 ok_if_n ok_not_bracket ok_var_bracket ok_var_diff ok_run_test ok_cmp ok_var_pf_grep ok_awk_exit_paren ok_perl_exit1 ok_exitcode_pipe_grep f1_esc_ok f2_arith_cmd f2_arith_not f2_arith_var f2_param_default f2_param_len; do
+  { [ "$(cat "$T/n118/$nm.rc")" = 0 ] && [ ! -s "$T/n118/$nm.out" ]; } || n118_bad=1
+done
+[ "$n118_bad" = 0 ] || { echo "--n118--"; for nm in $n118_names; do echo "# $nm rc=$(cat "$T/n118/$nm.rc")"; cut -c1-240 "$T/n118/$nm.out"; done; }
+ok "入队硬检查·新118：[测试] 判据写无断言的裸 git status（含 git -C . status、与前半段 && 串写、反引号/单双引号/全角引号/圆括号/花括号整段包裹、bash/sh -c 内复合段、前后带散文、timeout/nice/绝对路径、echo/printf/cat 里的 \$( 非断言、管道末端 cat/awk 1/test 1 = 1/python3 -c import sys/jq -R ./perl -pe 1 等非断言、\$(command -v git) / \`command -v git\` / \${GIT:-git} / \$GIT 间接调用、python3 -c 列表调 git 无 assert）、或展示型 git diff --name-only/--stat/--raw（含反引号/整段引号/sh -c 内复合段、只写退出 0 或 限于 等任何期望文案）→ 退 2 并指路（test -z 包命令替换、python3 assert、能证明仅限的管道 grep）；test 与 [ -z ] 包命令替换、管道 grep、python3 -c assert、awk exit、jq -Re、--exit-code、人看验法都放行；第 4 轮 F1/F2/F3/F5：if [ … ]; then …; fi、! [ … ]、跑 test、先存变量再断言（S=\"\$(git status --short)\"; [ -z \"\$S\" ]、F=\"\$(git diff --name-only …)\" && [ \"\$F\" = … ]、printf \"\$S\" | grep）、| cmp - /dev/null、| awk 'END{exit(1)}'、| perl -ne 'END{exit 1 if \$. > 0}'、--exit-code 接真断言管道放行；变量后续只有 echo 或断言的是别的变量、接口验法的 git status 与 git diff、裸 git diff / --summary / --patch-with-stat / --patch-with-raw、--exit-code 后接管道、| awk 'END{exit}'、| perl -ne 'exit if 0' → 退 2；第 5 轮 F1/F2：bash -c / eval 转义引号载荷（\\\" 截断）、载荷外剩余正文、未闭合引号兜底与 (( ... )) 算术断言（(( \$(git status … | wc -l) == 0 ))、((! \$(…)))、先存变量 (( S == 0 ))）放行，((git status --short))、(( 1 )) && git status --short、\${S2:-} 仍拦；\${S:-}/\${#S} 参数展开放行" $n118_bad
