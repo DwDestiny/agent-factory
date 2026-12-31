@@ -1318,6 +1318,11 @@ landed_rec() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$VER" "$1
 # 工作树是否真干净：git status 必须退出 0 且输出为空；--untracked-files=all 防止仓库配置隐藏未跟踪文件。查不出算不干净
 wt_clean() { local out; out="$(git -C "$1" status --porcelain --untracked-files=all 2>/dev/null)" && [ -z "$out" ]; }
 land_clean() { if wt_clean "$1"; then if safe_worktree_rm "$1" --force; then git -C "$ROOT" branch -qD "$2" 2>/dev/null || true; else echo "警告：删除工作树失败，已保留：$1" >&2; fi; else echo "警告：工作树不干净，已保留：$1" >&2; fi; for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$2" >/dev/null 2>&1 && git push -q "$r" --delete "$2" 2>/dev/null; done; true; }
+# 合进主线后非阻断同步主仓代码图谱（增量 sync-root）：FAC_CODEGRAPH 关着（off/0/no/false，不分大小写）就不调；调了不成（没装 CLI、锁冲突、退非 0）只当没同步，
+# 输出和退出码都不带出来，合入照常算成。只在 inbase 确认真在主线上、记完账删完工作树以后调
+land_sync_codegraph() { local v; v="$(printf '%s' "${FAC_CODEGRAPH:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$v" in off|0|no|false) return 0;; esac
+  python3 "$HERE/codegraph.py" sync-root --root "$ROOT" >/dev/null 2>&1 || true; }
 # 这件活的活名：派工账里这条分支最后一次作者活记的活名；没记的（旧项目）取工作树目录名去掉 wt-
 land_job() { local jb; jb="$(grep -F "\"role\":\"作者\",\"br\":\"$2\"" "$TALLY" 2>/dev/null | tail -1 | sed -n 's/.*"job":"\([^"]*\)".*/\1/p')"; echo "${jb:-${1##*/wt-}}"; }
 # 回执是不是同家验收（v2 回执第 4 段 who 里带“同家验收”）
@@ -2066,11 +2071,10 @@ try:
         depth = int(depth_raw) if str(depth_raw).strip() != "" else 2
     except (ValueError, TypeError):
         depth = 2
-    auto_raw = str(os.environ.get("FAC_CODEGRAPH_AUTO_INIT", "") or "").strip().lower()
-    auto_init = auto_raw in ("on", "1", "yes", "true")
     import codegraph
     import codegraph_brief
     env = os.environ
+    auto_init = codegraph.should_auto_init(root, env=env)   # 单一真源：显式开关优先，没明说时跟本机全局授权走
     def _report_ref(res):
         if not isinstance(res, dict):
             sys.stderr.write("【代码图谱】只读参考文件写入结果异常\n")
@@ -3437,6 +3441,7 @@ land)
         landed_rec "$kb" "$w"; land_held "${BJ[KJ[KI[p]]]}"; land_clean "$w" "$kbr"
         release_move "$kb" "$kbr" "$pn" || nomove="${nomove:-}${nomove:+；}fac hold $kbr --move-release $pn"; done
       for nm in "$bname" $(for q in $ks; do echo "$bname-k$q"; done); do for r in origin "$BK"; do git ls-remote --exit-code "$r" "refs/heads/$nm" >/dev/null 2>&1 && git push -q "$r" --delete "$nm" 2>/dev/null; done; done; true
+      land_sync_codegraph
       echo "合了 $m 件，CI 跑了 $runs 次，主线一件一个提交、顺序同参数：$(for ((p=1;p<=m;p++)); do echo "${BJ[KJ[KI[p]]]}"; done | tr '\n' ' ')"
       [ -z "${nomove:-}" ] || die "已经合了：这一批 $m 件都合进了 ${BASE}（PR #${pn}），但有发版前条件没转成清单，条件文件还在 $FD/holds/。修好清单位置后逐条补转（重跑不会重复）：$nomove"
       echo "接着：主线上复验一遍主线场景，再看 fac health"; exit 0
@@ -3487,6 +3492,7 @@ land)
   if ! release_move "$key" "$br" "$prn"; then
     die "已经合了（合进 ${BASE}，PR #${prn}），但发版前条件没转成，条件文件还在：$FD/holds/$key.release。修好清单位置后跑 fac hold $br --move-release $prn 补转（重跑不会重复）"
   fi
+  land_sync_codegraph
   echo "合进 ${BASE}：$(git log --format='%h %s' "$om..origin/$BASE" | awk '{printf "%s%s", (NR>1 ? "；" : ""), $0}')"
   echo "接着：主线上复验一遍主线场景，再看 fac health" ;;
 tidy)

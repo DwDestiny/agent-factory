@@ -1202,3 +1202,52 @@ rm -f "$CDDL/pi" "$CDDL/cool26"; FAKE_CD=99999999999 FAC_ENGINES=cool26 bash "$F
 ok "b4m 冷却读口径一致：经 fac run 钳到 8 天以内（离上限 60 秒）落盘的、手写 8 天以内的，fac agents 和 quota.py 都算冷却中、到点照文件上写的（${w8}），落盘那一秒里连读 10 次也一样；手写超 8 天的、报 1 年以外没记的，两边都不算在冷却" $b4m
 b4n=0; for g in 99999999999 abc 1; do cool1 "$g" pi 月度重置; afree pi && qfree pi || { b4n=1; echo "--b4n ${g} fac=$(arow pi) quota=$(qcool pi)--"; }; done; rm -f "$CDDL/pi" "$CDDL/pi2"
 ok "b4n 已有的 1 年以外的、非数字的、过去时刻的冷却：不算在冷却，fac agents 报可用，quota.py 也不算" $b4n
+# 23. v017 合进主线后非阻断同步主仓代码图谱（land_sync_codegraph）与 fac run 尾段复用 codegraph.should_auto_init
+# 全程离线：FAC_HOME 隔离、假的 FAC_CODEGRAPH_BIN 每次调用记一行「子命令 目录」、FAC_SPANNERCG_BIN 指向不存在的路径、不继承 FAC_CODEGRAPH / FAC_CODEGRAPH_AUTO_INIT；
+# 夹具放一份 .factory/topology.json 画成 Tier 2（auto 下 provider 才是 codegraph；小仓默认 Tier 3 会整个跳过、CLI 一次都不调）
+# （负向核对：拿掉 land 里两处 land_sync_codegraph，a1、a4 必红；fac run 尾段改回手写 auto_raw，b2 必红；off 判断拿掉，a2 红；非阻断的 || true 和丢输出拿掉，a3 红）
+printf '{}\n' > .factory/topology.json; grep -v '^FAC_CHECK=' .factory/config > "$T/cgcfg"; echo 'FAC_CHECK=true' >> "$T/cgcfg"; cp "$T/cgcfg" .factory/config; commit_factory
+CG_HOME="$HOME/.config/factory"; mkdir -p "$T/cgbin" "$CG_HOME"; printf '.codegraph/\n' >> .git/info/exclude   # 隔离的 FAC_HOME 用夹具自己的假家目录配置（开工闸的 M2 缓存在这里；宿主机的授权文件带不进来）
+cat > "$T/cgbin/codegraph" <<'E'
+#!/usr/bin/env python3
+# 假 codegraph：认 status / init / sync / affected / impact，每次调用往 CG_LOG 记一行「子命令 目录」；CG_FAIL=1 时输出 JSON 和 Traceback 噪音、退 1
+import os, sys
+a = sys.argv[1:]
+if os.environ.get("CG_LOG"):   # 先记账再看坏不坏：退 1 的那次调用也要数得出来
+    with open(os.environ["CG_LOG"], "a", encoding="utf-8") as f: f.write("%s %s\n" % (a[0] if a else "", os.getcwd()))
+if os.environ.get("CG_FAIL"):
+    print('{"ok": false, "degraded_reason": "fake codegraph 崏了"}'); sys.stderr.write("Traceback (most recent call last):\nfake codegraph 崏了\n"); sys.exit(1)
+if a[:1] == ["status"]: print('{"ok": true, "pendingChanges": {"added": 0, "modified": 0, "removed": 0}, "worktreeMismatch": null, "rebuildInProgress": false, "index": {"state": "complete", "filesNeedingReindex": 0}}')
+elif a[:1] == ["init"]: os.makedirs(".codegraph", exist_ok=True); print('{"ok": true}')
+elif a[:1] == ["sync"]: os.makedirs(".codegraph", exist_ok=True)
+elif a[:1] == ["affected"]: sys.stdin.read(); print('{"ok": true, "affectedTests": [], "crossTierFiles": []}')
+elif a[:1] == ["impact"]: print('{"ok": true, "affected": [], "definitions": []}')
+else: sys.stderr.write("假 codegraph 不认识 %s\n" % a); sys.exit(2)
+E
+chmod +x "$T/cgbin/codegraph"; CGLOG="$T/cg.log"
+cge() { env -u FAC_CODEGRAPH -u FAC_CODEGRAPH_AUTO_INIT FAC_HOME="$CG_HOME" FAC_CODEGRAPH_BIN="$T/cgbin/codegraph" FAC_SPANNERCG_BIN="$T/没有这个目录/spannercg" CG_LOG="$CGLOG" "$@"; }   # 隔离后的环境里跑
+cgcalls() { if [ $# -ge 2 ]; then grep -cxF -- "$1 $2" "$CGLOG" 2>/dev/null || true; else grep -c -- "^$1 " "$CGLOG" 2>/dev/null || true; fi; }   # 日志里的调用行数：cgcalls <子命令> 数这个子命令调了几次，cgcalls <子命令> <目录> 只数在这个目录里调的（没有日志算 0）
+cgnonoise() { ! grep -qE 'Traceback|degraded_reason|"ok"' "$1"; }   # 这份输出里没有 Traceback / 图谱 JSON
+# 用例 B：fac run 尾段备工作树图谱时，建不建主仓索引问 codegraph.should_auto_init——未授权不建；本机全局授权（codegraph-configured 的 mcp_installed: true）且 CLI 找得到就建；明写 AUTO_INIT=off 不建
+cgrun() { local j="$1"; shift; rm -f "$CGLOG"; mkdir -p "_tmp/factory/$j"; printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git rev-parse --short HEAD)" > "_tmp/factory/$j/brief.md"; cge "$@" FAKE_SAY='结论：YES' bash "$F" run engb "$j" "$PWD" 60 审查 > "$T/cgr-$j.out" 2>&1; p="$?"; cp "$CGLOG" "$T/cgr-$j.log" 2>/dev/null; true; }   # cgrun <活名> [VAR=值...]：审查活走一遍 fac run，退出码记在 p
+rm -f "$CG_HOME/codegraph-configured"; cgrun cgr1; p1=$p; [ $p1 = 0 ] && [ "$(cgcalls init)" = 0 ]; b1=$?
+printf 'configured_at: 2026-01-01T00:00:00Z\nmcp_installed: true\n' > "$CG_HOME/codegraph-configured"; cgrun cgr2; p2=$p; [ $p2 = 0 ] && [ "$(cgcalls init)" -ge 1 ] && [ "$(cgcalls sync)" -ge 1 ]; b2=$?
+rm -rf .codegraph; cgrun cgr3 FAC_CODEGRAPH_AUTO_INIT=off; p3=$p; [ $p3 = 0 ] && [ "$(cgcalls init)" = 0 ]; b3=$?
+[ $b1 = 0 ] && [ $b2 = 0 ] && [ $b3 = 0 ]; b=$?
+[ $b = 0 ] || { echo "--cgr run 退出码 ${p1}/${p2}/${p3} 断言 ${b1}/${b2}/${b3}--"; for i in 1 2 3; do echo "--cgr$i CLI 日志：$(tr '\n' ';' 2>/dev/null < "$T/cgr-cgr$i.log") 降级：$(grep -o '【代码图谱.*' "$T/cgr-cgr$i.out" 2>/dev/null | head -2 | tr '\n' ';')--"; done; }
+ok "b4o fac run 尾段备工作树图谱复用 should_auto_init：隔离 FAC_HOME 未授权不调 init（status 照问）；本机已全局授权（codegraph-configured）自动 init + sync；已授权但明写 FAC_CODEGRAPH_AUTO_INIT=off 不调 init" $b
+mkdir -p .codegraph   # 主仓已有索引目录（配合 sync-root 只 sync 不建库的路径）
+# 用例 A：fac land 单件 / --batch 合进主线后各同步一次主仓图谱（sync-root，CLI 在主仓目录里跑 sync）；FAC_CODEGRAPH=off 不调；CLI 退 1 合入照旧退 0、输出里不带噪音
+cgmk() { mk "$1" "$1"; bash "$F" receipt "wt-$1" --user 看过了 >/dev/null 2>&1; }   # 一件能合的活：工作树 + 用户回执
+cgkeep() { local n="$1"; local j; for j in out err; do cp "$T/cgl.$j" "$T/cgl-$n.$j" 2>/dev/null; done; cp "$CGLOG" "$T/cgl-$n.log" 2>/dev/null; true; }   # 这一件的输出和 CLI 日志留一份（cgl-<号>），红了好查
+cgland() { rm -f "$CGLOG"; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; cge "$@" > "$T/cgl.out" 2> "$T/cgl.err"; q="$?"; cgkeep "$CGN"; }   # 单件 land：stdout / stderr 分开存，退出码记在 q
+CGN=1; cgmk cga1; cgland CG_FAIL=1 bash "$F" land "$T/r/_tmp/wt-cga1" 标题 "$T/body"; q1=$q; [ $q1 = 0 ] && [ "$(cgcalls sync "$T/r")" = 1 ] && cgnonoise "$T/cgl.out" && cgnonoise "$T/cgl.err" && [ ! -d "$T/r/_tmp/wt-cga1" ]; a1=$?
+CGN=2; cgmk cga2; cgland FAC_CODEGRAPH=off bash "$F" land "$T/r/_tmp/wt-cga2" 标题 "$T/body"; q2=$q; [ $q2 = 0 ] && [ ! -e "$CGLOG" ]; a2=$?   # 关着：连日志文件都不该有（python 都不起）
+CGN=3; cgmk cga3; cgland bash "$F" land "$T/r/_tmp/wt-cga3" 标题 "$T/body"; q3=$q; [ $q3 = 0 ] && [ "$(cgcalls sync "$T/r")" = 1 ] && cgnonoise "$T/cgl.out" && [ ! -d "$T/r/_tmp/wt-cga3" ]; a3=$?
+cgbatch() { rm -f "$CGLOG"; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep   # 两件的说明文件（第一行标题、空一行、正文）
+  printf '合 %s\n\n正文\n' "$1" > "$T/cglm-$1"; printf '合 %s\n\n正文\n' "$2" > "$T/cglm-$2"; cge $3 bash "$F" land --batch "$T/r/_tmp/wt-$1=$T/cglm-$1" "$T/r/_tmp/wt-$2=$T/cglm-$2" > "$T/cgl.out" 2> "$T/cgl.err"; q="$?"; cgkeep "$CGN"; }   # cgbatch <活1> <活2> [CG_FAIL=1]
+CGN=4; cgmk cgb1; cgmk cgb2; cgbatch cgb1 cgb2 ""; q4=$q; [ $q4 = 0 ] && [ "$(cgcalls sync "$T/r")" = 1 ] && has "$(cat "$T/cgl.out")" '合了 2 件' && cgnonoise "$T/cgl.out" && cgnonoise "$T/cgl.err"; a4=$?
+CGN=5; cgmk cgb3; cgmk cgb4; cgbatch cgb3 cgb4 CG_FAIL=1; q5=$q; [ $q5 = 0 ] && has "$(cat "$T/cgl.out")" '合了 2 件' && cgnonoise "$T/cgl.out" && cgnonoise "$T/cgl.err"; a5=$?
+[ $a1 = 0 ] && [ $a2 = 0 ] && [ $a3 = 0 ] && [ $a4 = 0 ] && [ $a5 = 0 ]; a=$?
+[ $a = 0 ] || { echo "--cga land 退出码 ${q1}/${q2}/${q3}/${q4}/${q5} 断言 ${a1}/${a2}/${a3}/${a4}/${a5}--"; for i in 1 2 3 4 5; do echo "--cga$i 日志：$(tr '\n' ';' 2>/dev/null < "$T/cgl-$i.log") 输出尾：$(tail -n 3 "$T/cgl-$i.out" 2>/dev/null | tr '\n' ';') 错误尾：$(tail -n 3 "$T/cgl-$i.err" 2>/dev/null | tr '\n' ';')--"; done; }
+ok "b4p fac land 合进主线后非阻断同步主仓图谱：单件 land 在主仓跑 sync、CLI 退 1 照旧合进、stdout/stderr 不带 Traceback/JSON；FAC_CODEGRAPH=off 不起 python；land --batch 两件合完同样同步一次，CLI 退 1 也照旧合进" $a
