@@ -2241,3 +2241,42 @@ PY58
 case "$p58_out" in *P58OK*) p58_ok=0;; (*) p58_ok=1;; esac
 [ "$p58_rc$p58_ok" = 00 ] || { echo "--58 瞬态 stuck_key--"; printf '%s\n' "$p58_out" | tail -25; }
 ok "瞬态/永久 stuck_key：瞬态只按阻塞活名排序、永久按阻塞活名与永久原因类别排序，容量/负载数字微抖不重置 stuck_since；混有永久+动态原因按只剩永久出局原因判不永久；到阈值只 notify 一次、永久到时限叫醒队列派不动" $(( p58_rc | p58_ok ))
+
+# 点目录地盘（2026-12-30 线上：自动返工护栏②把 .factory/brief-check.sh、.agents/skills/… 这些点目录里的文件一律判成「扩地盘越界」，
+#      切片只要碰到点目录/点文件，自动返工就全被打回主控）：_in_territory 两边都过 _norm_rel_path，只去字面的 ./ 和前导 /，不剥点目录的前导点。
+#      .factory/brief-check.sh、./.factory/brief-check.sh、.agents/skills/verify-factory/features/patrol.md 按原地盘放行（护栏②照样放行自动返工）；
+#      不在原地盘的 .github/workflows/check.yml、scripts/other.py 照旧拦，且只点名真越界的那些；
+#      不带点的 factory/…、仓外的 ../.factory/…、同名的 .bak 都不算原地盘；普通路径（scripts/…、src/**）的判法不变
+#      （负向核对：_in_territory 换回 lstrip("./")，点目录那几项全是 false、护栏②把 dot_files/dot_dir 打回“扩地盘越界”，红）
+terr_out="$(python3 - "$H" <<'PYTERR'
+import json, os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump_rework
+T_FILE = [".factory/brief-check.sh", ".agents/skills/verify-factory/features/patrol.md"]
+T_DIR = [".factory/**", "./.agents/skills/**"]
+res = {}
+# _in_territory：点目录、点文件按原地盘放行；仓外的、不是原地盘的照拦
+res["in"] = {p: pump_rework._in_territory(p, T_FILE) for p in (
+    ".factory/brief-check.sh", "./.factory/brief-check.sh", ".agents/skills/verify-factory/features/patrol.md",
+    ".factory\\brief-check.sh", ".github/workflows/check.yml", "scripts/other.py", "factory/brief-check.sh", "../.factory/brief-check.sh",
+    ".factory/brief-check.sh.bak")}
+res["dir"] = {p: pump_rework._in_territory(p, T_DIR) for p in (
+    ".factory/x/y.md", "./.factory/x.md", ".agents/skills/verify-factory/SKILL.md", ".factory-other/x.md", ".github/workflows/check.yml", "scripts/other.py")}
+res["old"] = {p: pump_rework._in_territory(p, ["scripts/pump.py", "src/**"]) for p in ("scripts/pump.py", "./scripts/pump.py", "scripts/other.py", "src/a/b.py", "srcx/a.py")}
+# 护栏②：改的只有点目录里的文件照样自动返工；动了不在原地盘的照旧叫主控
+def guard(files, territory):
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=["x"], territory=territory, files=files, audit=False)
+    named = why.split("（", 1)[1].split(" 不在原地盘", 1)[0] if "（" in why else ""   # 护栏②只点名真越界的那些
+    return [ok, "扩地盘越界" in why, named]
+res["guard"] = {
+    "dot_files": guard([".factory/brief-check.sh", "./.agents/skills/verify-factory/features/patrol.md"], T_FILE),
+    "dot_dir": guard([".factory/x.md"], T_DIR),
+    "github": guard([".github/workflows/check.yml"], T_FILE),
+    "other": guard([".factory/brief-check.sh", "scripts/other.py"], T_FILE),
+}
+print(json.dumps(res, ensure_ascii=False, sort_keys=True))
+PYTERR
+)"; a=$?
+terr_want='{"dir": {"./.factory/x.md": true, ".agents/skills/verify-factory/SKILL.md": true, ".factory-other/x.md": false, ".factory/x/y.md": true, ".github/workflows/check.yml": false, "scripts/other.py": false}, "guard": {"dot_dir": [true, false, ""], "dot_files": [true, false, ""], "github": [false, true, ".github/workflows/check.yml"], "other": [false, true, "scripts/other.py"]}, "in": {"../.factory/brief-check.sh": false, "./.factory/brief-check.sh": true, ".agents/skills/verify-factory/features/patrol.md": true, ".factory/brief-check.sh": true, ".factory/brief-check.sh.bak": false, ".factory\\brief-check.sh": true, ".github/workflows/check.yml": false, "factory/brief-check.sh": false, "scripts/other.py": false}, "old": {"./scripts/pump.py": true, "scripts/other.py": false, "scripts/pump.py": true, "src/a/b.py": true, "srcx/a.py": false}}'
+[ "$terr_out" = "$terr_want" ]; b=$?
+[ "$a$b" = 00 ] || echo "--点目录地盘 a=$a b=$b"$'\n'"got=$terr_out"$'\n'"want=$terr_want--"
+ok "点目录地盘：.factory/、.agents/ 下的点路径按原地盘放行（护栏②照样自动返工），不在原地盘的 .github/…、scripts/other.py 照拦且只点名真越界的；不带点的、仓外的、.bak 不算，普通路径判法不变 $a$b" $(( a | b ))

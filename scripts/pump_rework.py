@@ -218,12 +218,22 @@ def _read_brief_territory(brief_text):
     return out
 
 
+def _norm_rel_path(s):
+    """路径写法归一，只动前缀：反斜杠当斜杠、去掉字面的 ./ 和前导 /。
+    点目录的前导点留着：.factory/、.agents/、.github/ 不能剥成 factory/（lstrip("./") 就会这样，点目录里的文件永远对不上原地盘）；
+    ../x 也不动，仓外的路径不该匹配仓内的地盘。"""
+    p = str(s or "").replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.lstrip("/")
+
+
 def _in_territory(path, territory):
     if not territory:
         return True
-    p = str(path).replace("\\", "/").lstrip("./")
+    p = _norm_rel_path(path)
     for pat in territory:
-        pat = str(pat).replace("\\", "/").strip()
+        pat = _norm_rel_path(pat.strip())
         if not pat:
             continue
         if p == pat or p.startswith(pat.rstrip("/") + "/") or fnmatch.fnmatch(p, pat):
