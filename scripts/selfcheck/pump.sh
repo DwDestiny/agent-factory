@@ -870,3 +870,151 @@ pbrs_want='{"pbrs-审查": ["FAIL", 1, true, "NO"], "pbrs2-审查": ["FAIL", 0, 
 rm -rf _tmp/factory/pbrs* .factory/queue/pbrs* .factory/pump; [ "$a$b" = 00 ] || echo "--新25 a=$a b=$b"$'\n'"got=$pbrs_out"$'\n'"want=$pbrs_want--"
 ok "新25/新114 空 stdout 不吞结论：同轮结果表有 FAIL 条目、带本轮令牌的 NOT_VERIFIED，兜底摘要写回 stdout 并按真 FAIL 收、findings 留着；轮次不对/什么都没有的照旧拦，只有 notes 的只留摘要 $a$b" $(( a | b ))
 
+# 收口即落盘（2026-12-30 线上：pump_round 收完交卷、起了 CI 没存盘就进 dispatch，队列堆积被调度室 120s 单步时限掐掉，收口的这一轮白收、下一轮接着丢）：
+#      finalize_finished 末尾、launch_ci 各分支本来就各自落盘；dispatch() 前那次 save_state 多保的是它之后、试放之前那几步（conclude、
+#      prune_suspended 清旧挂起/清 stop、forget_events 清叫醒去重等不自行落盘的改动），并留一份进 dispatch 前的完整快照。
+#      用例里 finalize_finished/launch_ci 换成不落盘的替身（模拟那几步改完 state 还没写盘），dispatch() 在这里抛“一步超时”模拟被掐：
+#      盘上要有收掉的作者活（收出 inflight、记了交活）、新起的 -ci 登记、清掉的旧挂起，在跑的别的活不丢
+#      （负向核对：pump_round 里去掉 dispatch 前那次 save_state，盘上作者活还在 inflight、没记交活、-ci 活没有、旧挂起还在，红）
+pcfs_out="$(python3 - "$H" "$T" <<'PYCFS'
+import io, json, os, shutil, sys, tempfile, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
+root = tempfile.mkdtemp(dir=os.path.abspath(sys.argv[2]))
+st = {"inflight": {"pcfs": {"pid": 0, "engine": "zcode", "role": "作者", "started": time.time() - 1, "log_offset": 0},
+                   "pcfs-审查": {"pid": 0, "engine": "devin", "role": "审查", "started": time.time() - 1, "log_offset": 0}},
+       "suspended": {"pcfs-早没了": {"reason": "旧挂起", "hash": "x", "files": "y"}},
+       "events": [], "env_retries": {}, "verdicts": {}, "rounds": {}}
+pump.save_state(root, st)
+def finalized(root_, st_, children, step_mode):   # 替身：模拟 finalize_finished 之后的收口步骤只改 state、不自行落盘（真 finalize_finished 末尾自己会存）
+    st_["inflight"].pop("pcfs", None)
+    st_.setdefault("author_done", {})["pcfs"] = time.time()
+    return ""
+def launch_ci(root_, st_, step_mode=False):   # 替身：模拟登记 -ci 活只改 state（真 launch_ci 各分支自己会存）
+    st_["inflight"]["pcfs-ci"] = {"pid": 0, "engine": "", "role": "CI", "ci": True, "thing": "pcfs", "started": time.time(), "log_offset": 0, "brief_hash": ""}
+def killed(*a, **k):   # dispatch() 被调度室的单步时限掐掉
+    raise RuntimeError("一步超时")
+keep = {n: getattr(pump, n) for n in ("finalize_finished", "launch_ci", "dispatch")}
+killed.children = keep["dispatch"].children   # 真的 dispatch 带着这份在跑子进程表，pump_round 开头就取它
+pump.finalize_finished, pump.launch_ci, pump.dispatch = finalized, launch_ci, killed
+try:
+    real, sys.stdout = sys.stdout, io.StringIO()
+    try:
+        pump.pump_round(root, st, step_mode=True)
+        raised = ""
+    except RuntimeError as e:
+        raised = str(e)
+    finally:
+        sys.stdout = real
+finally:
+    for n, f in keep.items():
+        setattr(pump, n, f)
+disk = json.load(open(pump.state_path(root)))
+print(json.dumps({"raised": raised, "pcfs_inflight": "pcfs" in (disk.get("inflight") or {}), "author_done": bool((disk.get("author_done") or {}).get("pcfs")),
+                  "ci_on_disk": bool(((disk.get("inflight") or {}).get("pcfs-ci") or {}).get("ci")), "judge_kept": "pcfs-审查" in (disk.get("inflight") or {}),
+                  "stale_suspended_gone": "pcfs-早没了" not in (disk.get("suspended") or {})}, sort_keys=False, ensure_ascii=False))
+shutil.rmtree(root, ignore_errors=True)
+PYCFS
+)"; a=$?
+pcfs_want='{"raised": "一步超时", "pcfs_inflight": false, "author_done": true, "ci_on_disk": true, "judge_kept": true, "stale_suspended_gone": true}'
+[ "$pcfs_out" = "$pcfs_want" ]; b=$?
+[ "$a$b" = 00 ] || echo "--收口即落盘 a=$a b=$b"$'\n'"got=$pcfs_out"$'\n'"want=$pcfs_want--"
+ok "收口即落盘：dispatch() 被单步时限掐掉，finalize_finished 之后、试放之前那几步的改动（含收掉的作者活、新起的 -ci、清掉的旧挂起）已完整写进 state.json，在跑的别的活不丢 $a$b" $(( a | b ))
+
+# 同轮账号并发满短路（2026-12-30 线上：十几件审验挤同一家并发已满的工人，每件都起一遍 placing 子进程，单步超 120 秒被掐、排在后面的作者活饿死）：
+#      dispatch() 这一轮里第一家试出「账号并发满了」的工人记下来（round_capfull），同轮后面别件同家的不再试放、照那句说；
+#      不同家的照试；只是核不够/内存不够的（按件算，换件可能放得下）不记、不短路；起成了别的工人不清旧工人的记录（账号并发各家各算）；
+#      没点名工人的审验走 prefer 备选时同样短路。短路的那些留队原因只说并发满那句，不带上第一件的核数；
+#      任务书写了「场所：」收窄候选的那件（cf14）账号并发满不记进 round_capfull，同轮后面同家没点名的活（cf15）照常试放、能派到别处就派
+#      （负向核对：dispatch 调 dispatch_one 不带 round_capfull，13 件试放 15 次、devin 一家 7 次，红；缓存不看收窄，
+#                    cf15 被短路、devx 只试放 1 次且没派出，红）
+cap_out="$(python3 - "$H" "$T" <<'PYCAP'
+import io, json, os, shutil, sys, tempfile, time
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
+root = tempfile.mkdtemp(dir=os.path.abspath(sys.argv[2]))
+names = {}
+def brief(name, role, eng, text):
+    d = os.path.join(root, ".factory", "queue", name); os.makedirs(d, exist_ok=True)
+    b = os.path.join(d, "brief.md"); open(b, "w").write(text)
+    return {"name": name, "role": role, "engine": eng, "engine_named": eng, "engine_reason": "并发满" if eng else "", "type": "主活",
+            "prio": 5, "mtime": len(names), "brief": b, "text": text, "deps": [], "errors": []}
+names["cf01"] = brief("cf01", "审查", "devin", "角色：审查\n引擎：devin 并发满\n# 任务\n自检\n")
+for n in ("cf02", "cf03", "cf04", "cf05"):
+    names[n] = brief(n, "审查", "devin", "角色：审查\n引擎：devin 并发满\n# 任务\n自检\n")
+names["cf06"] = brief("cf06", "审查", "zcode", "角色：审查\n引擎：zcode 并发满\n# 任务\n自检\n")
+names["cf07"] = brief("cf07", "审查", "zcode", "角色：审查\n引擎：zcode 并发满\n# 任务\n自检\n")
+names["cf08"] = brief("cf08", "审查", "pi", "角色：审查\n引擎：pi 核不够\n# 任务\n自检\n")
+names["cf09"] = brief("cf09", "审查", "pi", "角色：审查\n引擎：pi 核不够\n# 任务\n自检\n")
+names["cf10"] = brief("cf10", "审查", "ok", "角色：审查\n引擎：ok 有空\n# 任务\n自检\n")
+names["cf11"] = brief("cf11", "审查", "devin", "角色：审查\n引擎：devin 并发满\n# 任务\n自检\n")
+names["cf12"] = brief("cf12", "审查", "", "角色：审查\n# 任务\n自检\n")
+names["cf13"] = brief("cf13", "审查", "codex", "角色：审查\n引擎：codex 并发满\n# 任务\n自检\n")
+names["cf14"] = brief("cf14", "审查", "devx", "角色：审查\n引擎：devx 并发满\n场所：fh\n# 任务\n自检\n")
+names["cf14"]["place"] = "fh"   # 任务书「场所：fh」：试放只看 fh，这处满不等于 devx 在别处也满
+names["cf15"] = brief("cf15", "审查", "devx", "角色：审查\n引擎：devx 并发满\n# 任务\n自检\n")
+CAP = "{} 账号并发满了（1 件）"   # 照 placing.py 第 6 步的原话
+CORE = "空出核不够（要 2.0，扣后 1.0：容量 4.0 − 此刻在用 3.0、登记预留 0.0（无），按大者扣）"
+calls = {"placement_check": 0, "place": {}}
+def ev(name, reasons):
+    return {"name": name, "type": "remote", "conn": name, "hard": not any(r.startswith("没") for r in reasons), "ok": not reasons, "reasons": list(reasons)}
+def fake_place(root_, job_, eng_, role_, brief_, **kw):   # 照 placing.place 的返回形状：没选中时 selected 是 None、evaluations 逐处带 reasons
+    calls["place"][eng_] = calls["place"].get(eng_, 0) + 1
+    only = kw.get("only", "")
+    if eng_ == "ok":
+        return {"selected": {"name": "fh", "type": "remote", "conn": "fh"}, "requirements": {"cpu": 0.5, "mem": 1}, "evaluations": [ev("fh", [])]}
+    if eng_ == "devx":   # 点名的 fh 满员；不点名时还能放到借来的 y（account_cap=no，不出并发满这句）
+        if only == "fh":
+            return {"selected": None, "requirements": {}, "evaluations": [ev("fh", [CAP.format("devx")])]}
+        return {"selected": {"name": "y", "type": "remote", "conn": "y"}, "requirements": {"cpu": 0.5, "mem": 1}, "evaluations": [ev("fh", [CAP.format("devx")]), ev("y", [])]}
+    why = [CORE] if eng_ == "pi" else ([CAP.format(eng_)] if eng_ != "devin" else [CAP.format(eng_), CORE])   # devin 那处并发满之外还写了一句核不够：各处都带并发满才算全局满
+    return {"selected": None, "requirements": {}, "evaluations": [ev("fh", why)]}
+real_pc = pump.placement_check
+def counting_pc(*a, **k):
+    calls["placement_check"] += 1
+    return real_pc(*a, **k)
+cands = ["codex", "devin"]
+keep = {n: getattr(pump, n) for n in ("scan_queue", "choose_engine", "quota_held", "avoided_engine", "author_names", "fault_exclusions", "launch",
+                                      "prune_ready", "landed_jobs", "prune_suspended", "active_project_leases", "inflight_reservations",
+                                      "placement_check", "startmod", "placing", "quota", "flow")}
+keep.update({n: getattr(pump.startmod, n) for n in ("gate_job",)})
+keep.update({n: getattr(pump.placing, n) for n in ("place",)})
+keep.update({n: getattr(pump.quota, n) for n in ("pinned_wait", "release_free_solo", "cross_family_mode", "free_failed_families", "list_engines", "select_engine")})
+keep["flow.enabled"] = pump.flow.enabled
+pump.scan_queue = lambda r: dict(names)
+pump.choose_engine = lambda r, j, s, st_: "zcode" if j == "cf12" else s["engine"]   # 没点名的这件挑了 zcode；别的照任务书点名的
+pump.quota_held = lambda *a: 0
+pump.avoided_engine = lambda *a: False
+pump.author_names = lambda *a: []
+pump.fault_exclusions = lambda *a: set()
+pump.launch = lambda *a, **k: True
+pump.prune_ready = lambda r: []
+pump.landed_jobs = lambda r: set()
+pump.prune_suspended = lambda *a: False
+pump.active_project_leases = lambda r: []
+pump.inflight_reservations = lambda *a: []
+pump.placement_check = counting_pc
+pump.startmod.gate_job = lambda *a, **k: (True, "", "")
+pump.placing.place = fake_place
+pump.quota.pinned_wait = lambda *a, **k: ("", 0)
+pump.quota.release_free_solo = lambda *a: None
+pump.quota.cross_family_mode = lambda r: "prefer"
+pump.quota.free_failed_families = lambda *a: []
+pump.quota.list_engines = lambda: ["zcode", "devin", "codex"]
+pump.quota.select_engine = lambda *a, **k: {"engine": cands.pop(0) if cands else ""}
+pump.flow.enabled = lambda: False
+try:
+    real, sys.stdout = sys.stdout, io.StringIO()
+    launched, blockers, waiting, stop = pump.dispatch(root, {"inflight": {}, "events": [], "suspended": {}}, step_mode=True)
+    sys.stdout = real
+finally:
+    for n, f in keep.items():
+        mod, attr = (pump, n) if not "." in n else ({"startmod": pump.startmod, "placing": pump.placing, "quota": pump.quota, "flow": pump.flow}[n.split(".")[0]], n.split(".")[1])
+        setattr(mod, attr, f)
+print(json.dumps({"launched": launched, "pc_calls": calls["placement_check"], "place_calls": dict(sorted(calls["place"].items())),
+                  "perm": sum(1 for w in waiting if w["permanent"]), "why": {w["job"]: w["why"] for w in waiting}}, ensure_ascii=False, sort_keys=True))
+shutil.rmtree(root, ignore_errors=True)
+PYCAP
+)"; a=$?
+cap_want='{"launched": ["cf10", "cf15"], "pc_calls": 8, "perm": 0, "place_calls": {"codex": 1, "devin": 1, "devx": 2, "ok": 1, "pi": 2, "zcode": 1}, "why": {"cf01": "放不下：fh:devin 账号并发满了（1 件）；空出核不够（要 2.0，扣后 1.0：容量 4.0 − 此刻在用 3.0、登记预留 0.0（无），按大者扣）", "cf02": "放不下：devin 账号并发满了（1 件）", "cf03": "放不下：devin 账号并发满了（1 件）", "cf04": "放不下：devin 账号并发满了（1 件）", "cf05": "放不下：devin 账号并发满了（1 件）", "cf06": "放不下：fh:zcode 账号并发满了（1 件）", "cf07": "放不下：zcode 账号并发满了（1 件）", "cf08": "放不下：fh:空出核不够（要 2.0，扣后 1.0：容量 4.0 − 此刻在用 3.0、登记预留 0.0（无），按大者扣）", "cf09": "放不下：fh:空出核不够（要 2.0，扣后 1.0：容量 4.0 − 此刻在用 3.0、登记预留 0.0（无），按大者扣）", "cf11": "放不下：devin 账号并发满了（1 件）", "cf12": "放不下：zcode 账号并发满了（1 件）", "cf13": "放不下：codex 账号并发满了（1 件）", "cf14": "放不下：fh:devx 账号并发满了（1 件）"}}'
+[ "$cap_out" = "$cap_want" ]; b=$?
+[ "$a$b" = 00 ] || echo "--同轮并发满短路 a=$a b=$b"$'\n'"got=$cap_out"$'\n'"want=$cap_want--"
+ok "同轮账号并发满短路：同一轮 6 件挤同一家满员工人只试放 1 次，不同家照试、只是核不够的不短路、起成别家不清旧记录、prefer 备选里也短路；点名的件满不记缓存、没点名的同家活照试并派到别处；短路的留队原因只说并发满 $a$b" $(( a | b ))
