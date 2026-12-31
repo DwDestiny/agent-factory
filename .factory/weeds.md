@@ -152,6 +152,7 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：forms.py 按轮次开始时间机械填「本轮新增提交」并带进报告骨架；返工任务书列出工作树尖上已有的提交，写明「尖上已含的修复不算本轮成果、自动保存提交要说明」 | v016-pump-transient-quota-brief（devin）2026-12-29：本轮 0 提交 0 改动：trajectory.json 的 99 次调用里没有一次 git commit；11f8ff9f（12:48:25）和 2fc20eab（13:09:02）都早于本轮开始 13:10:29，2fc20eab 的标题是驱动的「fac 在被掐断时替工人保存」；stdout.txt 却把 4 个提交列成「修复内容…提交：」，没说明是上一轮做的、第 4 个是自动保存 | 无 | 待拔根 |
 | 过程差评·要求：派之前核这家额度（近 3 天收工原因 quota 29 件居首）；驱动遇 429 直接落 ENV 并当场换家重派，别记到工人头上占掉一轮验收 | v017-dispatch-rework-ux-验收（pi-ant）2026-12-30：out-pi-ant/stdout.txt 0 B；raw.ndjson 37 个事件、0 次工具调用；result.json errors=工人 stdout 为空；form-collect source=none BLOCKED；A1–A4 一条没记。根因是模型 429、17 秒即断，不是工人偷懒 | 无 | 待拔根 |
 | 过程差评·效率：驱动按 Retry-After 退避，连续 2 次 429 就换家（scripts/quota.py 选家那层加“上一轮 429”标记）；自检加一条“模拟 429，两轮内换家” | v017-dispatch-rework-ux-验收（pi-ant）2026-12-30：raw.ndjson auto_retry_start×3、auto_retry_end attempt=3 success=false，elapsed_s=17：17 秒内对同一个 429 原样重试 3 次；同角色下一轮有产出是 23:13 的 zcode，隔 94 分钟 | 无 | 待拔根 |
 | 过程差评·要求：同上，派前核额度、429 当场换家；验收任务书加一条止损线：时限过半还没到 A1 就先交 ENV，别空手 | v017-pr252-adopt-patch-验收（pi-ant）2026-12-30：out-pi-ant/stdout.txt 0 B、form-collect source=none BLOCKED；raw.ndjson 212 个事件、20 次工具调用后断在模型 429（elapsed 145 秒）；A1 刚起（第 20 条 form check A1）没落一条判据，没交结果表 | 无 | 待拔根 |
@@ -957,6 +958,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **`新116`（同家验收与 429 快速换家）/ `新25` 复发**：核对 `prefer` 同家兜底与 `pi-ant` 429 快速退避换家，严禁同家验收覆盖跨家审查阻断（Wave 1 `v017-forms-start-sanitize` 已由跨家审查拦住并返工修严）。
    - **`新117`/`新118`（入队任务书符号核对与恒退 0 判据拦截）**：Wave 2 园丁切片补齐 `.factory/brief-check.sh` 恒退 0 判据命令拦截与符号提醒。
    - **`新119`/`新120`/`新121`（流程草）**：维持「带中不交 PASS」强门禁（防止中危漏合），Wave 2 同步精简拆活要点并补齐地图 6 处遗漏（`adopt.md`、`prose-gates.md`、`codegraph.md`、`dispatch-room.md`、`README.md`、`assets/examples/codegraph-setup.md`）。
+
+## 第五十五次巡园 2026-12-31（garden-sweep-1231-0138，zcode）
+
+窗口自 `2026-12-31 01:00:39` 起 `origin/main` 0 提交、`beta` 随 PR `#260` 整批落 5 提交（`6115ef3e`、`140f7b05`、`95516b9f`、`1391f971`、`875d5fd3`）；主桶 `37,834/38,000 B`（余 `166 B`）、`plan` 桶 `14,784/16,000 B`（余 `1,216 B`），保留占用 0；3 件 9 行过程打分（8 过 1 不过：`v016-pump-transient-quota-brief` `devin` 本轮 0 提交却把早先自动保存提交写进修复内容，归 `新1` 报告层复发，由 `fac swept` 入账）。
+
+1. **新提 `新122` 与在途对口闭环**：
+   - **`新113` 第 3 次复发与 4 页地图待同步**：已在跑的 Wave 2 `v017-main-bucket-trim-and-maps` 正在同步精简主桶至 `≤ 36,900 B`（余量 `≥ 1,100 B`）并补齐 `adopt.md`、`codegraph.md`、`dispatch-room.md` 与 `common.sh` 估时；余下 `prose-gates.md` 与 `brief-check` 余量/恒退 0 硬拦排入 Wave 2 收尾切片 `W2-5`。
+   - **`新25`/`新114` 待复核**：修法 `875d5fd3` 已随 PR `#260` 落入 `beta`，Wave 2 期间继续真机复核 CI 悬置自动收口。
+   - **`新122`（轻，线上证据口径）**：`evidence.sh` 把 `receipts/` 等非活目录计作活且「其他退出码」未明细，排后续园丁清理。
 
 
 
