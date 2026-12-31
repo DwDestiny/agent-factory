@@ -1112,7 +1112,7 @@ def _outside_state(o, kind):
         for d in dns: snap[os.path.relpath(os.path.join(dp, d), o)] = None
         for f in fns:
             with open(os.path.join(dp, f), "rb") as fh: snap[os.path.relpath(os.path.join(dp, f), o)] = fh.read()
-    return {k: v for k, v in snap.items() if not k.startswith("info")} if kind == "dotgit" else snap
+    return {k: v for k, v in snap.items() if k == "info" or k.startswith("info" + os.sep)} if kind == "dotgit" else snap
 
 def s_fac_init_exclude():
     # v0.17 返工 F1：fac init 不再裸写 >> .git/info/exclude，改经 codegraph.append_exclude（负向核对：退回裸写，三种软链布置都在仓外写出 _tmp/ 且退 0，红）
