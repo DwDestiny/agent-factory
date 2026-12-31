@@ -1084,11 +1084,12 @@ PY
 t0=$(date +%s)
 python3 "$T/cg_probe.py" "$H" "$T" > "$T/cg_probe.out" 2> "$T/cg_probe.err"; prc=$?
 cgt=$(( $(date +%s) - t0 ))
-# 第 39 片从 13 条探针扩到 27 条（含 4 套假 SSH 远端 prepare/start 与慢超时夹具，v0.17 加主仓同步 4 条），2-vCPU CI 并发跑 4 片时实测 19～21 秒；
-# 稳态上限默认 45 秒（CG_SELFCHECK_MAX_S 可覆盖；空、非负整数以外的值退回 45），只拦真正挂死。
+# 第 39 片现 31 条探针（13 条起步，含 4 套假 SSH 远端 prepare/start 与慢超时夹具；v0.17 先加主仓同步 4 条到 27 条，再加自愈、非阻断锁等 4 条）。
+# Linux 2-vCPU CI 并发跑 4 片时实测 19～23 秒；慢速 macOS CI 3 片并发实测 54 秒（beta Run 52945239044 macos-latest 3/4：31 条全过，却被旧的 45 秒上限判红）。
+# 稳态上限默认 120 秒（CG_SELFCHECK_MAX_S 可覆盖；空、非负整数以外的值退回 120）：给慢机留 2 倍以上余量，仍只拦真正挂死（300 秒建库挂死、死锁）。
 # 负向核对：CG_SELFCHECK_MAX_S=0 或退回 15 秒这类过紧阈值时，下面这条耗时项必红。
-max_s="${CG_SELFCHECK_MAX_S:-45}"
-case "$max_s" in ''|*[!0-9]*) max_s=45;; esac
+max_s="${CG_SELFCHECK_MAX_S:-120}"
+case "$max_s" in ''|*[!0-9]*) max_s=120;; esac
 if [ "$prc" != 0 ] || [ ! -s "$T/cg_probe.out" ]; then
   perr="$(tail -4 "$T/cg_probe.err" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
   ok "codegraph 探针完整跑完（退出 ${prc}）${perr:+：$perr}" 1
