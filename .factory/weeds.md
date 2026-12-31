@@ -991,6 +991,19 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **地图与发版说明同步**：`codegraph.md:10`/`21`、`patrol.md`、中英文 `README`、`CHANGELOG.md` 的 `新118` 收紧与 `land_sync_codegraph` 行为正在由在跑的 `v017-beta1-release-docs` 切片同步；`dispatch-room.md`（`40b88f57` 三处）与 `ci-kit.md`（`CI_WAIT_S` 口径）排入紧随其后的体验修复/文档收口。
    - **`新118`/`新106`（转义引号截断与 `${S:-}`/`(( ))` 在 r12 补齐 14 项夹具过验，残余 `${S-}` 边界）**、**`拟新125`（返工对上轮含轻 finding 强制登记去向 `fixed`/`wontfix`，避免 `land_sync_codegraph` 首次冷建静默等 300s 等轻项无人认领）**、**`拟新126`（核实泵日志“要敲的命令”是否指向已删工作树）**、**`新124`（多件合 1 提交与 `--evidence /dev/null` 拒记）**与**单条判据禁串多节长自检**：纳入 `v0.17.0` 体验修复池与 `v0.18.0` 园丁硬拦队列。
 
+## 第五十八次巡园 2026-12-31（garden-sweep-1231-2158，pi2）
+
+窗口自 `2026-12-31 10:07:45` 起 `origin/main` 0 提交、`beta` 落 6 提交（`151874dd` 入账、`31d0298e`、`dcc0736d` `0.17.0-beta.1`、PR `#266` `67eedbb0`/`7238d6e2`、PR `#267` `c3a8aa70`）；主桶 `36,804/38,000 B`（余 `1,196 B`）、`plan` 桶 `14,784/16,000 B`（余 `1,216 B`），保留占用 0；3 件 9 行过程打分全过（`v015-proto-transport`、`v015b2-bucket-trim`、`v015b3-release-docs-验收`，0 差评，`fac swept` 入账）。
+
+1. **体验收口已亲核与文档/地图对齐（随 `v0.17.0` 发版文档切片收口）**：
+   - 红队 `T01`–`T04`（`c3a8aa70`）与新用户 `T05`–`T07` / 根仓 `events.pending.json` 死循环（`7238d6e2`）已全部修净并亲核；`CI_WAIT_S` 已升至 `3600`（`67eedbb0`）。
+   - **`新21` 口径与地图补齐**：`scripts/fac:1329-1340` `land_sync_codegraph` 在 `FAC_CODEGRAPH=off` 或既无 `.codegraph/` 又无全局授权且无 `FAC_CODEGRAPH_AUTO_INIT=on` 时先 `return 0` 不快进（保留既有 `gates2c.sh` 兼容行为），同步对齐 `codegraph.md:10`、中英文 `README`、`CHANGELOG`；修正 `prose-gates.md:54` 对 `新118` 的过宽声称（实测转义引号、`g=git; $g`、`$(echo git)`、`g\it` 4 种绕法仍放行）；补齐 `codegraph.md`（T03 五路 `append_exclude` 软链拒写）、`prose-gates.md`（T01/T04）、`sanitize.md`（T02 包壳高熵）、`wake-hook.md`（根仓 `events.pending.json` 豁免与 `[]` 兜底）、`dispatch-room.md`（`40b88f57` 三处与 `CI_WAIT_S=3600`）、`adopt.md`（T05/T06）与 `cli-health.md`（T07）。
+2. **结构性园丁项排入 `0.18`**：
+   - **`新118` 换层（第 4 次拦法失效）**：撤掉逐词补正则，改用「约定断言形状 + `form check` 包装命令」；
+   - **`新97` 判据估时求和硬拦与校准**：`brief-check.sh` 拦单条判据串 ≥3 节或求和 >300s，并把 `common.sh:280` `wakehook` 估时由 39s 校准至实测 87s；
+   - **`新117`/`新97`/`新124`/`新125`/`新122`/`新123`**：`fac add` 符号/缺省值入队核、`ci_kit.py check` 联动校验 `CI_WAIT_S` 与 `timeout-minutes`、`forms.py`/`pump_rework.py` finding 去向与返工提交数闸、`evidence.sh` 非活目录与退出码明细、及 `gates2c.sh:699` 共享 verdict 隔离。
+
+
 
 
 
