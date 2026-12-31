@@ -1865,7 +1865,7 @@ for k,n,w,c in (("allow_merge_commit","合并提交",0,""),("allow_squash_merge"
     gh api "repos/{owner}/{repo}/rules/branches/$BASE" --jq 'if length>0 then "主线保护：有" else "主线保护：没看到（老式保护规则另查）" end' 2>/dev/null); fi
   [ "${FAC_COMMANDS:-on}" = off ] || "$0" commands
   echo "工作目录：$FD"
-  [ -z "$ex_err" ] || die "init 没做完：_tmp/ 还没被忽略，自动写 .git/info/exclude 被拒。$ex_err；把 _tmp/ 写进 .gitignore 也可以" ;;
+  [ -z "$ex_err" ] || die "init 没做完：_tmp/ 还没被忽略，自动写 .git/info/exclude 被拒。${ex_err}；把 _tmp/ 写进 .gitignore 也可以" ;;
 cap)
   read -r _mt _ma <<<"$(mem_gb)"
   echo "核数 $(ncpu)，负载 $(loadavg)，可用内存 ${_ma}G"
