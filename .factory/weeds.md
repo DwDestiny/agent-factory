@@ -152,6 +152,10 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：派之前核这家额度（近 3 天收工原因 quota 29 件居首）；驱动遇 429 直接落 ENV 并当场换家重派，别记到工人头上占掉一轮验收 | v017-dispatch-rework-ux-验收（pi-ant）2026-12-30：out-pi-ant/stdout.txt 0 B；raw.ndjson 37 个事件、0 次工具调用；result.json errors=工人 stdout 为空；form-collect source=none BLOCKED；A1–A4 一条没记。根因是模型 429、17 秒即断，不是工人偷懒 | 无 | 待拔根 |
+| 过程差评·效率：驱动按 Retry-After 退避，连续 2 次 429 就换家（scripts/quota.py 选家那层加“上一轮 429”标记）；自检加一条“模拟 429，两轮内换家” | v017-dispatch-rework-ux-验收（pi-ant）2026-12-30：raw.ndjson auto_retry_start×3、auto_retry_end attempt=3 success=false，elapsed_s=17：17 秒内对同一个 429 原样重试 3 次；同角色下一轮有产出是 23:13 的 zcode，隔 94 分钟 | 无 | 待拔根 |
+| 过程差评·要求：同上，派前核额度、429 当场换家；验收任务书加一条止损线：时限过半还没到 A1 就先交 ENV，别空手 | v017-pr252-adopt-patch-验收（pi-ant）2026-12-30：out-pi-ant/stdout.txt 0 B、form-collect source=none BLOCKED；raw.ndjson 212 个事件、20 次工具调用后断在模型 429（elapsed 145 秒）；A1 刚起（第 20 条 form check A1）没落一条判据，没交结果表 | 无 | 待拔根 |
+| 过程差评·效率：任务书把“作者工作树不在沙箱，别找”提进常设规则第一条；验收 skill 的 ctl 给一条 ctl where <作者工作树>，直接回“不在，用当前树” | v017-pr252-adopt-patch-验收（pi-ant）2026-12-30：20 次调用里第 2–7 条共 6 次在找作者工作树（ls _tmp/wt-…、ls /home/ubuntu/fac/work/、find / -maxdepth 5、find /home/ubuntu -maxdepth 6），任务书“这一轮的身份和证据目录”一节已写沙箱里没有、以当前工作树为准；之后 7 次读验收 skill 文档才起 A1，145 秒里判据零进度 | 无 | 待拔根 |
 | 过程差评·规矩：任务书每条给独立可提交改动点；驱动/泵收尾用 git log <base>..HEAD 核提交数并与任务书条目数比对，不足即提示或阻断；工人每完成一条立即 commit（同一函数多处改也分次提交或先改结构） | v015b3-ci-fail-log（zcode）2026-12-27：常设规则与任务书明写"任务书有多条要改的：每做完一条就提交一次，不要攒到最后一起提交"；本件 6 条改在同一个函数并合成为 1 个提交（stdout 第 5 点自认"6 条改在同一个函数里，合成了 1 个提交，没有逐条提交"），raw 仅 1 次提交；其余守规（无禁用命令、未改版本号/验收测试、其余节交 CI 如实说） | 无 | 待拔根 |
 | 过程差评·要求：完成 A1-A3 后必须 form submit | v015b3-ci-text-fixes（pi-beam）2026-12-27：result.json source=none status=BLOCKED "工人没交结果表" | 无 | 待拔根 |
 | 过程差评·规矩：交活前必须 form submit | v015b3-ci-text-fixes（pi-beam）2026-12-27：未交 result 表，stdout 仍报 PASS | 无 | 待拔根 |
@@ -942,6 +946,17 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 2. **地图同步状态**：
    - `fulltest.md`、`accept-verdict.md`、`dispatch-room.md` 的 T01–T03 细节已由 `v016-ga-release-docs` 同步；
    - 其余 4 页（`health-score.md` T06/#250、`remote-lifecycle.md` T07/#258、`patrol.md` #250、`prose-gates.md` `gates2c` 估时）排入 `0.17` 园丁 PR 一并补齐。
+
+## 第五十四次巡园 2026-12-31（garden-sweep-1231-0045，zcode）
+
+窗口自 `2026-12-30 16:45:34` 起 `origin/main` 2 提交（`3d398f9c` 发版文档 #259、`b48d5b78` 上次巡园入账）、`beta` 1 提交（`75eec235` 切 `v0.17.0` 在做）；主桶 `37,814/38,000 B`（余 `186 B`，合入 `pr252` 后余 `166 B`）、`plan` 桶 `14,784/16,000 B`（余 `1,216 B`），保留占用 0；3 件 9 行过程打分（`v015-trial-cg-sec-验收` 三项全过；`v017-dispatch-rework-ux-验收`、`v017-pr252-adopt-patch-验收` 因 `pi-ant` 429 17–145 秒空退要求/效率不过，由 `fac swept` 入账）。
+
+1. **新提 `新116`–`新121` 与复发去向（Wave 2 / 后续园丁落实）**：
+   - **`新113` 复发（主桶余量紧至 `166 B`）**：Wave 2 做零信息损失主桶精简，将主桶余量拉回 `≥ 1,000 B`。
+   - **`新97` 复发（`common.sh` 估时滞后）**：Wave 2 按实测校准 `gates2c`、`projloop`、`gates_hard` 估时，并评估 `brief-check` 硬拦阈值。
+   - **`新116`（同家验收与 429 快速换家）/ `新25` 复发**：核对 `prefer` 同家兜底与 `pi-ant` 429 快速退避换家，严禁同家验收覆盖跨家审查阻断（Wave 1 `v017-forms-start-sanitize` 已由跨家审查拦住并返工修严）。
+   - **`新117`/`新118`（入队任务书符号核对与恒退 0 判据拦截）**：Wave 2 园丁切片补齐 `.factory/brief-check.sh` 恒退 0 判据命令拦截与符号提醒。
+   - **`新119`/`新120`/`新121`（流程草）**：维持「带中不交 PASS」强门禁（防止中危漏合），Wave 2 同步精简拆活要点并补齐地图 6 处遗漏（`adopt.md`、`prose-gates.md`、`codegraph.md`、`dispatch-room.md`、`README.md`、`assets/examples/codegraph-setup.md`）。
 
 
 
