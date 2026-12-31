@@ -139,7 +139,8 @@ def ui_off_by_config(root, brief):
     return proj_config(root, "FAC_UI").strip().lower() in UI_OFF_VALUES
 CRITERIA_HEAD_RE = re.compile(r"^(#{1,4})\s*(?:(?:(?:完成[/／]?验收|完成|验收)\s*)?判据|(?:完成|验收|交付)(?:[/／](?:完成|验收|交付))*\s*标准)(?:$|[（(\s：:])")   # 标题可带括号或说明后缀（标准模板：## 判据（逐条编号；验法：...），也认 ## 验收标准/完成标准/交付标准）
 CI_POLL_S = 30     # 等 CI 结果多少秒看一次
-CI_WAIT_S = 2400   # 最多等多久
+CI_WAIT_S = 3600   # 最多等多久（60 分钟）：要严格大于 .github/workflows/check.yml 分片的 timeout-minutes×60 再加 10 分钟排队余量——
+                   # 以前 2400 只比分片超时多 5 分钟，macOS 排队常超 40 分钟，分片快跑完时到期 ci_cancel 记 ENV 白等重跑（巡园 57）；FAC_CI_WAIT_S 改
 CI_CHECK_PREFIX = "fac-check/"   # 临时检查分支的前缀（项目 .factory/config 用 FAC_CI_PREFIX 改）：只给 CI 用，跑完删
 CI_TRIGGER_WAIT_S = 180   # 推上去这么久还看不到一趟在跑的，记“CI 没触发”，不再干等
 INCR_TIMEOUT_S = 1800   # 单件增量一节最多跑这么久（FAC_INCR_TIMEOUT_S 改）
