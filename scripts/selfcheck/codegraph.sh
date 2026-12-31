@@ -338,12 +338,17 @@ def s_hotpath():
         with open(os.path.join(S, f), encoding="utf-8") as fh: tree = ast.parse(fh.read())
         for node in ast.walk(tree):
             mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) else []
-            bad += ["%s import %s" % (f, m) for m in mods if m == "codegraph" or m.startswith("codegraph.")]
+            for m in mods:
+                if not (m == "codegraph" or m.startswith("codegraph.")): continue
+                # v0.17 巡检周期同步主仓索引：只放行 patrol._sync_project_codegraph 里函数内的按需 import（模块导入时不加载；冷却没到、关着、Tier 3 走不到也就不加载）；
+                # 模块级的、别的函数里的一律照拦，dispatch.py / proto.py 一个都不许有
+                lazy = f == "patrol.py" and any(isinstance(x, ast.FunctionDef) and x.name == "_sync_project_codegraph" and x.lineno <= node.lineno <= x.end_lineno for x in ast.walk(tree))
+                if not lazy: bad.append("%s import %s" % (f, m))
     assert not bad, bad
     p = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import dispatch, patrol, proto; print(','.join(sorted(m for m in sys.modules if m.startswith('codegraph'))))", S],
                        capture_output=True, text=True, timeout=120)
     assert p.returncode == 0 and p.stdout.strip() == "", (p.returncode, p.stdout, p.stderr[-400:])
-    return "dispatch/patrol/proto 的 import 里没有 codegraph；三个模块导入完 sys.modules 里也没有"
+    return "dispatch/patrol/proto 模块级 import 里没有 codegraph（patrol 只有 _sync_project_codegraph 函数内一处按需 import）；三个模块导入完 sys.modules 里也没有"
 
 def s_keys():
     use()
@@ -678,6 +683,164 @@ def s_sync_root_degrade():
         assert p.returncode == 0 and d["synced"] is (fake == "") and d["skipped"] is False and word in d["degraded_reason"], (fake, p.returncode, p.stdout[:300], p.stderr[-200:])
     return "sync 退非 0 或超时、init 退非 0 都只回 ok=False 的降级信封（synced=False）；sync-root 命令行三种情况都退 0，成了 synced=True"
 
+# v0.17 Wave 2：半截空壳 .codegraph/ 自愈（负向核对：撤掉 ensure_worktree_index 里 kind == "uninit" 的补 init 分支，下面第 1 条必红）
+def s_half_init_heal():
+    use()
+    bindir = os.path.join(T, "cg-halfinit-bin"); os.makedirs(bindir, exist_ok=True)
+    # 假 CLI 照真机 codegraph 1.6.7 的样子：.codegraph/ 里没 .done（init 没跑完）时 sync 报「CodeGraph not initialized」退 1；
+    # CG_FAKE_LOCKED 时改报 database is locked；CG_FAKE_INIT_FAIL 时 init 退 3 且不写 .done
+    w(bindir, "codegraph", "#!/usr/bin/env python3\nimport json, os, sys\na = sys.argv[1:]\nos.makedirs('.codegraph', exist_ok=True)\n"
+      "with open('.codegraph/.calls', 'a') as f: f.write(' '.join(a[:1]) + '\\n')\n"
+      "if a[:1] == ['init']:\n"
+      "    if os.environ.get('CG_FAKE_INIT_FAIL'): sys.stderr.write('init 坏了'); sys.exit(3)\n"
+      "    if os.environ.get('CG_FAKE_INIT_NODONE'): print(json.dumps({'ok': True})); sys.exit(0)\n"
+      "    open('.codegraph/.done', 'w').write('1'); print(json.dumps({'ok': True})); sys.exit(0)\n"
+      "if a[:1] == ['sync']:\n"
+      "    lk = os.environ.get('CG_FAKE_LOCKED')\n"
+      "    if lk: sys.stderr.write('Error: database is locked' + ('. CodeGraph not initialized' if lk == 'both' else '')); sys.exit(1)\n"
+      "    if not os.path.exists('.codegraph/.done'): sys.stderr.write('Error: CodeGraph not initialized. Run codegraph init first.'); sys.exit(1)\n"
+      "    sys.exit(0)\n"
+      "print(json.dumps({'ok': True, 'pendingChanges': {'added': 0, 'modified': 0, 'removed': 0}, 'index': {'state': 'complete'}}))\n")
+    os.chmod(os.path.join(bindir, "codegraph"), 0o755)
+    exe = os.path.join(bindir, "codegraph"); iso = os.path.join(T, "cg-auth-iso"); os.makedirs(iso, exist_ok=True)
+    def half(name, **extra):   # 一个 init 中途被杀、只留下空 .codegraph/ 的主仓
+        R = _sync_repo(name); os.makedirs(os.path.join(R, ".codegraph")); return R
+    def calls(R): return [c for c in open(os.path.join(R, ".codegraph", ".calls"), encoding="utf-8").read().split() if c in ("init", "sync")]   # 自愈成功后还有一次 status，不数
+    auth = dict(os.environ, FAC_CODEGRAPH_BIN=exe, FAC_HOME=_auth_home("halfinit"))
+    R = half("cg-halfinit-a")
+    r = codegraph.ensure_worktree_index(R, R, auto_init=True, env=auth)
+    assert r["ok"] and r["synced"] is True and r["self_healed"] is True and r["provider"] == "codegraph" and r["auto_initialized"] is True, r
+    assert calls(R) == ["sync", "init", "sync"] and os.path.isfile(os.path.join(R, ".codegraph", ".done")), calls(R)
+    assert git(R, "status", "--porcelain") == "", git(R, "status", "--porcelain")
+    R = half("cg-halfinit-b")
+    r = codegraph.sync_root_index(R, env=auth)
+    assert r["ok"] and r["synced"] is True and r["skipped"] is False and r["self_healed"] is True and r["auto_initialized"] is False, r   # 已有目录不算首次建库
+    assert calls(R) == ["sync", "init", "sync"], calls(R)
+    for tag, e in (("未授权", dict(auth, FAC_HOME=iso)), ("明写 off", dict(auth, FAC_CODEGRAPH_AUTO_INIT="off")), ("不认全局授权", None)):
+        R = half("cg-halfinit-no-" + ("g" if e is None else tag))
+        r = codegraph.sync_root_index(R, env=e or auth, allow_global_auto_init=False)
+        assert r["ok"] is False and r["synced"] is False and r["skipped"] is False and r["provider"] == "none", r
+        assert "CodeGraph not initialized" in r["degraded_reason"] and "半截空壳" in r["degraded_reason"] and "未允许自动建库" in r["degraded_reason"], r
+        assert calls(R) == ["sync"] and not os.path.exists(os.path.join(R, ".codegraph", ".done")), (tag, calls(R))
+    R = half("cg-halfinit-plain")
+    r = codegraph.ensure_worktree_index(R, R, env=auth)
+    assert r["ok"] is False and calls(R) == ["sync"] and "未允许自动建库" in r["degraded_reason"], r   # 没开 auto_init/self_heal：不自愈
+    R = half("cg-halfinit-locked")
+    r = codegraph.sync_root_index(R, env=dict(auth, CG_FAKE_LOCKED="1"))
+    assert r["ok"] is False and r["synced"] is False and r["skipped"] is False and "database is locked" in r["degraded_reason"] and "正常并发" in r["degraded_reason"], r
+    assert calls(R) == ["sync"] and not os.path.exists(os.path.join(R, ".codegraph", ".done")), calls(R)   # 被占用绝不当损坏：零次 init
+    R = half("cg-halfinit-both")
+    r = codegraph.sync_root_index(R, env=dict(auth, CG_FAKE_LOCKED="both"))   # 锁与“没初始化”同时在输出里：算锁
+    assert r["ok"] is False and calls(R) == ["sync"], (r, calls(R))
+    R = half("cg-halfinit-initfail")
+    r = codegraph.sync_root_index(R, env=dict(auth, CG_FAKE_INIT_FAIL="1"))
+    assert r["ok"] is False and r["synced"] is False and "补跑 init 自愈失败" in r["degraded_reason"] and "init 坏了" in r["degraded_reason"], r
+    assert calls(R) == ["sync", "init"], calls(R)   # 补的 init 没成：不再白跑一次 sync
+    R = _sync_repo("cg-halfinit-first")
+    r = codegraph.ensure_worktree_index(R, R, auto_init=True, env=dict(auth, CG_FAKE_INIT_FAIL="1"))
+    assert r["ok"] is False and calls(R) == ["init", "sync"] and "刚才的 init 没成" in r["degraded_reason"], r   # 首次建库没成：同一次里不跑两遍 init
+    for e in (dict(auth, CG_FAKE_LOCKED="1"), auth):
+        R = half("cg-halfinit-cli-" + ("lock" if "CG_FAKE_LOCKED" in e else "ok"))
+        p = subprocess.run([sys.executable, os.path.join(S, "codegraph.py"), "sync-root", "--root", R], env=e, capture_output=True, text=True, timeout=30)
+        d = json.loads(p.stdout)
+        assert p.returncode == 0 and d["synced"] is (e is auth) and d["skipped"] is False, (p.returncode, p.stdout[:300])
+        assert calls(R) == (["sync"] if e is not auth else ["sync", "init", "sync"]), calls(R)
+    return "半截空壳 .codegraph/ 下 sync 报 CodeGraph not initialized：允许建库时补一次 init 再 sync 自愈（ok、synced、self_healed；已有目录仍 auto_initialized=False）；未授权/项目明写 off/allow_global_auto_init=False/没开 auto_init 都不自愈、原因写明半截空壳；database is locked（含两类提示同时在）零次 init 直接降级；补的 init 没成不再白跑 sync；首次建库没成同一次不跑两遍 init"
+
+# v0.17 Wave 2：impact_chains 索引没就绪早退（负向核对：撤掉 _query_graph_signals 里 ens.get("ok") is False 的早退，下面前两段必红）
+def s_chains_early_exit():
+    use(FAC_CODEGRAPH="codegraph", CG_FAKE_SHAPE="v167")
+    root = repo("cg-chain-early", {"src/feat.py": "def run():\n    return 1\n", "tests/test_feat.py": "import feat\n", ".gitignore": "_tmp/\n",
+                                   ".factory/impact.json": json.dumps(CFG) + "\n", "ui/x.js": "export const x = 1;\n"})
+    gcfg = impact.graph_config(root); files = ["ui/x.js"]
+    calls = []
+    real = codegraph.ensure_worktree_index, codegraph.affected, codegraph.impact
+    def spy(name, ret):
+        def f(*a, **k): calls.append(name); return ret
+        return f
+    try:
+        codegraph.affected, codegraph.impact = spy("aff", {}), spy("imp", {})
+        why = ".codegraph 不存在，且未允许自动初始化"
+        codegraph.ensure_worktree_index = spy("ens", {"ok": False, "synced": False, "provider": "none", "degraded_reason": why})
+        sig, meta = impact_chains._query_graph_signals(root, root, "origin/main", files, gcfg)
+        assert sig == {} and meta == {"provider": "none", "fresh": False, "degraded_reason": why}, (sig, meta)
+        assert calls == ["ens"], calls   # affected/impact 一次都不调
+        calls.clear(); codegraph.ensure_worktree_index = spy("ens", {"ok": False})
+        sig, meta = impact_chains._query_graph_signals(root, root, "origin/main", files, gcfg)
+        assert meta["degraded_reason"] == "codegraph 索引未就绪" and calls == ["ens"], (meta, calls)
+        for old in (None, {}, {"ok": True}, {"synced": True}):   # 老替身：没明说 ok=False 就照旧往下走
+            calls.clear(); codegraph.ensure_worktree_index = spy("ens", old)
+            sig, meta = impact_chains._query_graph_signals(root, root, "origin/main", files, gcfg)
+            assert calls == ["ens", "aff", "imp"], (old, calls)
+    finally:
+        codegraph.ensure_worktree_index, codegraph.affected, codegraph.impact = real
+    calls.clear()
+    real_aff = codegraph.affected
+    def aff_spy(*a, **k): calls.append("aff"); return real_aff(*a, **k)
+    codegraph.affected = aff_spy
+    try:
+        res = impact_chains.compute_chains(root, root, base="origin/main", files=files)   # 真模块：没索引、自检机器没授权
+    finally:
+        codegraph.affected = real_aff
+    assert not os.path.exists(os.path.join(root, ".codegraph")) and res["graph"] == {"provider": "none", "fresh": False, "degraded_reason": ".codegraph 不存在，且未允许自动初始化"}, (res.get("graph"), calls)
+    assert calls == [] and res["tier"] == "L1", (calls, res["reason"])   # 干净的降级原因留在 graph 里，没被后面的 affected 盖掉
+    return "ensure_worktree_index 明说 ok=False 时 _query_graph_signals 立刻早退：保留原始 degraded_reason、affected/impact 零调用、没带原因时兜底「codegraph 索引未就绪」；返回 None 或没明说 ok=False 的旧替身照常往下走；compute_chains 的 graph 留的是「.codegraph 不存在，且未允许自动初始化」"
+
+
+# v0.17 Wave 2 返工：锁占用非阻断（负向核对：撤掉 _lock 的 nonblocking/LOCK_NB，下面耗时断言必红；撤掉 sync_root_index 的 skipped 保留，skipped/lock_busy 断言必红）
+def s_sync_lock_busy():
+    use(CG_FAKE_SHAPE="v167")
+    auth = {"FAC_HOME": _auth_home("lockbusy")}
+    R = _sync_repo("cg-lockbusy")
+    assert codegraph.sync_root_index(R, env=auth)["synced"] is True
+    lockp = os.path.join(R, "_tmp", "factory", "cg-cache", "root.lock")
+    holder = subprocess.Popen([sys.executable, "-c",
+        "import fcntl, sys, time\n"
+        "f = open(sys.argv[1], 'a+b')\n"
+        "fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n"
+        "sys.stdout.write('locked\\n'); sys.stdout.flush()\n"
+        "time.sleep(3)\n", lockp], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "locked", "子进程没拿到 root.lock"
+        t0 = time.monotonic()
+        r = codegraph.sync_root_index(R, env=auth, nonblocking=True)
+        dt = time.monotonic() - t0
+        t1 = time.monotonic()
+        r2 = codegraph.ensure_worktree_index(R, R, auto_init=False, nonblocking=True, env=auth)
+        dt2 = time.monotonic() - t1
+    finally:
+        holder.wait(timeout=10)
+    assert dt < 1.0 and dt2 < 1.0, (dt, dt2)
+    assert r["ok"] is True and r["synced"] is False and r["skipped"] is True and r["lock_busy"] is True and r["provider"] == "codegraph", r
+    assert "锁" in r["degraded_reason"] and "占用" in r["degraded_reason"] and "本拍跳过" in r["degraded_reason"], r
+    assert r2["ok"] is True and r2["synced"] is False and r2["skipped"] is True and r2["lock_busy"] is True and r2["provider"] == "codegraph", r2
+    r3 = codegraph.sync_root_index(R, env=auth, nonblocking=True)   # 锁放掉后照常同步
+    assert r3["ok"] is True and r3["synced"] is True and r3["skipped"] is False and not r3.get("lock_busy"), r3
+    return "另一进程持 root.lock 3 秒时 sync_root_index(nonblocking=True) 与 ensure_worktree_index(nonblocking=True) 都在 <1.0 秒返回 ok=True、synced=False、skipped=True、lock_busy=True（原因写锁被占用本拍跳过）；锁释放后照常 synced=True、skipped=False"
+
+# v0.17 Wave 2 返工：验收 F2——首次 init 退 0 但紧随 sync 仍报 not initialized（负向核对：不加 init_ok 区分、照旧写“刚才的 init 没成”，下面必红）
+def s_first_init_ok_uninit():
+    use()
+    bindir = os.path.join(T, "cg-initok-bin"); os.makedirs(bindir, exist_ok=True)
+    w(bindir, "codegraph", "#!/usr/bin/env python3\nimport json, os, sys\na = sys.argv[1:]\n"
+      "os.makedirs('.codegraph', exist_ok=True)\n"
+      "with open('.codegraph/.calls', 'a') as f: f.write(' '.join(a[:1]) + '\\n')\n"
+      "if a[:1] == ['init']:\n"
+      "    if os.environ.get('CG_FAKE_INIT_FAIL'): sys.stderr.write('init 坏了'); sys.exit(3)\n"
+      "    print(json.dumps({'ok': True})); sys.exit(0)\n"   # 退 0，但不写 .done（半截空壳）
+      "if a[:1] == ['sync']: sys.stderr.write('Error: CodeGraph not initialized. Run codegraph init first.'); sys.exit(1)\n"
+      "print(json.dumps({'ok': True, 'pendingChanges': {'added': 0, 'modified': 0, 'removed': 0}, 'index': {'state': 'complete'}}))\n")
+    os.chmod(os.path.join(bindir, "codegraph"), 0o755)
+    auth = dict(os.environ, FAC_CODEGRAPH_BIN=os.path.join(bindir, "codegraph"), FAC_HOME=_auth_home("initok"))
+    R = _sync_repo("cg-initok-a")
+    r = codegraph.ensure_worktree_index(R, R, auto_init=True, env=auth)
+    calls = [c for c in open(os.path.join(R, ".codegraph", ".calls"), encoding="utf-8").read().split() if c in ("init", "sync")]
+    assert r["ok"] is False and r.get("synced") is not True and calls == ["init", "sync"], (r, calls)
+    assert "init 已退 0" in r["degraded_reason"] and "没再补跑" in r["degraded_reason"] and "init 没成" not in r["degraded_reason"], r
+    R2 = _sync_repo("cg-initok-b")   # 反向：init 退非 0 时仍写“init 没成”，不写“已退 0”
+    r2 = codegraph.ensure_worktree_index(R2, R2, auto_init=True, env=dict(auth, CG_FAKE_INIT_FAIL="1"))
+    assert r2["ok"] is False and "init 没成" in r2["degraded_reason"] and "init 已退 0" not in r2["degraded_reason"], r2
+    return "首次 init 退 0、紧随 sync 仍报 not initialized：degraded_reason 写「刚才 init 已退 0，没再补跑」且不含「init 没成」，同一次不跑第二遍 init；首次 init 退非 0 仍写「刚才的 init 没成」"
 
 def s_probe_remote_codegraph():
     base = os.path.join(T, "cg-probe-remote"); home = os.path.join(base, "home")
@@ -902,6 +1065,10 @@ CHECKS = [
     ("should_auto_init 真值表：明写开/关、空串或 auto 跟本机全局授权、未授权机器缺省关", s_auto_init_truth),
     ("sync_root_index 主仓非阻断同步：有索引只 sync、缺索引且全局授权才 init、其余零子进程跳过", s_sync_root),
     ("sync/init 失败或超时只回降级信封，sync-root 命令行仍退 0", s_sync_root_degrade),
+    ("半截空壳 .codegraph/ 自愈：sync 报没初始化才补一次 init 再 sync，database is locked 绝不重建", s_half_init_heal),
+    ("锁占用非阻断：另一进程持 root.lock 时 nonblocking=True 立即返回 skipped/lock_busy 跳过信封", s_sync_lock_busy),
+    ("首次 init 退 0 但 sync 仍报未初始化：原因写「init 已退 0，没再补跑」不当成 init 失败", s_first_init_ok_uninit),
+    ("impact_chains：索引没就绪（ensure_worktree_index ok=False）早退，原因不被 affected 盖掉", s_chains_early_exit),
 ]
 for label, fn in CHECKS:
     try:
