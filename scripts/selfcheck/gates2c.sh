@@ -1202,3 +1202,141 @@ rm -f "$CDDL/pi" "$CDDL/cool26"; FAKE_CD=99999999999 FAC_ENGINES=cool26 bash "$F
 ok "b4m 冷却读口径一致：经 fac run 钳到 8 天以内（离上限 60 秒）落盘的、手写 8 天以内的，fac agents 和 quota.py 都算冷却中、到点照文件上写的（${w8}），落盘那一秒里连读 10 次也一样；手写超 8 天的、报 1 年以外没记的，两边都不算在冷却" $b4m
 b4n=0; for g in 99999999999 abc 1; do cool1 "$g" pi 月度重置; afree pi && qfree pi || { b4n=1; echo "--b4n ${g} fac=$(arow pi) quota=$(qcool pi)--"; }; done; rm -f "$CDDL/pi" "$CDDL/pi2"
 ok "b4n 已有的 1 年以外的、非数字的、过去时刻的冷却：不算在冷却，fac agents 报可用，quota.py 也不算" $b4n
+# 23. v017 合进主线后非阻断同步主仓代码图谱（land_sync_codegraph）与 fac run 尾段复用 codegraph.should_auto_init
+# 全程离线：FAC_HOME 隔离、假的 FAC_CODEGRAPH_BIN 每次调用记一行「子命令 目录」、FAC_SPANNERCG_BIN 指向不存在的路径、不继承 FAC_CODEGRAPH / FAC_CODEGRAPH_AUTO_INIT；
+# 夹具放一份 .factory/topology.json 画成 Tier 2（auto 下 provider 才是 codegraph；小仓默认 Tier 3 会整个跳过、CLI 一次都不调）
+# （负向核对：拿掉 land 里两处 land_sync_codegraph，a1、a4 必红；拿掉 land_sync_codegraph 里的快进，a1、a3、a4 必红（sync 被调时主检出 HEAD 还落后、刚合入文件未落盘）；
+#   fac run 尾段改回手写 auto_raw，b2 必红；off 判断拿掉，a2 红（python3 包装记到 codegraph.py 调用）；脏树不快进也不 sync，a6 红；非阻断的 || true 和丢输出拿掉，a3 红）
+printf '{}\n' > .factory/topology.json; grep -v '^FAC_CHECK=' .factory/config > "$T/cgcfg"; echo 'FAC_CHECK=true' >> "$T/cgcfg"; cp "$T/cgcfg" .factory/config; commit_factory
+CG_HOME="$HOME/.config/factory"; mkdir -p "$T/cgbin" "$CG_HOME"; printf '.codegraph/\n' >> .git/info/exclude   # 隔离的 FAC_HOME 用夹具自己的假家目录配置（开工闸的 M2 缓存在这里；宿主机的授权文件带不进来）
+cat > "$T/cgbin/codegraph" <<'E'
+#!/usr/bin/env python3
+# 假 codegraph：认 status / init / sync / affected / impact，每次调用往 CG_LOG 记一行「子命令 目录」；
+# sync 另外往 CG_SYNC_LOG 记一行「HEAD|目录|CG_WATCH 里已落盘的文件（逗号分隔）」，用来核 sync 被调那一刻主检出已快进到 origin/main、新合入文件已落盘；
+# CG_FAIL=1 时输出 JSON 和 Traceback 噪音、退 1
+import os, subprocess, sys
+a = sys.argv[1:]
+head = ""
+try:
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True).strip()
+except Exception:
+    pass
+have = ",".join(x for x in os.environ.get("CG_WATCH", "").split() if os.path.exists(x))
+if os.environ.get("CG_LOG"):   # 先记账再看坏不坏：退 1 的那次调用也要数得出来
+    with open(os.environ["CG_LOG"], "a", encoding="utf-8") as f: f.write("%s %s\n" % (a[0] if a else "", os.getcwd()))
+if a[:1] == ["sync"] and os.environ.get("CG_SYNC_LOG"):
+    with open(os.environ["CG_SYNC_LOG"], "a", encoding="utf-8") as f: f.write("%s|%s|%s\n" % (head, os.getcwd(), have))
+if os.environ.get("CG_FAIL"):
+    print('{"ok": false, "degraded_reason": "fake codegraph 崏了"}'); sys.stderr.write("Traceback (most recent call last):\nfake codegraph 崏了\n"); sys.exit(1)
+if a[:1] == ["status"]: print('{"ok": true, "pendingChanges": {"added": 0, "modified": 0, "removed": 0}, "worktreeMismatch": null, "rebuildInProgress": false, "index": {"state": "complete", "filesNeedingReindex": 0}}')
+elif a[:1] == ["init"]: os.makedirs(".codegraph", exist_ok=True); print('{"ok": true}')
+elif a[:1] == ["sync"]: os.makedirs(".codegraph", exist_ok=True)
+elif a[:1] == ["affected"]: sys.stdin.read(); print('{"ok": true, "affectedTests": [], "crossTierFiles": []}')
+elif a[:1] == ["impact"]: print('{"ok": true, "affected": [], "definitions": []}')
+else: sys.stderr.write("假 codegraph 不认识 %s\n" % a); sys.exit(2)
+E
+chmod +x "$T/cgbin/codegraph"; CGLOG="$T/cg.log"; CGSYNC="$T/cgsync.log"
+cge() { env -u FAC_CODEGRAPH -u FAC_CODEGRAPH_AUTO_INIT FAC_HOME="$CG_HOME" FAC_CODEGRAPH_BIN="$T/cgbin/codegraph" FAC_SPANNERCG_BIN="$T/没有这个目录/spannercg" CG_LOG="$CGLOG" CG_SYNC_LOG="$CGSYNC" "$@"; }   # 隔离后的环境里跑
+cgcalls() { if [ $# -ge 2 ]; then grep -cxF -- "$1 $2" "$CGLOG" 2>/dev/null || true; else grep -c -- "^$1 " "$CGLOG" 2>/dev/null || true; fi; }   # 日志里的调用行数：cgcalls <子命令> 数这个子命令调了几次，cgcalls <子命令> <目录> 只数在这个目录里调的（没有日志算 0）
+cgsyncat() { local dir="$1" exp="$2" want="" f h d have lh="" lv=""; shift 2; for f in "$@"; do want="${want:+$want,}$f"; done   # 最后一次在主仓目录的 sync 调用：当时 HEAD、已落盘文件
+  [ -s "$CGSYNC" ] || return 1
+  while IFS='|' read -r h d have; do [ "$d" = "$dir" ] && { lh="$h"; lv="$have"; }; done < "$CGSYNC"
+  [ "$lh" = "$exp" ] && [ "$lv" = "$want" ]; }
+cgnonoise() { ! grep -qE 'Traceback|degraded_reason|"ok"' "$1"; }   # 这份输出里没有 Traceback / 图谱 JSON
+# 用例 B：fac run 尾段备工作树图谱时，建不建主仓索引问 codegraph.should_auto_init——未授权不建；本机全局授权（codegraph-configured 的 mcp_installed: true）且 CLI 找得到就建；明写 AUTO_INIT=off 不建
+cgrun() { local j="$1"; shift; rm -f "$CGLOG"; mkdir -p "_tmp/factory/$j"; printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$(git rev-parse --short HEAD)" > "_tmp/factory/$j/brief.md"; cge "$@" FAKE_SAY='结论：YES' bash "$F" run engb "$j" "$PWD" 60 审查 > "$T/cgr-$j.out" 2>&1; p="$?"; cp "$CGLOG" "$T/cgr-$j.log" 2>/dev/null; true; }   # cgrun <活名> [VAR=值...]：审查活走一遍 fac run，退出码记在 p
+rm -f "$CG_HOME/codegraph-configured"; cgrun cgr1; p1=$p; [ $p1 = 0 ] && [ "$(cgcalls init)" = 0 ]; b1=$?
+printf 'configured_at: 2026-01-01T00:00:00Z\nmcp_installed: true\n' > "$CG_HOME/codegraph-configured"; cgrun cgr2; p2=$p; [ $p2 = 0 ] && [ "$(cgcalls init)" -ge 1 ] && [ "$(cgcalls sync)" -ge 1 ]; b2=$?
+rm -rf .codegraph; cgrun cgr3 FAC_CODEGRAPH_AUTO_INIT=off; p3=$p; [ $p3 = 0 ] && [ "$(cgcalls init)" = 0 ]; b3=$?
+[ $b1 = 0 ] && [ $b2 = 0 ] && [ $b3 = 0 ]; b=$?
+[ $b = 0 ] || { echo "--cgr run 退出码 ${p1}/${p2}/${p3} 断言 ${b1}/${b2}/${b3}--"; for i in 1 2 3; do echo "--cgr$i CLI 日志：$(tr '\n' ';' 2>/dev/null < "$T/cgr-cgr$i.log") 降级：$(grep -o '【代码图谱.*' "$T/cgr-cgr$i.out" 2>/dev/null | head -2 | tr '\n' ';')--"; done; }
+ok "b4o fac run 尾段备工作树图谱复用 should_auto_init：隔离 FAC_HOME 未授权不调 init（status 照问）；本机已全局授权（codegraph-configured）自动 init + sync；已授权但明写 FAC_CODEGRAPH_AUTO_INIT=off 不调 init" $b
+mkdir -p .codegraph   # 主仓已有索引目录（配合 sync-root 只 sync 不建库的路径）
+# 用例 A：fac land 单件 / --batch 合进主线后各同步一次主仓图谱（sync-root，CLI 在主仓目录里跑 sync）；FAC_CODEGRAPH=off 不调；CLI 退 1 合入照旧退 0、输出里不带噪音
+cgmk() { mk "$1" "$1"; bash "$F" receipt "wt-$1" --user 看过了 >/dev/null 2>&1; }   # 一件能合的活：工作树 + 用户回执
+cgkeep() { local n="$1"; local j; for j in out err; do cp "$T/cgl.$j" "$T/cgl-$n.$j" 2>/dev/null; done; cp "$CGLOG" "$T/cgl-$n.log" 2>/dev/null; cp "$CGSYNC" "$T/cgl-$n.sync" 2>/dev/null; true; }   # 这一件的输出和 CLI 日志留一份（cgl-<号>），红了好查
+cgland() { rm -f "$CGLOG" "$CGSYNC"; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep; cge "$@" > "$T/cgl.out" 2> "$T/cgl.err"; q="$?"; cgkeep "$CGN"; }   # 单件 land：stdout / stderr 分开存，退出码记在 q
+# 假 python3 包装（只给 a2 用）：参数里带 codegraph.py 就记账，随后 exec 真 python3；用来证明 FAC_CODEGRAPH=off 时根本不起 codegraph.py
+REALPY="$(command -v python3)"; mkdir -p "$T/cgpybin"
+printf '#!/bin/sh\ncase " $* " in *codegraph.py*) printf "%%s\\n" "$*" >> "%s" ;; esac\nexec "%s" "$@"\n' "$T/cgpy.log" "$REALPY" > "$T/cgpybin/python3"; chmod +x "$T/cgpybin/python3"
+CGN=1; cgmk cga1; cgland CG_FAIL=1 CG_WATCH=cga1 bash "$F" land "$T/r/_tmp/wt-cga1" 标题 "$T/body"; q1=$q; [ $q1 = 0 ] && [ "$(cgcalls sync "$T/r")" = 1 ] && cgsyncat "$T/r" "$(git -C "$T/r" rev-parse origin/main)" cga1 && cgnonoise "$T/cgl.out" && cgnonoise "$T/cgl.err" && [ ! -d "$T/r/_tmp/wt-cga1" ]; a1=$?
+CGN=2; rm -f "$T/cgpy.log"; cgmk cga2; cgland PATH="$T/cgpybin:$PATH" FAC_CODEGRAPH=off bash "$F" land "$T/r/_tmp/wt-cga2" 标题 "$T/body"; q2=$q; [ $q2 = 0 ] && [ ! -e "$CGLOG" ] && [ ! -e "$T/cgpy.log" ]; a2=$?   # 关着：连日志文件都不该有（python 都不起）
+CGN=3; cgmk cga3; cgland CG_WATCH=cga3 bash "$F" land "$T/r/_tmp/wt-cga3" 标题 "$T/body"; q3=$q; [ $q3 = 0 ] && [ "$(cgcalls sync "$T/r")" = 1 ] && cgsyncat "$T/r" "$(git -C "$T/r" rev-parse origin/main)" cga3 && cgnonoise "$T/cgl.out" && [ ! -d "$T/r/_tmp/wt-cga3" ]; a3=$?
+cgbatch() { local a="$1" b="$2"; shift 2; rm -f "$CGLOG" "$CGSYNC"; echo $(( $(date +%s) + 5 )) > _tmp/factory/last-sweep   # 两件的说明文件（第一行标题、空一行、正文）
+  printf '合 %s\n\n正文\n' "$a" > "$T/cglm-$a"; printf '合 %s\n\n正文\n' "$b" > "$T/cglm-$b"; cge "$@" bash "$F" land --batch "$T/r/_tmp/wt-$a=$T/cglm-$a" "$T/r/_tmp/wt-$b=$T/cglm-$b" > "$T/cgl.out" 2> "$T/cgl.err"; q="$?"; cgkeep "$CGN"; }   # cgbatch <活1> <活2> [VAR=值...]
+CGN=4; cgmk cgb1; cgmk cgb2; cgbatch cgb1 cgb2 "CG_WATCH=cgb1 cgb2"; q4=$q; [ $q4 = 0 ] && [ "$(cgcalls sync "$T/r")" = 1 ] && cgsyncat "$T/r" "$(git -C "$T/r" rev-parse origin/main)" cgb1 cgb2 && has "$(cat "$T/cgl.out")" '合了 2 件' && cgnonoise "$T/cgl.out" && cgnonoise "$T/cgl.err"; a4=$?
+CGN=5; cgmk cgb3; cgmk cgb4; cgbatch cgb3 cgb4 CG_FAIL=1; q5=$q; [ $q5 = 0 ] && has "$(cat "$T/cgl.out")" '合了 2 件' && cgnonoise "$T/cgl.out" && cgnonoise "$T/cgl.err"; a5=$?
+# 脏树保护：主检出有未跟踪文件时不动树、不快进、不 sync，合入照常退 0，文件原样留着
+CGN=6; cgmk cga6; cgh0="$(git -C "$T/r" rev-parse HEAD)"; echo 保留 > "$T/r/dirty_keep.txt"; cgland bash "$F" land "$T/r/_tmp/wt-cga6" 标题 "$T/body"; q6=$q; [ $q6 = 0 ] && [ "$(cat "$T/r/dirty_keep.txt" 2>/dev/null)" = "保留" ] && [ "$(git -C "$T/r" rev-parse HEAD)" = "$cgh0" ] && [ ! -e "$CGLOG" ]; a6=$?; rm -f "$T/r/dirty_keep.txt"
+[ $a1 = 0 ] && [ $a2 = 0 ] && [ $a3 = 0 ] && [ $a4 = 0 ] && [ $a5 = 0 ] && [ $a6 = 0 ]; a=$?
+[ $a = 0 ] || { echo "--cga land 退出码 ${q1}/${q2}/${q3}/${q4}/${q5}/${q6} 断言 ${a1}/${a2}/${a3}/${a4}/${a5}/${a6}--"; for i in 1 2 3 4 5 6; do echo "--cga$i 日志：$(tr '\n' ';' 2>/dev/null < "$T/cgl-$i.log") sync状态：$(tr '\n' ';' 2>/dev/null < "$T/cgl-$i.sync") 输出尾：$(tail -n 3 "$T/cgl-$i.out" 2>/dev/null | tr '\n' ';') 错误尾：$(tail -n 3 "$T/cgl-$i.err" 2>/dev/null | tr '\n' ';')--"; done; }
+ok "b4p fac land 合进主线后非阻断同步主仓图谱：单件 land 先静默快进主检出到 origin/main 再在主仓跑 sync（sync 被调时 HEAD 已等于 origin/main、新合入文件已落盘）、CLI 退 1 照旧合进、stdout/stderr 不带 Traceback/JSON；FAC_CODEGRAPH=off 不起 python（连 codegraph.py 都不调）；land --batch 两件合完同样同步一次、CLI 退 1 也照旧合进；主检出脏树时不动树不快进不 sync" $a
+
+# 24. v017 回归：scripts/fac 注入段对未定义 should_auto_init 的最小替身 codegraph 模块（flow.sh fCG3/fCG4 那种）不抛 AttributeError 静默吞掉，
+#     照显式 FAC_CODEGRAPH_AUTO_INIT 开关回落并走完 provider==none 分支；面对真 codegraph.py 时照常用 should_auto_init（单一真源）
+# （负向核对：2075 改回直调 codegraph.should_auto_init，无该属性的替身必抛 AttributeError 被外层 except 吞掉、stderr 空、b4q 红；搬走 getattr 兼容后同样红）
+cat > "$T/b4q.py" <<'PY'
+import os, shutil, subprocess, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+def need(name, cond, detail=""):
+    if not cond: raise AssertionError(name + "：" + str(detail)[:600])
+    print("过 " + name)
+src = open(H + "/scripts/fac", encoding="utf-8").read().splitlines()
+mark = 'python3 - "$HERE" "$ROOT" "$wt" "$role" "$BASE" <<\'PY\' || true'
+si = next((i for i, l in enumerate(src) if l.strip() == mark), -1)
+need("找得到 scripts/fac 里的代码图谱注入段", si >= 0, mark)
+ei = next((j for j in range(si + 1, len(src)) if src[j].strip() == "PY"), -1)
+need("找得到注入段结尾", ei > si, ei)
+src_txt = "\n".join(src[si + 1:ei]) + "\n"
+need("注入段用 getattr 兼容没有 should_auto_init 的替身模块", "getattr(codegraph, \"should_auto_init\", None)" in src_txt, src_txt[-400:])
+base = tempfile.mkdtemp(dir=T)
+snip = base + "/fac-cg.py"
+open(snip, "w", encoding="utf-8").write(src_txt)
+sys.path.insert(0, H + "/scripts")
+import codegraph_brief as cb
+wt = base + "/wt"; os.makedirs(wt)
+subprocess.run(["git", "-C", wt, "init", "-q"], check=True)
+mod = base + "/modnone"; os.makedirs(mod)
+open(mod + "/codegraph.py", "w", encoding="utf-8").write(
+    "def status(root, wt=None, **kw): return {'ok': True, 'provider': 'none', 'fresh': False, 'complete': False, 'degraded_reason': '没有可用后端'}\n")
+for nm in ("codegraph_brief.py", "placing.py", "sanitize.py"):
+    os.symlink(os.path.join(H, "scripts", nm), os.path.join(mod, nm))
+data = {"status_res": {"provider": "codegraph", "fresh": True, "complete": True, "covered_files": ["scripts/a.py"]}}
+r = cb.write_ref_context(wt, wt, data, max_lines=200, max_bytes=16384)
+need("用例前只读参考就位", r.get("written") is True, r)
+refdir = os.path.join(wt, "_ref")
+os.chmod(refdir, 0o555)
+env = dict(os.environ)
+env["FAC_CODEGRAPH"] = "codegraph"
+env.pop("FAC_CODEGRAPH_BRIEF", None)
+env["PYTHONPATH"] = mod + os.pathsep + H + "/scripts"
+def run(snippet_text, name):
+    p = subprocess.run([sys.executable, snippet_text, mod, wt, wt, "作者", "main"], cwd=wt, env=env,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+try:
+    rc, out, err = run(snip, "修后")
+finally:
+    os.chmod(refdir, 0o755)
+need("修后：无 should_auto_init 的替身不抛 AttributeError，provider==none 分支 stderr 报未写入原因",
+     rc == 0 and "【代码图谱】只读参考文件未写入：no_data；旧文件没删掉" in err, (rc, out[-300:], err[-500:]))
+# 负向：把注入段开头那句 getattr 兼容改回直调 codegraph.should_auto_init 的老写法，同一条用例必红
+old_line = "    auto_fn = getattr(codegraph, \"should_auto_init\", None)\n    auto_init = bool(auto_fn(root, env=env)) if callable(auto_fn) else (str(env.get(\"FAC_CODEGRAPH_AUTO_INIT\", \"\") or \"\").strip().lower() in (\"on\", \"1\", \"yes\", \"true\"))"
+need("负向替换在注入段命中且只命中 1 处", src_txt.count(old_line) == 1, src_txt.count(old_line))
+buggy = base + "/fac-cg-bug.py"
+open(buggy, "w", encoding="utf-8").write(src_txt.replace(old_line,
+    "    auto_init = codegraph.should_auto_init(root, env=env)"))
+os.chmod(refdir, 0o555)
+try:
+    rc2, out2, err2 = run(buggy, "修前")
+finally:
+    os.chmod(refdir, 0o755)
+need("修前对照：直调 codegraph.should_auto_init 遇到无该属性的替身抛 AttributeError 被吞掉，stderr 空（b4q 必红）",
+     rc2 == 0 and "【代码图谱】只读参考文件未写入" not in err2, (rc2, out2[-300:], err2[-500:]))
+print("ALL_OK")
+PY
+python3 "$T/b4q.py" "$H" "$T" > "$T/b4q.out" 2>&1
+b4qout="$(cat "$T/b4q.out")"
+echo "$b4qout" | tail -10
+has "$b4qout" "ALL_OK" && b4qok=0 || b4qok=1
+[ "$b4qok" = 0 ]; ok "b4q fac 注入段对没有 should_auto_init 的最小替身 codegraph 模块（flow.sh fCG3/fCG4 那类）不抛 AttributeError 静默吞掉，照显式开关回落并走完 provider==none 分支；改回直调 codegraph.should_auto_init 的修前对照 stderr 空、必红" $b4qok
