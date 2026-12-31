@@ -13,6 +13,7 @@
 | 本机命令行 × 队空水位线拦截：在跑/排队/未读都是 0、监听没在跑，而主检出 `fulltest.tsv` 的成品水位线落后于非文档直推时，`fac hook stop` 同样拦下要 `fac fulltest --tier auto` | 本文件覆盖 |
 | 本机命令行 × 合批持锁窗口豁免：主工作树 `_tmp/factory/land.lock` 正被 `fac land` / `land --batch` 独占持有时，队空的 Stop 钩子不按水位线拦，`fac hook status` 显示“合批中：是”；撤锁后照常拦 | 本文件覆盖（`scripts/selfcheck/wakehook.sh`） |
 | 本机命令行 × 工人 linked worktree 豁免：root 只按 `resolve_root(args.root, payload)` 落脚（不再归一到主检出），不含 `.factory/queue`/`.factory/pump` 的工人工作树一律判“不在工厂项目”输出 `{}` 退 0 | 本文件覆盖（`scripts/selfcheck/wakehook.sh`） |
+| 根仓活 `events.pending.json` 防死循环 × `7238d6e2`：根仓只读活（登记工作树 `rp == rr`）占仓根时，`path_in_use()` 除 `rr/_tmp` 外同步豁免 `rr/.factory/pump`；`_write_pending(root, [])` 核对 `guard_remove` 返回值，没删成时兜底原子写入 `"[]\n"` | `scripts/selfcheck/wakehook.sh` 第 24 节覆盖 |
 | 真 Antigravity / Claude Code 运行时 × Stop 钩子回调 | 替身盖不住，要真机复验 |
 
 ## 怎么到这里
@@ -44,6 +45,7 @@ FAC_WAKE_GRACE_S=60 bash "$FACTORY_ROOT/scripts/fac" hook stop --format plain   
 
 ## 容易看错的地方
 
+- 根仓活 `events.pending.json` 防死循环（`7238d6e2`）：`scripts/placing.py` 的 `path_in_use()` 只有在跑登记的工作树就是仓根（`rp == rr`）时，才把仓根下的 `rr/_tmp` 与 `rr/.factory/pump` 当豁免；目标为仓根本身，或目标等于/包含这件活的 `out` 目录，仍算在用并拒绝。`scripts/wakes.py` 的 `_write_pending(root, [])` 先看 `guard_remove` 返回值：没删成且文件还在，就兜底原子写入 `"[]\n"`，避免 `fac pump` 与调度室下一拍重复物化旧待办事件。回归在 `scripts/selfcheck/wakehook.sh` 第 24 节。
 - 钩子只读：跑完不能多出 `state.json`、`events.read` 或 `.factory/pump/` 目录（只有 `.factory/queue` 的目录也判托管但只读）；`lead-session.json` 不创建、不改写，`lead-heartbeat.json` 同样只读不碰。
 - `listener.json` 里的 PID 死了、或正常到点退出后 `listener.json` 被删只留 `listener.last.json`，默认都不放行：Stop 钩子换棒宽限默认关闭（0 秒），旧泵 10 秒前刚退出也立刻拦。只有显式设正数 `FAC_WAKE_GRACE_S` 才有宽限窗口，超过宽限或出现未读事件马上拦。
 - `plain` 触发退 2、正常/宽限放行退 0；`agy` / `claude` 的触发输出严格只有 `decision` 和 `reason` 两个字段。

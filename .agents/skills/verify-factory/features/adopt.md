@@ -6,6 +6,7 @@
 |---|---|
 | `fac adopt [--done|--json]` × 截取 `旧版 → 新版` `CHANGELOG` 增量、机查项目标准化缺口、落盘 `.factory/pump/synced-version` 并令升级叫醒过期 | 本文件覆盖 |
 | 升版迁移补丁与深度体检 × `fac adopt --patch [--dry-run]`：`scripts/adopt_migrations.py` 跑版本化幂等的安全迁移补丁（`--dry-run` 只预览不写盘），`scripts/adopt_deep_audit.py` 只读深度体检（空转开关、自定义引擎漂移、远程场所能力对齐）；`scripts/update.sh` 升版收尾在有待对齐项目时提示进项目执行 `fac adopt --patch --dry-run` 预览 | 本文件覆盖 |
+| 新用户升版提示 × T05/T06（`7238d6e2`）：`fac adopt --patch` 在仍有基础规范缺口未更新 `synced-version` 时提示先运行 `fac adopt` 看说明、补齐后执行 `fac adopt --done`；`inspect_engine_drift` 对 `override` 引擎漂移的建议带 `scripts/engines/README.md` 入口 | `scripts/selfcheck/adopt_patch.sh` 覆盖 |
 | `scripts/dispatch.py` 升级启动唤醒 × 仅版本号真正升高时唤醒活跃项目（复用 `pump.listener_alive` 防 PID 复用），空闲项目免打扰并在 `fac health` 给单行提示，`FAC_UPGRADE_WAKE=off` 可关 | 本文件覆盖 |
 | `fac add` 默认拆活硬闸与并行冲突预警 × `FAC_SPLIT_GATE=on`（`600` 行 / `10` 项上限）、`绕过：任务过大` 记账、未写依赖重叠打 `【并行冲突预警】` | 本文件覆盖 |
 | 交活实改体量记账与合批 CI 智能重跑 × `plan_checks` 自动落 `metrics-size.jsonl`（非 git 失败关闭）、`fac land --batch` 1～2 分片失败先重跑 1 次再二分 | 本文件覆盖 |
@@ -30,6 +31,7 @@ bash "$FACTORY_ROOT/fac" adopt --json > "$VF_EV/adopt.json"
 
 ## 容易看错
 
+- T05/T06（`7238d6e2`）是提示口径收紧：`fac adopt --patch` 仍有基础规范缺口且没更新 `synced-version` 时，不止列缺口 ID，还会输出「运行 fac adopt 查看各项说明与补齐方式，补齐后执行 fac adopt --done 确认对齐」。`scripts/adopt_deep_audit.py` 的 `inspect_engine_drift` 对 `override` 漂移建议「对比 diff、合并新版能力或改软链/6 行 exec 包装」，并补「（见 scripts/engines/README.md）」入口；回归在 `scripts/selfcheck/adopt_patch.sh`。
 - 调度室升级唤醒会先推进 `<FAC_HOME>/dispatch/last-version`，必须同步记录 `prev-version`，否则被唤醒项目首次跑 `fac adopt` 会因 `prev == cur` 读不到增量日志。
 - `.factory/design/<模块>/tokens.json|tokens.css` 是设计冻结的真实目录契约（`FAC_UI=no` 记 `skip`），不可误查根 `.factory/design/tokens.json` 或误导 `fac ui gate freeze` 会生成冻结包。
 - `fac adopt --done` 只写运行态 `.factory/pump/synced-version`，绝不修改 Git 跟踪文件、不触发 `factory_sync` 告警。

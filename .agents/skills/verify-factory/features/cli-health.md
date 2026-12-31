@@ -16,6 +16,7 @@
 | 本机命令行 × `fac ci .` 拒绝主检出、`fac repo` 拒绝多余位置参数、`fac health` 作者:审验在跑配比提示 | 本文件覆盖 |
 | 本机命令行 × `fac health --drop` 缺参退 2 并提示「写清活名和工人：fac health --drop <活名> <工人>」；`fac trial` 多余参数退 2 并提示「fac trial 只收一个版本号：fac trial <版本>」 | `scripts/selfcheck/gates2b.sh` 覆盖 |
 | 本机命令行 × 老界面仓 `fac start --json` / `--status --json`：迁移提示只写 stderr，stdout 保持合法纯 JSON；`FAC_UI=no` 时不提示 | `scripts/selfcheck/gates2b.sh` 覆盖 |
+| 开工状态只读提示 × T07（`7238d6e2`）：`fac start --status` 走 `check_m2(..., cache_only=True)`，本机已有候选工人时提示「跑 fac start 核一下已装工人（会真派一句话的活）」；无候选工人时提示「至少装一家工人（见 `<仓库绝对路径>/scripts/engines/README.md`），再跑 fac start（会真派一句话的活）」 | `scripts/selfcheck/start.sh` 覆盖 |
 | 安装入口 × `scripts/install.mjs`：询问 CodeGraph 安装前先展示安装命令、来源（`colbymchenry/codegraph` 安装脚本或 npm 包）与 `FAC_CODEGRAPH=off` 跳过选项，尊重 `codegraph-declined` | `scripts/selfcheck/install.sh` 覆盖 |
 | systemd 常驻调度室 × 真机安装与重启 | 要真机，替身盖不住 |
 
@@ -45,6 +46,7 @@ python3 -m json.tool "$VF_EV/health.json" >/dev/null
 
 ## 容易看错的地方
 
+- T07（`7238d6e2`）只影响只读状态提示：`fac start --status` 用 `check_m2(..., cache_only=True)`，不真派试活；有无候选工人按 `engine_candidates()` 区分。已有候选工人时不能说“装一家”，只提示跑 `fac start` 核已装工人；没有候选工人（如 `FAC_ENGINES=none`）才提示至少装一家，并把仓库 `scripts/engines/README.md` 的绝对路径写进提示。回归在 `scripts/selfcheck/start.sh`。
 - `fac health --drop` 缺参、`fac trial` 多余参数现在都是干净中文错误提示并退 2，不再暴露 bash 行号或静默忽略；`fac start --json` 的迁移提示只走 stderr，解析 stdout JSON 不会被污染。
 - `scripts/install.mjs` 只在未装 CLI 且没有 `codegraph-declined` 时提示，并先列出安装命令、来源和 `FAC_CODEGRAPH=off` 选项；已装或已免打扰时静默。
 - 默认一屏会自动归档老条件，归档后不再出现在默认输出里；看历史要 `--full` 或去 `_tmp/factory/holds/archive/`。从主线新开的 0 提交分支、同名复用分支在旧合入之后新挂的条件都不能归档（仍留在 `holds/`，`fac land` 仍被拦）。

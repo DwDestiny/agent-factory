@@ -10,6 +10,7 @@
 | `check-manifest --rev <提交>`：只读清单，列出命中的路径 | 本文件覆盖 |
 | 白名单 `.factory/sanitize-allow` 与行内 `fac-sanitize-ok`；worktree 里合并当前工作树、`--rev` 提交、git 主检出与 `origin/<FAC_BASE>` 的白名单 | 本文件覆盖 |
 | 仓库级扫描跳过测试/自检夹具路径；已知密钥前缀不因 fake/example 这类占位词放行 | 本文件覆盖 |
+| 包壳值夹带密钥段 × T02（`c3a8aa70`）：`_secret_value` 拦截 `[[...]]`/`<...>` 壳内夹带已知密钥前缀、16 位以上十六进制或大小写/数字混合高熵段的值；`[[FAKE_API_KEY_9f8e…]]`、`[[PLACEHOLDER_Zx9Q…]]`、`[[EXAMPLE_sk_live_…]]` 拦，`<your-api-key>` 等低熵可读占位词放行 | 本文件覆盖（`scripts/selfcheck/check.sh`） |
 | 仓库根枚举 × 根目录有 `.git`、没给显式路径、没加 `--all`：先核 `git rev-parse --show-toplevel` 和根目录一致，再按 `git ls-files --cached --others --exclude-standard` 列文件，遵循 `.gitignore`、`.git/info/exclude`、全局 `core.excludesFile`；已跟踪文件里完全没有顶层 `_tmp/` 时才跳过未跟踪的顶层 `_tmp/`，半跟踪的 `_tmp/` 仍必扫 | 本文件覆盖 |
 | 全量扫描 × `--all` 或显式传路径：`os.walk` 不跳忽略文件和 `_tmp/`，跳过 `.git` 内部（对象库等），顶层和嵌套子仓的 `.git/config` 照扫 | 本文件覆盖 |
 | 退回全目录 × git 枚举失败或 toplevel 与根目录不一致（空/损坏的 `.git`、大仓里自带空 `.git` 的子目录）：标准错误打“提示：git 枚举失败，已退回全目录扫描”，照全量扫，`_tmp/` 不漏 | 本文件覆盖 |
@@ -165,6 +166,7 @@ printf '%s\n' "$REF_WHY" >> "$VF_EV/san-ref-why.txt"
 
 ## 容易看错的地方
 
+- T02（`c3a8aa70`）的包壳夹带拦截先于通用占位词放行：`_secret_value` 对 `[[...]]`/`<...>` 包壳先看壳里有没有密钥段，命中已知前缀、16 位以上十六进制或像随机串的段就拦；`fake`/`placeholder`/`example` 这些字样不再能把夹带高熵段的包壳值放过去。`<your-api-key>`、`[[your_token_here]]`、`{{example_secret}}`、`[[YOUR_API_KEY]]` 这些样本照常放行。回归在 `scripts/selfcheck/check.sh`。
 - 扫描结果走标准错误，不走标准输出；只看标准输出会以为干净。
 - 仓库根扫描退出 0 只说明 git 清单里的文件干净：被忽略的 `.env`、没跟踪的 `_tmp/` 不在清单里，顶层 `.git/config` 也不列。要查它们就加 `--all`；`ref_ok` 固定用 `--all` 就是为了这个。嵌套的子仓是清单里的目录条目，默认扫描就会扫到它的 `.git/config`。
 - 嵌套子仓、枚举失败退回这两种全量路只多扫一个 `.git/config`，`.git` 里别的（对象库、日志、钩子）不扫。
