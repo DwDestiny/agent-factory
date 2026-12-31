@@ -602,3 +602,51 @@ r8b_py=$?
 [ "$r8_bad" = 0 ] && [ "$r8_badh" = 0 ] && [ "$r8b_py" = 0 ]; r8b=$?
 [ "$r8b" = 0 ] || { echo "--ap8b failed: bad=$r8_bad hosts=$r8_badh py=$r8b_py--"; cat "$AP_BASE/p8_bad.err" 2>/dev/null; }
 ok "纵深加固：places/hosts 含非 UTF-8 字节时 fac adopt 只读降级，退 0、输出合法 JSON 与场所登记读取告警、无 Traceback" "$r8b"
+
+# 9. v017 新用户文案回归：
+#    9a) T05：有基础规范缺口（如 ui_design）的临时仓跑 fac adopt --patch（非 JSON）→ 输出保留原缺口 ID，并给出
+#        “运行 fac adopt 查看各项说明与补齐方式，补齐后执行 fac adopt --done 确认对齐”的可执行下一步（撤修：删掉 fac adopt 查看指引后红）
+#    9b) T06：override 引擎漂移建议包含 scripts/engines/README.md（与 variant/independent 一致；撤修：去掉文档入口后红）
+V17B="$AP_BASE/v17_t05"; V17H="$AP_BASE/v17_home"; V17EH="$AP_BASE/v17_ehome"
+mkdir -p "$V17B/.factory" "$V17B/.agents/skills/verify-demo" "$V17H/dispatch" "$V17EH/engines"
+printf 'ask\n' > "$V17H/issue-report-mode"
+printf '{"hooks":{"Stop":[{"matcher":"","hooks":[{"type":"command","command":"fac hook stop --format claude"}]}]}}\n' > "$AP_BASE/claude-ok.json"
+printf '_tmp/\n' > "$V17B/.gitignore"
+printf '# 目标\ndemo goal\n' > "$V17B/.factory/goal.md"
+printf '# 版本\n在做：v1\n' > "$V17B/.factory/versions.md"
+printf '# 草类\n' > "$V17B/.factory/weeds.md"
+printf '{"rules":[]}\n' > "$V17B/.factory/impact.json"
+printf '#!/bin/sh\nexit 0\n' > "$V17B/.factory/brief-check.sh"; chmod +x "$V17B/.factory/brief-check.sh"
+printf 'FAC_UI=yes\n' > "$V17B/.factory/config"
+printf -- '---\nname: verify-demo\n---\n' > "$V17B/.agents/skills/verify-demo/SKILL.md"
+git -C "$V17B" init -q
+git -C "$V17B" add -A
+git -C "$V17B" commit -qm init
+FAC_HOME="$V17H" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+  bash "$F" adopt --root "$V17B" --patch > "$AP_BASE/v17_t05.txt" 2> "$AP_BASE/v17_t05.err"; r9a_rc=$?
+printf '#!/usr/bin/env bash\necho old-custom-codex\n' > "$V17EH/engines/codex"
+chmod +x "$V17EH/engines/codex"
+python3 - "$H" "$AP_BASE" "$V17B" "$V17H" "$V17EH" "$r9a_rc" <<'PYAP9'
+import json, os, subprocess, sys
+H, base, repo, home, edir, rc = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], int(sys.argv[6])
+sys.path.insert(0, os.path.join(H, "scripts"))
+import adopt_deep_audit
+
+txt = open(os.path.join(base, "v17_t05.txt"), encoding="utf-8").read()
+assert rc == 0, (rc, txt)
+assert "ui_design" in txt, txt
+assert "运行 fac adopt 查看各项说明与补齐方式" in txt, txt
+assert "fac adopt --done" in txt, txt
+err = open(os.path.join(base, "v17_t05.err"), encoding="utf-8").read()
+assert "Traceback" not in err, err
+
+drifts = adopt_deep_audit.inspect_engine_drift(edir, H)
+d = {x["engine"]: x for x in drifts}
+assert "codex" in d and d["codex"]["relation"] == "override", d
+assert "scripts/engines/README.md" in d["codex"]["suggestion"], d["codex"]["suggestion"]
+print("AP9OK")
+PYAP9
+r9a_py=$?
+[ "$r9a_rc" = 0 ] && [ "$r9a_py" = 0 ]; r9a=$?
+[ "$r9a" = 0 ] || { echo "--ap9 failed: rc=$r9a_rc py=$r9a_py--"; cat "$AP_BASE/v17_t05.txt" 2>/dev/null | tail -20; cat "$AP_BASE/v17_t05.err" 2>/dev/null; }
+ok "v017 新用户文案：T05 有 ui_design 缺口的临时仓 fac adopt --patch 输出保留缺口 ID 并提示“运行 fac adopt 查看各项说明与补齐方式，补齐后执行 fac adopt --done”；T06 override 引擎漂移建议含 scripts/engines/README.md" "$r9a"

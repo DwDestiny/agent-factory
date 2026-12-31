@@ -2381,3 +2381,92 @@ print("OK")
 PY
 r=$?; [ $r = 0 ] || cat "$T/wk-singleton.out"
 ok "wakes 单例覆写·append_event 两次不同文案仍 1 条最新 4 件 count=2；读完后新行；pending 仅 1 条 count=2；effective_events 历史 2 条折叠为 1 条 (最新 id+合并 count) 且不误合并队列空了；老账本 2 条历史未读 (3 件/4 件) 再写 5 件改的是 id 最大那条，effective_events 1 条 5 件 count=3" $r
+
+# 24. v017 根仓活卡死 events.pending.json 回归：
+#     a) 活进程登记在 _tmp/factory/running/ 且工作树为仓库根 rr 时，placing.guard_path(rr, rr/.factory/pump/events.pending.json, "delete") 放行，
+#        wakes.materialize_pending_locked(rr) 删掉 events.pending.json 并物化一条，第二次物化返回 [] 不重复写 events.jsonl；
+#        目标为 rr 本身或命中该活 out 目录时 guard_path 仍返回 False（非根仓普通子工作树与仓外路径照旧拦）；
+#     b) 模拟 placing.guard_remove 返回 (False, "blocked") 时，wakes._write_pending(rr, []) 兜底原子写 "[]\n"，
+#        后续 _read_pending(rr) 与 materialize_pending_locked(rr) 返回 []（撤修必红：删兜底后 pending 留在盘上且二次物化重复写账）
+python3 - "$H" "$T" <<'PYV17PEND' > "$T/v17-pending.out" 2>&1
+import json, os, subprocess, sys, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import placing, wakes
+
+def need(cond, msg):
+    if not cond:
+        raise SystemExit("没过：" + msg)
+
+root = os.path.join(T, "v17-root")
+rd = os.path.join(root, "_tmp", "factory", "running")
+outd = os.path.join(root, "_tmp", "factory", "trial", "out-e")
+os.makedirs(rd, exist_ok=True)
+os.makedirs(outd, exist_ok=True)
+os.makedirs(os.path.join(root, ".factory", "pump"), exist_ok=True)
+os.makedirs(os.path.join(root, ".factory", "queue", "trial"), exist_ok=True)
+with open(os.path.join(root, ".factory", "queue", "trial", "brief.md"), "w", encoding="utf-8") as f:
+    f.write("# 任务\n资源：cpu=0.1 mem=0.1。\n")
+with open(os.path.join(root, ".factory", "queue", "ready.tsv"), "w", encoding="utf-8") as f:
+    f.write("1\ttrial\n")
+
+proc = subprocess.Popen(["sleep", "30"])
+try:
+    with open(os.path.join(rd, "trial-e"), "w", encoding="utf-8") as f:
+        f.write("\t".join([str(proc.pid), "trial", "作者", root, outd, "0", "tok"]) + "\n")
+    pend = os.path.join(root, ".factory", "pump", "events.pending.json")
+    now = time.time()
+    row = {"job": "trial", "reason": "该合一批", "action": "待合并攒到 3 件",
+           "t": wakes.iso(now), "last": wakes.iso(now), "count": 1,
+           "snap": {"phase": "ready", "ready_jobs": ["trial"]}}
+    with open(pend, "w", encoding="utf-8") as f:
+        f.write(json.dumps([row], ensure_ascii=False) + "\n")
+
+    # 目标为根仓本身、命中 out 目录、仓外路径照旧拦
+    ok_rr, _real, why_rr = placing.guard_path(root, root, "delete")
+    need(not ok_rr and why_rr, "目标为 rr 本身应被拦：%r" % ((ok_rr, why_rr),))
+    ok_out, _real, why_out = placing.guard_path(root, outd, "delete")
+    need(not ok_out and "在用" in why_out, "命中活 out 目录应被拦：%r" % ((ok_out, why_out),))
+    outside = os.path.join(T, "v17-outside")
+    os.makedirs(outside, exist_ok=True)
+    ok_outside, _real, _why = placing.guard_path(root, outside, "delete")
+    need(not ok_outside, "仓外路径应被拦")
+
+    # 仓根活下 .factory/pump 内部运行态文件放行并真删掉
+    ok_pump, _real, why_pump = placing.guard_path(root, pend, "delete")
+    need(ok_pump, "根仓活下 events.pending.json 应放行：%r" % ((ok_pump, why_pump),))
+    got1 = wakes.materialize_pending_locked(root)
+    need(len(got1) == 1, "首次物化应生成 1 条：%r" % (got1,))
+    need(not os.path.lexists(pend), "物化后 events.pending.json 应被删掉")
+    evp = os.path.join(root, ".factory", "pump", "events.jsonl")
+    n1 = len([x for x in open(evp, encoding="utf-8") if x.strip()])
+    got2 = wakes.materialize_pending_locked(root)
+    n2 = len([x for x in open(evp, encoding="utf-8") if x.strip()])
+    need(got2 == [] and n1 == 1 and n2 == 1, "第二次物化应返回空且不重复写账：%r %r %r" % (got2, n1, n2))
+
+    # b) guard_remove 被环境原因拦住时，_write_pending 兜底写 "[]\n"，后续读/物化都是 []
+    root2 = os.path.join(T, "v17-root2")
+    os.makedirs(os.path.join(root2, ".factory", "pump"), exist_ok=True)
+    pend2 = os.path.join(root2, ".factory", "pump", "events.pending.json")
+    with open(pend2, "w", encoding="utf-8") as f:
+        f.write(json.dumps([{"job": "x", "reason": "任务书写错", "action": "改任务书"}], ensure_ascii=False) + "\n")
+    old_rm = placing.guard_remove
+    placing.guard_remove = lambda *a, **k: (False, "blocked")
+    try:
+        wakes._write_pending(root2, [])
+    finally:
+        placing.guard_remove = old_rm
+    need(os.path.isfile(pend2) and open(pend2, encoding="utf-8").read() == "[]\n",
+         "_write_pending 兜底应写 []：%r" % (open(pend2, encoding="utf-8").read() if os.path.exists(pend2) else None))
+    need(wakes._read_pending(root2) == [], "_read_pending 应返回 []")
+    need(wakes.materialize_pending_locked(root2) == [], "materialize_pending_locked 应返回 []")
+finally:
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill(); proc.wait()
+print("V17PENDOK")
+PYV17PEND
+r=$?; [ $r = 0 ] || cat "$T/v17-pending.out"
+ok "v017 根仓活 events.pending.json：活进程登记在仓根时 guard_path(rr, rr/.factory/pump/events.pending.json) 放行、materialize 删暂存并只物化一次（二次返回空不重复写账）；目标 rr 本身/命中 out/仓外仍拦；guard_remove 失败时 _write_pending 兜底写 [] 且后续读与物化均空" $r

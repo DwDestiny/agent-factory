@@ -396,10 +396,12 @@ def check_m2(root, do_probe=False, cache_only=False):
     if not do_probe:
         if cache_only:
             detail = "工人能用还没核过（机器上没有有效期内的结果）：先跑 fac start"
+            todo = "跑 fac start 核一下已装工人（会真派一句话的活）"
             if not cands:
                 detail = none_detail
+                todo = "至少装一家工人（见 %s），再跑 fac start（会真派一句话的活）" % os.path.join(HERE, "engines", "README.md")
             return {"status": "failed", "evidence": ["M2 没核过"], "fingerprint": fp,
-                    "detail": detail, "todo": "装一家能用的工人，再跑 fac start（会真派一句话的活）",
+                    "detail": detail, "todo": todo,
                     "command": "fac start", "expect": "至少一家真回了一句话"}
         return {"status": "failed", "evidence": ["M2 没核"], "fingerprint": fp, "detail": "还没核过", "todo": "跑 fac start", "command": "fac start", "expect": "至少一家真回话"}
     if not cands:

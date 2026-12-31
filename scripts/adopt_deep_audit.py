@@ -238,7 +238,7 @@ def inspect_engine_drift(fac_home, skill_dir=None):
             if lag_lib:
                 detail += "（且未接入 engine-lib.sh 共享层，可能已落后新版能力）"
             suggestion = (
-                "对比 diff -u {} {} 后合并新版能力；如仅改模型/线路建议改为软链或 6 行 exec 包装并在 engines.d/{}.env 配置"
+                "对比 diff -u {} {} 后合并新版能力；如仅改模型/线路建议改为软链或 6 行 exec 包装并在 engines.d/{}.env 配置（见 scripts/engines/README.md）"
             ).format(_safe(p), _safe(official[ref_name]), _safe(name))
         elif relation == "variant":
             detail = "基于官方命令 {} 的自定义变体 {} 未复用官方启动脚本，缺少能力标记：{}".format(

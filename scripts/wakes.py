@@ -827,7 +827,10 @@ def _read_pending(root):
 def _write_pending(root, rows):
     p = pending_path(root)
     if not rows:
-        placing.guard_remove(root, p)   # 先过边界闸：取真路径，在用的、看不清的留着（没有当成功）
+        ok, _ = placing.guard_remove(root, p)   # 先过边界闸：取真路径，在用的、看不清的留着（没有当成功）
+        # 没删成但文件还在（例如边界闸因环境原因拦住）：兜底写空数组，保证已物化的暂存事件不会在下一拍重复物化死循环
+        if not ok and os.path.lexists(p):
+            _atomic_write(p, "[]\n")
         return
     _atomic_write(p, json.dumps(rows, ensure_ascii=False, sort_keys=True) + "\n")
 
