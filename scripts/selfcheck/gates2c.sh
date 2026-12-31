@@ -666,8 +666,9 @@ ok "fac trial 机核修复提交：“这版修”点名的提交在另一支上
 git branch -qD factory/trial-unmerged; rm -f .factory/trial/9.9.md
 
 # 11f. v0.17 红队 T01：纯字母十六进制的假提交号照核。以前“隔着记号又一位数字都没有”就当英文词跳过，提交 deadbeef / commit: deadbeef 全放行
-# （负向核对：把 trial_ancestors 的跳过条件改回“gap 非空且 sha 没数字就跳”，头五条红；改成中文“提交”也跳，t6 的 cafebabe 那条红）
-# 只剩英文 commit 隔着纯空白跟的 7 位无数字串（commit acceded）还当英文词不核；真实祖先短 SHA 照过
+# （负向核对：把 trial_ancestors 的跳过条件改回“gap 非空且 sha 没数字就跳”，头五条红；改成中文“提交”也跳，t6 的 cafebabe 那条红；
+#  改回“英文 commit 隔纯空白跟 7 位无数字就跳”，t8 的 abcdefa 红）
+# 英文 commit 隔着纯空白跟的 7 位串只认写死的英文词白名单（acceded、deceded、defaced、effaced、faceted），其余照核（v0.17 验收 F1：按“7 位无数字”放，commit abcdefa 漏过）；真实祖先短 SHA 照过
 T9R="$(git rev-parse --short=7 HEAD)"
 t9 '住户' '| T01 | 修了（提交 deadbeef） | 逻辑 | 中 | 住户#1 | 复验过 |'; t1a=$?; has "$o" '修复提交未合入当前 HEAD：deadbeef（行：6，T01）：当前仓库里没有这个提交'; t1b=$?
 t9 '住户' '| T01 | 修了（提交 cafebabe） | 逻辑 | 中 | 住户#1 | 复验过 |'; t2a=$?; has "$o" '修复提交未合入当前 HEAD：cafebabe（行：6，T01）'; t2b=$?
@@ -676,9 +677,10 @@ t9 '住户' '| T01 | 修了（commit `deadbeef`） | 逻辑 | 中 | 住户#1 | �
 t9 '住户' '| T01 | 修了（commit deadbeef） | 逻辑 | 中 | 住户#1 | 复验过 |'; t5a=$?; has "$o" '修复提交未合入当前 HEAD：deadbeef（行：6，T01）'; t5b=$?
 t9 '住户' '| T01 | 修了（`v017-x` 提交 cafebabe，Commit `abcdefa`） | 逻辑 | 中 | 住户#1 | 复验过 |'; t6a=$?; has "$o" '修复提交未合入当前 HEAD：cafebabe（行：6，T01）'; t6b=$?; has "$o" '修复提交未合入当前 HEAD：abcdefa（行：6，T01）'; t6c=$?
 t9 '住户' '| T01 | 修了（提交 '"$T9R"'，commit acceded） | 逻辑 | 中 | 住户#1 | 复验过 |'; t7a=$?; has "$o" '发版前体验 9.9：过了'; t7b=$?
-[ $t1a -ne 0 ] && [ $t1b = 0 ] && [ $t2a -ne 0 ] && [ $t2b = 0 ] && [ $t3a -ne 0 ] && [ $t3b = 0 ] && [ $t4a -ne 0 ] && [ $t4b = 0 ] && [ $t5a -ne 0 ] && [ $t5b = 0 ] && [ $t6a -ne 0 ] && [ $t6b = 0 ] && [ $t6c = 0 ] && [ $t7a = 0 ] && [ $t7b = 0 ]; tr2_r=$?
-[ "$tr2_r" = 0 ] || echo "--trial 纯字母假提交号 ${t1a}${t1b}/${t2a}${t2b}/${t3a}${t3b}/${t4a}${t4b}/${t5a}${t5b}/${t6a}${t6b}${t6c}/${t7a}${t7b}：$(printf '%s' "$o" | head -3)--"
-ok "fac trial 机核纯字母假提交号（红队 T01）：中文“提交 deadbeef / cafebabe”、带冒号或反引号的 commit: deadbeef、8 位的 commit deadbeef 都报“修复提交未合入当前 HEAD”退非 0；一行点两个都认；真实祖先短 SHA 和英文散文 commit acceded 照过" "$tr2_r"
+t9 '住户' '| T01 | 修了（commit abcdefa） | 逻辑 | 中 | 住户#1 | 复验过 |'; t8a=$?; has "$o" '修复提交未合入当前 HEAD：abcdefa（行：6，T01）：当前仓库里没有这个提交'; t8b=$?
+[ $t1a -ne 0 ] && [ $t1b = 0 ] && [ $t2a -ne 0 ] && [ $t2b = 0 ] && [ $t3a -ne 0 ] && [ $t3b = 0 ] && [ $t4a -ne 0 ] && [ $t4b = 0 ] && [ $t5a -ne 0 ] && [ $t5b = 0 ] && [ $t6a -ne 0 ] && [ $t6b = 0 ] && [ $t6c = 0 ] && [ $t7a = 0 ] && [ $t7b = 0 ] && [ $t8a -ne 0 ] && [ $t8b = 0 ]; tr2_r=$?
+[ "$tr2_r" = 0 ] || echo "--trial 纯字母假提交号 ${t1a}${t1b}/${t2a}${t2b}/${t3a}${t3b}/${t4a}${t4b}/${t5a}${t5b}/${t6a}${t6b}${t6c}/${t7a}${t7b}/${t8a}${t8b}：$(printf '%s' "$o" | head -3)--"
+ok "fac trial 机核纯字母假提交号（红队 T01）：中文“提交 deadbeef / cafebabe”、带冒号或反引号的 commit: deadbeef、8 位的 commit deadbeef 都报“修复提交未合入当前 HEAD”退非 0；一行点两个都认；英文 commit 隔纯空白跟的 7 位串只放行英文词白名单（验收 F1：commit abcdefa 照拦），真实祖先短 SHA 和英文散文 commit acceded 照过" "$tr2_r"
 rm -f .factory/trial/9.9.md
 
 

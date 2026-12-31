@@ -753,8 +753,9 @@ trial_check() { local g r; case "$1" in */*|.*|'') echo "版本名不对：$1"; 
   trial_ancestors "$g"; }
 # “这版修”里点了名的修复提交，要在当前 HEAD 的祖先里：清单可以先于修复合入就写上“复验过”，只看字面会放行（v0.16 收口时漏过一次）。
 # 只认紧跟“提交”/“commit”的十六进制串（空格、冒号、反引号隔着都算），没写提交号的行不拦；别的节不看。
-# 只有一种不当提交号：英文 commit 隔着纯空白跟的 7 位、一位数字都没有的串（commit acceded 这种英文词）。中文“提交”后头的、隔着冒号或反引号的、8 位以上的，哪怕全是字母也照核
-# （v0.17 红队：提交 deadbeef 以前被当成英文词放行）。不在 git 仓库里没处核，不拦。点到名的核不上（没有、不是祖先），或 git、python 没跑成，一律算没过
+# 只有一种不当提交号：英文 commit 隔着纯空白跟的 7 位英文词，只认一张写死的白名单（acceded、deceded、defaced、effaced、faceted）。
+# 别的哪怕一位数字都没有也照核：中文“提交”后头的、隔着冒号或反引号的、8 位以上的（v0.17 红队：提交 deadbeef 以前被当成英文词放行），
+# 白名单外的 commit abcdefa 也算（v0.17 验收 F1：按“7 位无数字”放，假提交号挑个纯字母的就漏）。不在 git 仓库里没处核，不拦。点到名的核不上（没有、不是祖先），或 git、python 没跑成，一律算没过
 trial_ancestors() { python3 - "$1" "$ROOT" <<'PY' 2>&1
 import re, subprocess, sys
 doc, root = sys.argv[1], sys.argv[2]
@@ -771,7 +772,7 @@ for n, line in enumerate(lines, 1):
     cells = [c.strip() for c in line.split("|")]
     for m in RX.finditer(line):
         sha, gap = m.group("sha").lower(), m.group("gap")
-        if m.group("kw").lower() == "commit" and gap and gap.isspace() and len(sha) == 7 and not re.search("[0-9]", sha): continue
+        if m.group("kw").lower() == "commit" and gap and gap.isspace() and sha in ("acceded", "deceded", "defaced", "effaced", "faceted"): continue   # 英文词白名单（sha 已转小写）
         spot = (n, cells[1] if line.startswith("|") and len(cells) > 2 else "")
         if spot not in refs.setdefault(sha, []): refs[sha].append(spot)
 bad = []
