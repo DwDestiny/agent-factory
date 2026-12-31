@@ -17,6 +17,9 @@
 | 动态并发全路径 × `fac plan`、`fac next --job`、泵试放与点名预检统一 `min(static_cap, effective_cap)` | 本文件覆盖 |
 | `scripts/engines/opencode-run.py` × 免费额度按 UTC 当日连续耗尽阶梯冷却：按 `FAC_ENGINE`（安全 basename，非法退回 `opencode`）记 `$FAC_HOME/free-streak/<eng>`（不放进 `cooldown/`），3 列 `YYYY-MM-DD <count> <last_until>` 兼容老 2 列；跑通不清零当日累计、只另写 `free-streak/<eng>.ok` 单飞通过标记；`cooldown/` 排除 `*.free-streak`/`*.solo-trial` 不现幽灵工人 | 本文件覆盖 |
 | `scripts/quota.py` × 免费引擎解冻后首件同步原子单飞占位 `claim_free_solo`（`*.solo-trial` + flock），并发只放 1 件进免费家 | 本文件覆盖 |
+| 非额度冷却不计入免费当日限流 × `scripts/quota.py` `_cooldown_is_non_quota`：`cooldown/<eng>` 的原因是工人故障（按 `enginefault` 落盘的「<kind>：」前缀认：上游故障/下架/登录失效/起不来/超时）或 402/钱包/手动冷却（按整词认）时，`write_cooldown` 只记 `last_until`、不累加 `free-streak/<eng>` 当日计数，`_sync_free_cooldown_streak` 读到这类文件也不数；真的额度限流照旧累计、照旧触发 `FAC_FREE_DAY_TRIP` 降居 | 本文件覆盖 |
+| HTTP 402 计费/余额分流 × `scripts/engines/engine-relay.py` `is_billing_fault`：`status == 402` 或正文带 `wallet_required`/`billing_error`/`payment_required`/`insufficient_balance` 记成 `kind: billing`（「付费钱包余额不足或需绑定钱包（HTTP 402），非免费日额度」，`retry_after 0`），不写进额度冷却；`scripts/engines/engine-classify.py` 在 `FAC_CLASSIFY_RC=0` 时，带件数的完工行（`10 passed`、`3 succeeded`、`all tests passed`、`VERIFIED`/`PASS` 回执头或汇报句）出现后，流里再带的 402 判 `other`、不冷却这家；只有不带件数的进度句（`tests passed`）不算完工；状态文件不是 dict（坏 JSON、list）当没给、不抛 Traceback | 本文件覆盖 |
+| `scripts/enginefault.py` × 逐行/逐块语义判定（`#250`）：`_clean_fault_text` 用 O(N) 状态机剥掉闭合的 Markdown 围栏、diff 元信息与代码/单测行，Nginx 配置 `try_files /$1 =404;`、代码或单测输出里的 404/401/403/5xx 不再封 24h/401 故障；HTTP 404 响应头阶段逐行消费合法头字段（认 Cloudflare `Report-To`/`NEL`、`Location:`、`X-Cache: PASS`），并承接 Anthropic 多行 pretty JSON 的 `not_found_error` + `"message": "model: ..."`；`_CODE_STATUS_EXPR_RE`/`_AUTH_403_STRONG_RE` 带长度上限，200 KB 日志不再 O(N²) ReDoS；孤立缩进的 JSON 状态行（如 `  "status": 401,`）要有错误对象上下文才算，`client.go:142: HTTP 502` 这类真实报错前缀照旧算；`relay.log` 的 `status=404` 佐证 `stderr.txt` 的强错误头下架，不影响上面这条 402 分流 | 本文件覆盖 |
 | 真机多家工人真实额度与长期限流波动 | 替身盖不住；要真机长窗口复验 |
 
 ## 怎么到这里
@@ -121,7 +124,7 @@ alt="$(FAC_HOME="$HOME_T" FAC_ENGINES='fam1 fam2' python3 "$FACTORY_ROOT/scripts
 [ "$alt" = fam2 ]
 ```
 
-全量回归在 `./fac selfcheck --only pick`（动态评分、并发收缩、长冷却回退、兄弟切换、三账去重、动态并发全路径；含 `pi2 86.4%` 不反换 `pi 94.8%`、反向低用量可切换、按具体引擎名隔离限流、无额度保缓存与硬约束让步、全冷却最早恢复；`#13c`/`#27`/`#42` 覆盖 85% 只警示降权与可配阈值回退，`#43` 覆盖 `FAC_PICK_MODE` 与分角色有效率、体量/返工路由，`#16`/`#44` 覆盖尾部突发与阶梯回弹，`#45` 覆盖新增机器级配置键，`#46`–`#48` 覆盖 `FAC_PREFER` 动态健康分/分角色有效率守卫与兜底保护，`#52` 覆盖点名审验与裸 `引擎：` 未点名同口径，`#53`/`#54` 覆盖免费日累计降级与非法 `FAC_CROSS_FAMILY` 告警，`#55` 覆盖其他免费引擎落盘冷却同步，`#56` 覆盖同角色净耗时平手裁决（含 3 家同档传递性）与单点场所避让（真实 `env/engine_fault`、自命名 local/插件 `target_label` 避让、SSH 裸名、6h 独立窗口））和 `--only cli_health`（`schema: 2` 接入健康分/有效并发），同项目软亲和与效率回归在 `--only eff_cache`。
+全量回归在 `./fac selfcheck --only pick`（动态评分、并发收缩、长冷却回退、兄弟切换、三账去重、动态并发全路径；含 `pi2 86.4%` 不反换 `pi 94.8%`、反向低用量可切换、按具体引擎名隔离限流、无额度保缓存与硬约束让步、全冷却最早恢复；`#13c`/`#27`/`#42` 覆盖 85% 只警示降权与可配阈值回退，`#43` 覆盖 `FAC_PICK_MODE` 与分角色有效率、体量/返工路由，`#16`/`#44` 覆盖尾部突发与阶梯回弹，`#45` 覆盖新增机器级配置键，`#46`–`#48` 覆盖 `FAC_PREFER` 动态健康分/分角色有效率守卫与兜底保护，`#52` 覆盖点名审验与裸 `引擎：` 未点名同口径，`#53`/`#54` 覆盖免费日累计降级与非法 `FAC_CROSS_FAMILY` 告警，`#55` 覆盖其他免费引擎落盘冷却同步，`#56` 覆盖同角色净耗时平手裁决（含 3 家同档传递性）与单点场所避让（真实 `env/engine_fault`、自命名 local/插件 `target_label` 避让、SSH 裸名、6h 独立窗口））和 `--only cli_health`（`schema: 2` 接入健康分/有效并发），同项目软亲和与效率回归在 `--only eff_cache`；非额度冷却不计入免费当日限流在 `--only pick`，`#250` `enginefault.py` 逐行判定的正反向与 200 KB 性能回归在 `--only pstep`，`engine-classify.py` 的 `rc=0` 完工行保护在 `--only engines`。
 
 ## 容易看错的地方
 
