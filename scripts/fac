@@ -1845,7 +1845,12 @@ agents)
 init)
   tmp_root_ok
   mkdir -p "$FD" && touch "$TALLY" || die "建不了 ${FD}，看看有没有写权限"
-  grep -qxF '_tmp/' "$ROOT/.gitignore" 2>/dev/null || grep -qxF '_tmp/' "$ROOT/.git/info/exclude" 2>/dev/null || echo '_tmp/' >> "$ROOT/.git/info/exclude"
+  # _tmp/ 的忽略只经 codegraph.append_exclude 写 info/exclude（.gitignore 已有就不动）：.git、.git/info、exclude 是软链或越出 common dir 一律拒写，
+  # 不建目录、不落盘。被拒不悄悄退 0：原因记下来，其余步骤照跑，最后退非 0（要绕开就把 _tmp/ 写进 .gitignore）
+  ex_err=""
+  if ! grep -qxF '_tmp/' "$ROOT/.gitignore" 2>/dev/null; then
+    ex_err="$(python3 "$HERE/codegraph.py" append-exclude --root "$ROOT" --pattern '_tmp/' 2>&1 >/dev/null)" || ex_err="${ex_err:-codegraph.py append-exclude 退出非 0}"
+  fi
   for c in git gh python3; do printf '%-6s %s\n' "$c" "$(command -v $c >/dev/null && echo 有 || echo 没有)"; done
   "$0" agents
   R="$(pfile rules.md)"; echo "项目规矩：$([ -f "$R" ] && echo "$R" || echo "还没有，照 $SKD/assets/templates/project-rules.md 建 $R")"
@@ -1859,7 +1864,8 @@ for k,n,w,c in (("allow_merge_commit","合并提交",0,""),("allow_squash_merge"
     on=bool(s.get(k)); ok=(on==bool(w)); print(("  " if ok else "  【要改】")+n+"："+("开了" if on else "没开")+("" if ok else "，要"+("开" if w else "关"))+c)'
     gh api "repos/{owner}/{repo}/rules/branches/$BASE" --jq 'if length>0 then "主线保护：有" else "主线保护：没看到（老式保护规则另查）" end' 2>/dev/null); fi
   [ "${FAC_COMMANDS:-on}" = off ] || "$0" commands
-  echo "工作目录：$FD" ;;
+  echo "工作目录：$FD"
+  [ -z "$ex_err" ] || die "init 没做完：_tmp/ 还没被忽略，自动写 .git/info/exclude 被拒。$ex_err；把 _tmp/ 写进 .gitignore 也可以" ;;
 cap)
   read -r _mt _ma <<<"$(mem_gb)"
   echo "核数 $(ncpu)，负载 $(loadavg)，可用内存 ${_ma}G"
