@@ -9,7 +9,7 @@
 | 本机命令行 × `share` 改份额、`status` 看谁在等什么 | 本文件覆盖 |
 | systemd 用户服务 × `on`、`off`、重启、登出后还在 | 要真机，替身验不出 |
 | `fac update --drain` 等在跑的做完再更新 | 派一件慢活，`fac update --drain`：等的时候不派新活，做完才更新、撤掉暂停标记；到点没空说清没更新，标记也撤 |
-| 本机命令行 × 单拍多发：`FAC_DISPATCH_STEP_MAX`（默认 3，钳位 1..8）与项目份额槽位 `min(step_max, max(1, share_cap - running))`；`WATCHED_FILES` 纳入 `health_score.py`，被盯脚本改动后本轮结束退出等重启 | `scripts/selfcheck/dloop.sh` 覆盖 |
+| 本机命令行 × 单拍多发：`FAC_DISPATCH_STEP_MAX`（默认 3，钳位 1..8；越界、写坏的值往 stderr 提示一行，同一个原值一进程只提一次，合法值和空值不出声）与项目份额槽位 `min(step_max, max(1, share_cap - running))`（`project_share_cap` 显式传入的 `step_max` 同口径钳位 1..8，传 0、负数、超大绕不过边界）；`WATCHED_FILES` 纳入 `health_score.py`，被盯脚本改动后本轮结束退出等重启 | `scripts/selfcheck/dloop.sh` 覆盖 |
 | 本机命令行 × 默认 2 轮护栏自动返工：`FAC_AUTO_REWORK=2`（0\|1\|2、off/false/on/true，设 0 关闭，上限 2）与 `scripts/pump_rework.py` 五道硬护栏（拒 `block=True`/阻断级与契约越界敏感问题、护栏①对空/半坏/无明确 `FAIL` 的 `plan` fail-closed、护栏②拦正文「阻断」、护栏③ `fail_sig` 只哈希 FAIL 步且防空串/伪造绕过、同错连犯两轮升级、护栏④锁死原地盘并按 `before_head..HEAD` 禁删改断言或新增 skip/xfail（整文件逐行识别长多行断言改写、测试函数早退 `return` 与词界 `skip`）、护栏⑤审计无条件直写 `.factory/pump/events.jsonl`，任一不过升级主控 AI） | `scripts/selfcheck/pump_b.sh`、`scripts/selfcheck/dloop.sh` 覆盖 |
 | 本机命令行 × 瞬态等待与摘录：`scripts/pump.py` 对跨仓占核/暂满等瞬态放不下不停泵（超阈值只温和通知一次），`stuck_key` 不含实时容量/负载数字，`quota_hold` 按 `out-<实际引擎>` 记真实选中引擎；`scripts/brief_context.py` 为审查/走查 r2+ 与验收 r2+/同提交已有审查时注入上轮 `[阻断]`/`[中]` findings 与结论摘录（脱敏 ≤2500 B） | `scripts/selfcheck/pump.sh`、`scripts/selfcheck/pump_b.sh` 覆盖 |
 | 本机命令行 × `fac stop` 清理 `quota-wait`：`scripts/stop_job.py` 同步停掉等额度的睡眠进程树、删登记并记 `stopped.kind=quota_wait`；兼容 7 列旧格式（无 `proc_start`）与按 `<活名>@*` 文件名兜底 | `scripts/selfcheck/cli_health.sh` 覆盖 |
@@ -31,7 +31,7 @@
 
 ## 容易看错的地方
 
-- `FAC_AUTO_REWORK` 缺省为 2 轮（不是关闭）；设 0/off/false 才回到手动返工，>2 钳位 2，写坏值告警退回 2。单拍上限 `FAC_DISPATCH_STEP_MAX` 只钳 1..8，写坏按默认 3。
+- `FAC_AUTO_REWORK` 缺省为 2 轮（不是关闭）；设 0/off/false 才回到手动返工，>2 钳位 2，写坏值告警退回 2。单拍上限 `FAC_DISPATCH_STEP_MAX` 只钳 1..8，写坏按默认 3；越界、写坏都往 stderr 提示一行（同一个原值一进程只提一次，换了新值照提）；`project_share_cap` 显式传入的 `step_max` 同口径钳位 1..8，传 0、负数、超大绕不过边界。
 - 调度室只给忙的项目走步子；空闲项目没有日志是正常的。
 - 同一台机器只许一个：第二个 `run` 退 2，说“已有调度室在跑”。
 - 停掉调度室不会停掉它派出去的活。

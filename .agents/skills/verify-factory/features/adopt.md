@@ -5,6 +5,7 @@
 | 形态 × 入口 | 状态 |
 |---|---|
 | `fac adopt [--done|--json]` × 截取 `旧版 → 新版` `CHANGELOG` 增量、机查项目标准化缺口、落盘 `.factory/pump/synced-version` 并令升级叫醒过期 | 本文件覆盖 |
+| 升版迁移补丁与深度体检 × `fac adopt --patch [--dry-run]`：`scripts/adopt_migrations.py` 跑版本化幂等的安全迁移补丁（`--dry-run` 只预览不写盘），`scripts/adopt_deep_audit.py` 只读深度体检（空转开关、自定义引擎漂移、远程场所能力对齐）；`scripts/update.sh` 升版收尾在有待对齐项目时提示进项目执行 `fac adopt --patch --dry-run` 预览 | 本文件覆盖 |
 | `scripts/dispatch.py` 升级启动唤醒 × 仅版本号真正升高时唤醒活跃项目（复用 `pump.listener_alive` 防 PID 复用），空闲项目免打扰并在 `fac health` 给单行提示，`FAC_UPGRADE_WAKE=off` 可关 | 本文件覆盖 |
 | `fac add` 默认拆活硬闸与并行冲突预警 × `FAC_SPLIT_GATE=on`（`600` 行 / `10` 项上限）、`绕过：任务过大` 记账、未写依赖重叠打 `【并行冲突预警】` | 本文件覆盖 |
 | 交活实改体量记账与合批 CI 智能重跑 × `plan_checks` 自动落 `metrics-size.jsonl`（非 git 失败关闭）、`fac land --batch` 1～2 分片失败先重跑 1 次再二分 | 本文件覆盖 |
@@ -24,6 +25,7 @@ bash "$FACTORY_ROOT/fac" adopt --json > "$VF_EV/adopt.json"
 ## 看到什么算过
 
 - `adopt.json` 含 `cur_version`、`audit`、`missing`、`prev_version`、`synced_version`、`changelog`、`reread`、`root` 字段且 JSON 合法；
+- `fac adopt --patch --dry-run`（只预览不写盘）与正式 `--patch` 的版本化幂等迁移、安全防线（软链写仓外、子目录越界、不可读 exclude）和深度体检走 `./fac selfcheck --only adopt_patch`（`scripts/adopt_migrations.py` 打补丁、`scripts/adopt_deep_audit.py` 体检，含 `scripts/update.sh` 收尾提示的行为回归）；
 - `flow`/`eff_cache`/`dloop`/`ci` 节的整节自检回归交 CI 或定向改动时单跑（`./fac selfcheck --only flow|eff_cache|ci|dloop`），覆盖 `E1` 拆活硬闸与冲突预警、`E2/E4` 实改体量失败关闭与交活落盘、`E3` 合批防抖重跑与 `FAC_BATCH_FLAKE_*`（`FAC_BATCH_FLAKE_RERUN`/`FAC_BATCH_FLAKE_MAX` 边界）、`E5` 升级唤醒/`fac adopt --done` 过期/`patrol` 非阻塞/`check_lines` 历史项过滤。
 
 ## 容易看错

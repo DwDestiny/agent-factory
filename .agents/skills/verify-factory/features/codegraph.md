@@ -7,12 +7,14 @@
 | 项目画像选档 × `python3 scripts/codegraph.py profile --root <仓库>`：受支持源码不足 50 个或 Shell/文档占比超 0.8 是 Tier 3；`.factory/topology.json` 在或强类型文件满 1500 是 Tier 2；其余 Tier 1 | 本文件覆盖 |
 | 三级降级 × `FAC_CODEGRAPH=auto/codegraph/spannercg/off`：Tier 2 先 `spannercg`（要同时有 `FAC_SPANNERCG_BIN` 与 `FAC_SPANNERCG_ENDPOINT`），缺了降 `codegraph`，再缺用内置基线；`off` 零子进程 | 本文件覆盖 |
 | worktree 索引隔离 × `ensure_worktree_index`：主仓 `.codegraph/` 隔离复制到 worktree，`.codegraph/` 写进 `info/exclude`，工作树保持干净 | 本文件覆盖 |
+| 主仓非阻断增量同步 × `python3 scripts/codegraph.py sync-root --root <仓库>`（`sync_root_index` 的注释写明给 `fac land`、`fac patrol` 用，但这一版这两处还没调用，现只从这个子命令和自检进入）：已有 `.codegraph/` 就在锁内 `codegraph sync` 并补 `info/exclude`；没有时只在 `should_auto_init()` 为真（本机全局授权或项目明写开，明写 off 仍拦）且画像 Tier 1/2 才 `init` + `sync`，其余跳过。不成就回降级信封、不抛异常；跳过一律 `ok=True`、`synced=False`、`skipped=True`。`--root` 指的目录不存在：往 stderr 说一句、信封 `degraded_reason` 写「目标目录不存在」并退 `2` | 本文件覆盖 |
 | 远程打工机按需共享建库 × `scripts/drivers/remote.sh prepare` + `places.py` `PROBE_SH`：探测记录 `codegraph=ok` 与版本（PATH、`~/.local/bin`、`~/.cargo/bin`、`FAC_TOOLS_DIR/*/bin`）；Tier 1/2 且 `FAC_REMOTE_CODEGRAPH != off` 时在远端 `~/fac/codegraph/<REPO_KEY>` 初始化/增量 `init -y --local-only .` + `sync`，start 复制快照到工作树并写 `info/exclude`、把 codegraph 所在 bin 写进 `run.env` 的 `FAC_EXTRA_PATH`；缺 CLI/sync 失败或超时只打一行非阻断诊断照常派工；off 直接跳过不建库 | 本文件覆盖 |
 | `fac repo --graph` / `--graph-status` / `--graph-init` × 循环依赖和静态扫描归一化去重后并集 | `--graph`、`--graph-status` 本文件覆盖；`--graph-init` 见 `repo-arch.md` |
 | `fac split --graph` × 并行任务间的 1 跳跨地盘调用边给符号耦合预警；没探成的原因写在 `graph.degraded_reason` | 本文件覆盖 |
 | `impact` / `impact_chains` × 图谱给的测试只增不减；改到未覆盖语言回退全量；图谱信号只升不降（L1→L2、跨仓→L3） | 本文件覆盖，链路口径见 `impact-autocheck.md` |
 | 脱敏简报与只读参考 × `scripts/codegraph_brief.py`：简报不超过 45 行 3200 B；像环境变量赋值、连接串、跳过扫描标记的项整份丢弃；参考文件 `_ref/codegraph-context.md` 只读，空内容或熔断时删旧文件 | 本文件覆盖 |
 | 本机全局一次授权引导 × `fac start --setup-codegraph` / `--decline-codegraph` 与 `install.mjs`：写 `<FAC_HOME>/codegraph-configured`（`bin:` 强制绝对路径 `os.path.isabs` + `realpath` 普通可执行文件校验，拒绝 `/proc` 动态 cwd 语义路径）或 `codegraph-declined`；未授权只读提示 | 本文件覆盖 |
+| 自动建库的判定 × `scripts/codegraph.py` 的 `global_configured()` / `should_auto_init()`：前者判本机全局一次授权成不成立（`<FAC_HOME>/codegraph-configured` 在、`mcp_installed` 为 true 且解析得出可用 CLI，查不到、读不了、认不出一律算没授权）；后者是项目没明说时要不要自动建 `.codegraph/` 的单一真源（`impact`、`flow`、`sync_root_index` 都问它）：`FAC_CODEGRAPH_AUTO_INIT` 留空或 `auto` 跟本机授权走，明写 `on`/`1`/`true`/`yes` 放行、明写 `off`/`0`/`false`/`no` 仍拦，别的词认不出按拦 | 本文件覆盖 |
 | worktree 同步后新鲜度简报 × `scripts/fac` 注入段（`fCG4`）：新建关联工作树先 `ensure_worktree_index` 再出简报与只读参考（同步后 `新鲜：是/完整：是`），未设 `FAC_CODEGRAPH_TIMEOUT_S` 时 ensure 默认超时 10s | 本文件覆盖 |
 | 真 `codegraph` / `spannercg` CLI 的索引质量、新鲜度判断是否准 | 替身盖不住；自检只用假 CLI 验接法和护栏 |
 
@@ -44,7 +46,7 @@ grep -q '共耗时' "$VF_EV/codegraph.out" && ! grep -q '^  没过' "$VF_EV/code
 - Tier 2 的 `spannercg` 要二进制和端点都有才算配通；只给端点不算。
 - 画像里 Tier 3、两个后端都缺时，原因写在 `hint`，到 `status()` 的信封里才挪进 `degraded_reason`。
 - 远端 prepare 只在项目画像 Tier 1/2、`FAC_REMOTE_CODEGRAPH != off` 且远端 PATH/`~/.local/bin`/`~/.cargo/bin`/`FAC_TOOLS_DIR/*/bin`（prepare 与 `PROBE_SH` 同口径加载 `fac-path.sh`）找得到 `codegraph` 时建 `~/fac/codegraph/<REPO_KEY>` 共享缓存；远端没装、sync 失败或超时会打一行诊断并退 0，照常派工，沿用主控机注入尾段的脱敏简报；`off` 时直接跳过远端建库（不调用 codegraph）；start 只在快照复制成功时把 codegraph 所在 bin 写进 `run.env` 的 `FAC_EXTRA_PATH`。
-- Tier 2 降级 `provider="codegraph"` 时 `ensure_worktree_index(..., auto_init=True)` 与 `fac repo --graph-init` 成功初始化建库；`FAC_CODEGRAPH_TIMEOUT_S` 只保护日常查询，首次建库与紧随首次建库后的首轮 `sync` 用独立 `FAC_CODEGRAPH_INIT_TIMEOUT_S`（环境变量优先，其次本机 `~/.config/factory/config`，不读项目配置，默认 300s）；`FAC_CODEGRAPH_AUTO_INIT=off` 时 `auto_init=True` 仍拦截，显式 `--graph-init`（`force_init=True`）放行。
+- Tier 2 降级 `provider="codegraph"` 时 `ensure_worktree_index(..., auto_init=True)` 与 `fac repo --graph-init` 成功初始化建库；`FAC_CODEGRAPH_TIMEOUT_S` 只保护日常查询，首次建库与紧随首次建库后的首轮 `sync` 用独立 `FAC_CODEGRAPH_INIT_TIMEOUT_S`（环境变量优先，其次本机 `~/.config/factory/config`，不读项目配置，默认 300s）。`ensure_worktree_index(auto_init=True)` 的 `auto_init` 只是调用方传入的开关，自身不读全局授权，只在 `FAC_CODEGRAPH_AUTO_INIT` 明写 `off`/`0`/`false`/`no` 时仍拦；本机全局授权后 `FAC_CODEGRAPH_AUTO_INIT` 留空或 `auto` 给 Tier 1/2 自动建库，是调用方 `should_auto_init()`（`impact`、`flow`、`sync_root_index`）先判授权再把布尔传给 `ensure_worktree_index(auto_init=...)`，没授权的机器仍是拦；显式 `--graph-init`（`force_init=True`）放行。
 - 简报里“两词”的条目（如 `import os`）会被按“路径 符号名”解析照实渲染；它不是密钥，但别把简报当成“绝无源码片段”的证明。
 - 图谱只扩面：`impact.py` 的清单不会比关掉图谱时短，`impact_chains.py` 的档只会升不会降。
 - `<FAC_HOME>/codegraph-configured` 的 `bin:` 必须是绝对路径的普通可执行文件，且不能是指向 `/proc/self`、`/proc/thread-self`、`/proc/<pid>/cwd` 的动态 cwd 语义路径（前导 `//`、`..`/`.` 归一化与任意中间目录软链接逐跳都会被看穿）；相对路径（如 `./evilcg`）即使存在也不生效，避免按当前项目目录执行。
