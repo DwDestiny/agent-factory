@@ -1771,6 +1771,60 @@ def _deliver_owner(home, text, alerts, now, state, cooldown):
     return delivered
 
 
+def _sync_project_codegraph(root, state, now, home, cycle_id, healed):
+    """巡检周期里给一个已登记项目的主仓 .codegraph/ 做非阻断增量 sync（fix=True 才调）。按项目冷却：FAC_PATROL_CG_SYNC_S 缺省 900 秒，0 关；
+    上次同步时间按项目路径记在 state["codegraph_sync"]。冷却没到、没有 .git（文件或目录都算，兼容 worktree / --separate-git-dir）、
+    没有既有 .codegraph/ 目录、Tier 3（含 FAC_CODEGRAPH=off）的都在起子进程前跳过。
+
+    巡检只做「已有 .codegraph/ 的非阻断增量 sync」：调 sync_root_index 时显式传 allow_global_auto_init=False, nonblocking=True，
+    不做短超时建库、不做半截空壳自愈（首次建库与自愈统一交给 fac land / fac run / sync-root 的 300 秒预算）；别的进程正占着主仓
+    索引锁时当拍跳过（skipped=True、lock_busy=True），立刻返回 None、不写时间戳，下一拍再试。真跑了同步（成没成都算）才记时间戳；
+    单次超时钉在巡检间隔和 15 秒里较小的那个，绝不拖住调度室主循环；任何异常都吞掉，失败不告警，只记一行 patrol.jsonl。"""
+    cooldown = _cfg_float("FAC_PATROL_CG_SYNC_S", 900.0, home, 0.0)
+    if cooldown <= 0:
+        return None
+    root = os.path.abspath(root)
+    if not os.path.exists(os.path.join(root, ".git")):
+        return None
+    syncs = state.get("codegraph_sync")
+    if not isinstance(syncs, dict):   # 老状态文件没这个键、或存坏了：当没同步过
+        syncs = {}
+        state["codegraph_sync"] = syncs
+    try:
+        last = float(syncs.get(root))
+    except (TypeError, ValueError):
+        last = None
+    if last is not None and 0 <= now - last < cooldown:
+        return None
+    env = dict(os.environ)
+    try:
+        import codegraph
+        if not os.path.isdir(os.path.join(root, ".codegraph")):
+            return None   # 没有既有 .codegraph/：巡检不建库，交给 fac land / fac run / sync-root
+        if codegraph.profile_project(root, env).get("tier") == 3:
+            return None
+        tmo = max(1.0, min(15.0, interval_s(home)))
+        r = codegraph.sync_root_index(root, timeout_s=tmo, init_timeout_s=tmo, allow_global_auto_init=False, nonblocking=True, env=env)
+    except Exception:
+        return None
+    if not isinstance(r, dict) or r.get("skipped") is True:
+        return None   # 锁被占着或没真跑同步：不记时间戳，下拍再按当时情况判断
+    syncs[root] = now
+    name = _safe(os.path.basename(root.rstrip(os.sep)), False)
+    if r.get("synced") is not True:
+        _note_log(home, cycle_id, now, "codegraph_sync", "主仓 CodeGraph 索引没同步成（不告警）：{}".format(_safe(r.get("degraded_reason") or "未知原因", False)), project=name)
+        return r
+    if r.get("self_healed") is True or r.get("auto_initialized") is True:
+        rec = {"kind": "codegraph_self_heal" if r.get("self_healed") is True else "codegraph_init", "scope": "project",
+               "project": name, "detail": _safe("主仓 .codegraph/ 是半截空壳，补跑 init 后已自愈并同步" if r.get("self_healed") is True
+                                                 else "主仓 .codegraph/ 不存在，已自动建库并同步", False)}
+        healed.append(rec)
+        _log_healed(home, cycle_id, now, rec)
+    else:
+        _note_log(home, cycle_id, now, "codegraph_sync", "主仓 CodeGraph 索引已增量同步", project=name)
+    return r
+
+
 def _acquire_lock(home):
     pdir = patrol_dir(home)
     os.makedirs(pdir, exist_ok=True)
@@ -1838,6 +1892,11 @@ def run_cycle(roots=None, fix=True, notify=True, fac_home=None, now=None):
             except Exception:
                 _record_internal(home, now, traceback.format_exc(), name)
                 projects_info[name] = {"root": root, "alerts": [], "error": True}
+            if fix:
+                try:
+                    _sync_project_codegraph(root, state, now, home, cycle_id, healed)
+                except Exception:
+                    _record_internal(home, now, traceback.format_exc(), name)
         kept = []
         for a in alerts:
             if a.get("kind") == "sweep_due":
