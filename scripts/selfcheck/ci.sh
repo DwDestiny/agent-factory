@@ -278,7 +278,8 @@ printf '2026-12-18T00:00:00Z\t9.9.9\tfactory-short\n' >> _tmp/factory/landed.tsv
 bash "$F" weeds | grep -q '过程差评·效率：任务书里给出文件位置'; ok "差评自动进台账" $?
 # 随带的每家工人都守约定：在工作树里跑、读到任务书、报告和错误分开写、退出码原样带回、超时 124
 mkdir -p "$T/ebin" "$T/ewt"; echo 任务书正文 > "$T/eb.md"; printf '#!/usr/bin/env bash\n[ "$1" = --help ] && { echo "$FAKE_HELP"; exit; }\nsleep "${FAKE_SLEEP:-0}"; { basename "$PWD"; echo "$@"; cat; }; echo 出错 >&2; exit 7\n' > "$T/ebin/cli"; chmod +x "$T/ebin/cli"; bads=""; export FAKE_HELP=
-for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; b="${e##*/}"; case "$b" in *.sh|*.py) continue;; esac; if [ "$b" = agy ]; then
+engines_obey() {   # <工人启动脚本>...：每家各跑一遍，不守约定的记进 bads。只认可执行的普通文件：同一片里别的节导入 scripts/engines/*.py 会留下带执行位的 __pycache__ 目录，目录不当工人脚本执行
+for e in "$@"; do [ -f "$e" ] && [ -x "$e" ] || continue; b="${e##*/}"; case "$b" in *.sh|*.py) continue;; esac; if [ "$b" = agy ]; then
     cp "$H/scripts/fake-agy.py" "$T/ebin/agy"; chmod +x "$T/ebin/agy"
     old_path="$PATH"; export PATH="$T/ebin:$H/scripts/compat:$PATH"
     FAC_AGY_MODEL=fixture "$e" "$T/ewt" "$T/eb.md" "$T/eo-agy" 10 && grep -Fxq 'ewt 任务书正文' "$T/eo-agy/stdout.txt" || bads+="agy "
@@ -293,8 +294,11 @@ for e in "$H"/scripts/engines/*; do [ -x "$e" ] || continue; b="${e##*/}"; case 
   fi
   cp "$T/ebin/cli" "$T/ebin/$b"; PATH="$T/ebin:$H/scripts/compat:$PATH" "$e" "$T/ewt" "$T/eb.md" "$T/eo-$b" 20; r=$?; o="$(cat "$T/eo-$b/stdout.txt")"
   [ $r = 7 ] && has "$o" ewt && { has "$o" 任务书正文 || has "$o" eb.md; } && has "$(cat "$T/eo-$b/stderr.txt")" 出错 || bads+="$b "
-  FAKE_SLEEP=5 PATH="$T/ebin:$H/scripts/compat:$PATH" "$e" "$T/ewt" "$T/eb.md" "$T/eo-$b" 1; [ $? = 124 ] || bads+="${b}超时 "; done
-[ -z "$bads" ]; ok "随带的工人都守约定 $bads" $?
+  FAKE_SLEEP=5 PATH="$T/ebin:$H/scripts/compat:$PATH" "$e" "$T/ewt" "$T/eb.md" "$T/eo-$b" 1; [ $? = 124 ] || bads+="${b}超时 "; done; }
+bads=""; engines_obey "$H"/scripts/engines/*; [ -z "$bads" ]; ok "随带的工人都守约定 $bads" $?
+# 回归（负向核对：上面循环里去掉 [ -f "$e" ]，这条红）：工人目录里混进带执行位的目录（__pycache__），跳过它，别家照常过；codex 真跑过（stdout.txt 重新写出）才算数
+mkdir -p -m 755 "$T/engx/__pycache__"; rm -f "$T/eo-codex/stdout.txt"; bads=""; engines_obey "$H/scripts/engines/codex" "$T/engx/__pycache__"
+[ -z "$bads" ] && [ -f "$T/eo-codex/stdout.txt" ]; ok "工人目录里的目录（如 __pycache__）不当工人脚本执行 $bads" $?
 # 两份工作树，两份报告。只用替身和一次性仓库，配置过备份和远程也不外派。
 (
   export PATH="$T/ebin:$PATH" FAC_CODEX_MODEL=test-model FAC_LOCAL_RUN=on FAC_HOST=unused
