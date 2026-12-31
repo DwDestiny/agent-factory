@@ -230,19 +230,26 @@ def _read_brief_territory(brief_text):
 def _norm_rel_path(s):
     """路径写法归一，只动前缀：反斜杠当斜杠、去掉字面的 ./ 和前导 /。
     点目录的前导点留着：.factory/、.agents/、.github/ 不能剥成 factory/（lstrip("./") 就会这样，点目录里的文件永远对不上原地盘）；
-    ../x 也不动，仓外的路径不该匹配仓内的地盘。"""
+    ../x 也不动，仓外的路径不该匹配仓内的地盘（.. 段由 _in_territory 入口直接拦）。"""
     p = str(s or "").replace("\\", "/")
     while p.startswith("./"):
         p = p[2:]
     return p.lstrip("/")
 
 
+def _has_dotdot(path):
+    """按 / 拆开有 .. 段就算（反斜杠先当斜杠看）：.github/../src、..\\x、a//../b 都算；.factory/、... 这样的点目录不算。"""
+    return ".." in str(path or "").replace("\\", "/").split("/")
+
+
 def _in_territory(path, territory):
+    if _has_dotdot(path):
+        return False   # 带 .. 段的路径一律不算在地盘里：不折叠、不解析，免得 .github/../src/x.py 借地盘前缀越界（v0.17 红队 T04）
     if not territory:
         return True
-    p = _norm_rel_path(path)
+    p = "/".join(seg for seg in _norm_rel_path(path).split("/") if seg and seg != ".")   # 折叠多余的 // 和 /./，点目录名（.factory）留着
     for pat in territory:
-        pat = _norm_rel_path(pat.strip())
+        pat = "/".join(seg for seg in _norm_rel_path(pat.strip()).split("/") if seg and seg != ".")
         if not pat:
             continue
         if p == pat or p.startswith(pat.rstrip("/") + "/") or fnmatch.fnmatch(p, pat):

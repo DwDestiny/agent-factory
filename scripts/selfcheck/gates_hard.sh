@@ -453,3 +453,23 @@ VW="$T/r/_tmp/wt-verifier"
 [ "$a" = 0 ] && [ -z "$(git -C "$VW" status --porcelain)" ] && [ -L "$VW/.agent/skills/verify-demo" ] && [ "$(readlink "$VW/.agent/skills/verify-demo")" = "../../.agents/skills/verify-demo" ] && [ -f "$VW/.agent/skills/verify-demo/SKILL.md" ] && [ -n "$(git -C "$VW" ls-files -- .agent/skills/verify-demo)" ]; b=$?
 [ "$b" = 0 ] || { echo "--verifier-skill-links rc=$a--"; tail -20 "$T/vdemo.out"; git -C "$VW" status --porcelain 2>/dev/null; }
 ok "fac verifier 收尾提交 skill_links 补出的相对软链接：只提交 .agents+.claude 的工人跑完退出 0，git status --porcelain 干净，.agent/skills/verify-demo 相对软链接生效并入库（负向核对：退回只调 skill_links 不提交，工作树脏、这条红）" $b
+
+# 13b. v0.17 红队 T04：自动返工护栏②的地盘判断，改动路径带 .. 段一律不算在地盘里（负向核对：把 _in_territory 入口拦 .. 段那两行拿掉，leak=4、chk=2，红）
+#      .github/../src/secret.py 以前借 .github/ 前缀被判成在地盘内放行；// 和 /./ 折叠，点目录前导的 . 不剥，.factory/、.agents/ 照常放行
+ghtr="$(python3 - "$H" <<'PYTR'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump_rework
+terr = [".github"]
+bad = [".github/../src/secret.py", ".github/workflows/../secret.py", "../outside.py", ".factory/../.github/x.yml", ".github/..\\src\\secret.py", "..", ".github/./../x", "a//../.github/y"]
+good = [("./.factory/config", [".factory"]), (".agents/skills/verify-factory/SKILL.md", [".agents"]), (".github/workflows/check.yml", [".github"]),
+        ("./.github/workflows//./check.yml", [".github"]), (".github", [".github"]), ("src/a.py", ["src/**"]), ("other/a.py", ["other"])]
+leak = [p for p in bad if pump_rework._in_territory(p, terr) is not False]
+mis = [p for p, t in good if pump_rework._in_territory(p, t) is not True]
+dec = [pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=["x"], territory=terr, files=[f], audit=False) for f in bad[:3]]
+chk = [d[1] for d in dec if not (d.ok is False and "扩地盘越界" in d[1])]
+print("leak=%d mis=%d chk=%d" % (len(leak), len(mis), len(chk)))
+PYTR
+)"
+has "$ghtr" 'leak=0 mis=0 chk=0'; r=$?
+[ "$r" = 0 ] || echo "--pump_rework .. 段：$ghtr--"
+ok "自动返工护栏②地盘判断拦 .. 段（红队 T04）：地盘 .github 下 .github/../src/secret.py、.github/workflows/../secret.py、../outside.py 都判越界，check_auto_rework 报“扩地盘越界”不自动返工；./.factory/config、.agents/skills/…、.github/workflows/check.yml 在各自地盘内照常放行，// 和 /./ 折叠、点目录前导点不剥" "$r"
