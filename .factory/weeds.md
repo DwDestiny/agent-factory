@@ -981,6 +981,16 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **`新113`/`新97` 与 4 页地图**：`W2-3`（`v017-main-bucket-trim-and-maps`）已把主桶压至 `36,797 B`、按实测校准 `common.sh` 估时、补修 `ci.sh:281` 目录误判，并同步 `adopt.md`/`codegraph.md`/`dispatch-room.md`；`W2-4` 已补 `references/trial.md` 祖先链口径并签完回执。
    - **`新123`（自检夹具写共享 `_tmp/evidence/verdict` 覆盖验收证据，`gates2c.sh:666-671`）**、**`新124`（多件改动合 1 提交且漏自检回归）**、**`新117`（入队核任务书符号存在）**、**`新122`（`evidence.sh` 非活目录与退出码细分）**、以及 `codegraph.md:21`（`patrol` 函数内按需 import）与 `patrol.md` 新行为同步：后两页随 `v0.17.0-beta.1` 发版文档切片同步，其余 4 项排入后续园丁 PR。
 
+## 第五十七次巡园 2026-12-31（garden-sweep-1231-0951，zcode）
+
+窗口自 `2026-12-31 04:25:36` 起 `origin/main` 0 提交、`beta` 落 6 提交（`c6874553` 入账 + PR `#263` 3 提交 `d7860ba5`/`5f75c969`/`40b88f57` + PR `#264` 2 提交 `02eb1c17`/`ceda1ff3`）；主桶 `36,797/38,000 B`（余 `1,203 B`，`新113` 回到安全余量），`新116` 同家验收与快速换家生效；3 件 9 行过程打分（`v016-pr254-remote-stdin-验收`、`v015-wakes-batch-fix-验收` 三项全过；`v017-codegraph-patrol-selfheal` 五项合 1 提交规矩不过，由 `fac swept` 自动入账）。
+
+1. **新提 `拟新125`/`拟新126` 与重点治理去向**：
+   - **`新97` 复发（CI 角色 `CI_WAIT_S=2400` 仅比工作流 `timeout-minutes: 35` 多 5 分钟且到点取消重派，2 件 CI 活 11 轮里 8 轮 ENV 白等 320 分钟）**：排入下一轮高优修复——扩宽 `CI_WAIT_S` 与工作流超时+排队预算联动校验（`ci_kit.py check`）、到期仍在跑续等不强 cancel、同提交连 2 轮未等到停派交 `fac land` 认绿。
+   - **地图与发版说明同步**：`codegraph.md:10`/`21`、`patrol.md`、中英文 `README`、`CHANGELOG.md` 的 `新118` 收紧与 `land_sync_codegraph` 行为正在由在跑的 `v017-beta1-release-docs` 切片同步；`dispatch-room.md`（`40b88f57` 三处）与 `ci-kit.md`（`CI_WAIT_S` 口径）排入紧随其后的体验修复/文档收口。
+   - **`新118`/`新106`（转义引号截断与 `${S:-}`/`(( ))` 在 r12 补齐 14 项夹具过验，残余 `${S-}` 边界）**、**`拟新125`（返工对上轮含轻 finding 强制登记去向 `fixed`/`wontfix`，避免 `land_sync_codegraph` 首次冷建静默等 300s 等轻项无人认领）**、**`拟新126`（核实泵日志“要敲的命令”是否指向已删工作树）**、**`新124`（多件合 1 提交与 `--evidence /dev/null` 拒记）**与**单条判据禁串多节长自检**：纳入 `v0.17.0` 体验修复池与 `v0.18.0` 园丁硬拦队列。
+
+
 
 
 
