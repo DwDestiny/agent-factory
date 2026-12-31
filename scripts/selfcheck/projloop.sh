@@ -660,7 +660,7 @@ ok "入队硬检查·新115 认链接写法 /commit/<sha>：没合入的子提�
 # 20. 新115/新68 围栏只跳过程序/命令代码块（返工 F1）：以前所有围栏整块跳过，CHANGELOG 草稿放进 markdown 或无语言围栏就绕过祖先链和幽灵路径检查。
 #     现在 markdown/无语言/不认识的标签（查不出算拦）照当正文查：里面写没合入的子提交、点名不存在的脚本路径都退 2；祖先提交放行；
 #     ```sh、大写 ```BASH 这类程序代码块照旧跳过不误拦。
-#     （负向核对见 A1 撤修：把 新68/新115 两处 code_fenced 改回 fence_of，mdchild/plainchild/ghostmd 红）
+#     （负向核对见 A1 撤修：sed -i 's/_open_lang in CODE_LANGS/True/g' 回到所有围栏都跳过，mdchild/plainchild/ghostmd 红）
 n115brief "$N115W" "CHANGELOG.md" "草稿：
 \`\`\`markdown
 ## 0.16.1

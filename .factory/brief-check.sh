@@ -87,7 +87,6 @@ VALID_KINDS = {"测试", "接口", "界面", "实机", "人看"}
 lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 sections = []
 st = {"in": False, "fence": False, "title": "", "line": 0, "valid": 0, "err0": 0, "lines": []}
-fence_of = []   # 每一行是不是在围栏代码块里
 code_fenced = []   # 每一行是不是在程序/命令代码块里（开栏语言标签在 CODE_LANGS 白名单里，不分大小写）。发版活 新68/新115 只跳这种：
                    # markdown/md/txt/text、无语言标签、不认识的标签一律当正文照查（返工 F1：CHANGELOG 草稿常放进 markdown 或无语言围栏，以前整块跳过放行；查不出算拦）
 CODE_LANGS = {"sh", "bash", "zsh", "shell", "console", "python", "py", "js", "javascript", "ts", "typescript", "json", "yaml", "yml",
@@ -98,11 +97,9 @@ for _l in lines:
         if not st["fence"]:   # 开栏行：语言标签是围栏符后面第一个词
             _mf = re.match(r"^[ \t]*(?:```+|~~~+)[ \t]*([^\s`]+)", _l)
             _open_lang = _mf.group(1).lower() if _mf else ""
-        fence_of.append(True)
         code_fenced.append(_open_lang in CODE_LANGS)
         st["fence"] = not st["fence"]
         continue
-    fence_of.append(st["fence"])
     code_fenced.append(st["fence"] and _open_lang in CODE_LANGS)
 st["fence"] = False
 def close_section():
