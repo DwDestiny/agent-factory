@@ -2005,7 +2005,7 @@ def _engine_file(engine):
     """这家工人自己的启动脚本（可执行的），先本机再随带的。"""
     for d in (CFG, HERE):
         p = os.path.join(d, "engines", engine)
-        if os.access(p, os.X_OK):
+        if os.path.isfile(p) and os.access(p, os.X_OK):   # 只认普通文件：engines/ 下的可执行目录（__pycache__）不当启动脚本
             return p
     return None
 
@@ -2109,7 +2109,7 @@ def own_workers():
     except OSError:
         return out
     for n in names:
-        if n not in WORKERS and (family(n) == n or same_family_marker(n)) and os.access(os.path.join(CFG, "engines", n), os.X_OK):
+        if n not in WORKERS and (family(n) == n or same_family_marker(n)) and os.path.isfile(os.path.join(CFG, "engines", n)) and os.access(os.path.join(CFG, "engines", n), os.X_OK):
             c = cli_of(n)
             if c != n and c in WORKERS:
                 out[n] = c

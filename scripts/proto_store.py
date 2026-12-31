@@ -147,7 +147,7 @@ def _default_enabled_worker_ids():
         for n in names:
             if n.startswith("."): continue
             p = os.path.join(d, n)
-            if not os.access(p, os.X_OK): continue
+            if not os.path.isfile(p) or not os.access(p, os.X_OK): continue   # 只认普通文件：engines/ 下的可执行目录（__pycache__）不算工人
             if need_path and not shutil.which(n): continue
             if n not in out: out.append(n)
     return out

@@ -32,7 +32,16 @@ TEST_DELETE_RE = re.compile(
 BLOCK_SEVERITIES = ("阻断", "blocker", "critical", "high")
 TEST_ASSERT_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:assert\w*|ok\s|chk\b|expect\s*\(|def\s+test_|it\s*\(|test\s*\()")
-TEST_SKIP_RE = re.compile(r"(?<![A-Za-z0-9_])skip|importorskip|xfail", re.I)   # sig_skip 这类标识符里的 skip 不算跳过标记
+# 只认真实的跳过标记和调用，右边不能再接标识符字符：skipped、skip_check、skip_reason 这些键名/普通词不算（巡园 57：assert r["skipped"] is False 被误拦）；
+# sig_skip 这类标识符里的 skip 也不算；skipif / skipUnless / skipTest 是真标记和调用，照拦。
+# 独立的全大写 SKIP 是工厂的步骤状态字（assert st == "SKIP"、CI=SKIP），不算跳过标记：自检脚本也算测试文件，返工提交里加这么一行就被拦停（验收 F1）。
+# 只放这一种写法：前面带 . 或 @ 的（t.Skip、@skip、t.SKIP）是调用和标记，不分大小写照拦；裸的小写 skip、大小写混写（Skip(）照旧拦
+# 前面带 . 或 @ 的另认 Go 的 t.SkipNow()、t.Skipf("…") 和 describe.skipIf / it.skipEach（审查 F1：skip 右边加了边界，这几种真调用漏拦）。
+# 裸的 skipf 不拦：codegraph.sh、drivers/remote.sh 拿它当变量名（skipf = {".DS_Store"}），不是跳过
+TEST_SKIP_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?!(?<![@.])(?-i:SKIP)(?![A-Za-z0-9_]))"
+    r"(?:skip(?:if|unless|test|now)?|importorskip|xfail)(?![A-Za-z0-9_])"
+    r"|(?:(?:\.|@)\s*skip(?:if|unless|test|now|f|each)?)(?![A-Za-z0-9_])", re.I)
 
 
 def auto_rework_rounds(raw=None):

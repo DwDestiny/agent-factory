@@ -175,13 +175,14 @@ rm -rf .factory/queue .factory/pump
 # 44b. 自己常驻的泵（不带 --step，兜底 60 秒）：有活在等额度、又没东西可派时打一行在等什么（哪件、为什么、几点），原因不变不重复；
 #     不算叫醒、不退出；重置到点就派（不等满兜底），派完照常收尾退出
 #     （负向核对：pump 不睡到重置点，pwaitq 要等满 60 秒兜底才派，“重置后 30 秒内”红；say_waiting 每轮都打，“只打一次”红）
-#     重置点放在 8 秒后、收尾限 30 秒：留足泵启动（慢速 macOS CI 上启动就要好几秒，放 2 秒会一启动就过期）；
-#     慢速 macOS runner 上一轮派出加收尾实测 13 秒上下，30 秒仍不到 60 秒兜底的一半（退化成睡满兜底要 52 秒往上，照红）
+#     重置点放在 18 秒后、收尾限 30 秒：留足泵启动（巡园 57 实机 macos-latest 3/4 上启动 bash "$F" pump 超过 8 秒，
+#     放 8 秒时重置时间刚启动就过期、漏打等待行报 111010 抖动；放 2 秒更是一启动就过期）；
+#     慢速 macOS runner 上一轮派出加收尾实测 13 秒上下，30 秒仍留足（退化成睡满 60 秒兜底：重置点后还要再等 42 秒加收尾，照红）
 rm -rf .factory/queue .factory/pump _tmp/factory/pwaitq _tmp/wt-pwaitq; mkdir -p .factory/queue/pwaitq "$HOME/.config/factory/quota"
 printf '角色：调研\n引擎：zcode 只有那家能做\n资源：cpu=0.5 mem=1\n\n# 任务\n' > .factory/queue/pwaitq/brief.md
 pres="$(python3 - "$HOME/.config/factory/quota/zcode.json" <<'PYQW'
 import datetime, json, sys, time
-reset = int(time.time()) + 8
+reset = int(time.time()) + 18
 iso = datetime.datetime.fromtimestamp(reset, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 open(sys.argv[1], "w").write(json.dumps({"plan": "p", "windows": [{"name": "5小时", "used_pct": 95.0, "resets_at": iso}]}))
 print(reset)
@@ -209,6 +210,77 @@ chmod 600 _tmp/factory/tally.jsonl
 export FAC_ENGINES="$save_engines"
 isengine() { case "$1" in ''|*[!A-Za-z0-9_-]*) return 1;; esac; [ -x "$CF/engines/$1" ] || [ -x "$H/scripts/engines/$1" ]; }   # 选谁看机器上装了几家，只要求是真有启动脚本的工人名
 isengine "$pick" && isengine "$pick2"; ok "泵·新项目首次选人不会选成说明文字" $?
+
+# 45b. engines() / engine() 只收普通文件：本机 engines/ 下混进可读可执行目录（Python 落下的 __pycache__）不列成工人、不当启动脚本，真启动脚本照旧列出（巡园 57、验收 F4）
+#      fac agents use <目录> 拒绝：退非 0、不写 config；配置里已经写着这个目录名（老版本写进去的）fac agents 也不把它列成可用
+#      （负向核对：engines() 两处循环拿掉 [ -f "$f" ]，__pycache__ 进 fac agents 的工人表，红；
+#        engine() 拿掉 [ -f "$d/$1" ]，use 退 0、config 多出 FAC_ENGINES=__pycache__、agents 表里 __pycache__ 可用，红）
+save_engines="$FAC_ENGINES"; unset FAC_ENGINES   # FAC_ENGINES 设了就不扫目录，这里要让它扫
+mkdir -p "$CF/engines/__pycache__"; chmod 755 "$CF/engines/__pycache__"
+ag="$(bash "$F" agents 2>/dev/null)"; ga=$?
+has "$ag" '__pycache__'; gb=$?   # 期望没出现（grep 退 1）
+printf '%s\n' "$ag" | grep -q '^zcode：'; gc=$?   # 期望本机真启动脚本 zcode 照旧列成一行
+# fac agents use __pycache__：拒（退非 0），config 没被写（先备份、清掉，跑完对一下再恢复）
+[ -f "$CF/config" ] && cp "$CF/config" "$T/config.45b"; rm -f "$CF/config"
+bash "$F" agents use __pycache__ >/dev/null 2>&1; gd=$?   # 期望非 0
+[ -e "$CF/config" ]; ge=$?   # 期望 config 没被建出来（退 1）
+if [ -f "$T/config.45b" ]; then mv "$T/config.45b" "$CF/config"; else rm -f "$CF/config"; fi
+# 配置里已经写着这个目录名：fac agents 那一行不是“可用”（engine() 不认目录）
+ag2="$(FAC_ENGINES=__pycache__ bash "$F" agents 2>/dev/null)"
+gf="$(printf '%s\n' "$ag2" | grep -cE '^__pycache__：[[:space:]]*可用')"; [ "$gf" = 0 ] && [ -n "$ag2" ]; gf=$?   # 期望 0 行可用
+rm -rf "$CF/engines/__pycache__"
+export FAC_ENGINES="$save_engines"
+[ $ga = 0 ] && [ $gb = 1 ] && [ $gc = 0 ] && [ $gd != 0 ] && [ $ge = 1 ] && [ $gf = 0 ]; ok "泵·engines()/engine() 只收普通文件：本机 engines/ 下可执行目录 __pycache__ 不列成工人（fac agents），fac agents use 拒绝退非 0 且不写 config，配置里写着它也不列成可用，真启动脚本照旧列出 $ga$gb$gc$gd$ge$gf" $?
+
+# 45b②. proto_store / places 找启动脚本也只认普通文件：本机 engines/ 下有可执行目录 __pycache__ 时，不算默认启用的工人、不当启动脚本、不列成本机自己加的工人（验收 F2）
+#      （负向核对：proto_store._default_enabled_worker_ids 的 isfile 拿掉，第一条红；places._engine_file 的 isfile 拿掉，第二条红；
+#        places.own_workers 第 2112 行的 isfile 拿掉，ocdir 那条红——光有 __pycache__ 目录不够：cli_of() 读不到脚本头、认不出命令，
+#        本来就被 c != n 挡掉，撤了也绿。所以再搭一个“命令认得出”的目录：CF/engines/ocdir 是目录，夹具脚本目录 here45b/engines/ocdir
+#        是写着“# 用的命令：zcode”的脚本，把 places.HERE 指过去，isfile 在就不列、拿掉就列成 ocdir → zcode）
+mkdir -p "$CF/engines/__pycache__" "$T/here45b/engines"; chmod 755 "$CF/engines/__pycache__"
+printf '#!/bin/sh\n# 用的命令：opencode\necho ocpi\n' > "$CF/engines/ocpi"; chmod 755 "$CF/engines/ocpi"   # 真的本机工人：要照旧列出
+mkdir -p "$CF/engines/ocdir"; chmod 755 "$CF/engines/ocdir"
+printf '#!/bin/sh\n# 用的命令：zcode\n' > "$T/here45b/engines/ocdir"; chmod 755 "$T/here45b/engines/ocdir"
+FAC_HOME="$CF" python3 - "$H" "$T/here45b" > "$T/eng.out" 2>&1 <<'PYENG'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import places, proto_store
+ids = proto_store._default_enabled_worker_ids()
+assert "__pycache__" not in ids and "zcode" in ids, ("默认启用的工人里有目录 __pycache__，或少了真脚本 zcode", ids)
+assert places._engine_file("__pycache__") is None, "目录 __pycache__ 被当成启动脚本"
+assert places._engine_file("zcode"), "夹具：真脚本 zcode 要找得到"
+own = places.own_workers()
+assert "__pycache__" not in own, ("目录 __pycache__ 被算成本机自己加的工人", own)
+assert own.get("ocpi") == "opencode", ("夹具：真的本机工人 ocpi 要列出", own)
+here0, places.HERE = places.HERE, sys.argv[2]   # 仓库随带脚本目录指到夹具：这里有一份和目录同名的带头脚本
+own = places.own_workers()
+places.HERE = here0
+assert "ocdir" not in own, ("目录 ocdir 被算成本机自己加的工人（命令认得出来的目录，isfile 拿掉就会漏）", own)
+print("ENGOK")
+PYENG
+gg=$?
+grep -q ENGOK "$T/eng.out" && [ $gg = 0 ]; gg=$?
+[ $gg = 0 ] || { echo "--45b② proto_store/places 只认普通文件--"; tail -6 "$T/eng.out"; }
+rm -rf "$CF/engines/__pycache__" "$CF/engines/ocpi" "$CF/engines/ocdir" "$T/here45b"
+ok "泵·proto_store/places 找启动脚本只认普通文件：本机 engines/ 下可执行目录 __pycache__ 不算默认启用的工人、不当启动脚本、不列成本机自己加的工人（命令认得出来的目录也不列），真脚本 zcode、ocpi 照旧" $gg
+
+# 45c. CI 等待上限罩得住分片超时加排队：pump.CI_WAIT_S ≥ 3600，且严格大于 check.yml 里最长的 timeout-minutes×60+600（巡园 57）
+#      （负向核对：CI_WAIT_S 改回 2400 两条都红；check.yml 分片 timeout-minutes 调到 50 以上，第二条红）
+python3 - "$H" <<'PYCIW' > "$T/ciw.out" 2>&1
+import os, re, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts")); import pump
+mins = [float(x) for x in re.findall(r"^\s*timeout-minutes:\s*([0-9.]+)",
+         open(os.path.join(sys.argv[1], ".github", "workflows", "check.yml"), encoding="utf-8").read(), re.M)]
+assert mins, "check.yml 里没找到 timeout-minutes"
+need = max(mins) * 60 + 600   # 一趟最长跑多久（取最长的那个作业）再加 10 分钟排队余量
+assert pump.CI_WAIT_S >= 3600, ("CI_WAIT_S 不到 3600", pump.CI_WAIT_S)
+assert pump.CI_WAIT_S > need, ("CI_WAIT_S 罩不住分片超时加排队余量", pump.CI_WAIT_S, need)
+print("CIWOK", int(pump.CI_WAIT_S), int(need))
+PYCIW
+ciw_rc=$?; ciw_out="$(cat "$T/ciw.out")"
+case "$ciw_out" in *CIWOK*) ciw_ok=0;; (*) ciw_ok=1;; esac
+ciw_w="${ciw_out#CIWOK }"; ciw_n="${ciw_w#* }"; ciw_w="${ciw_w%% *}"   # CIWOK <pump.CI_WAIT_S> <下限>
+[ "$ciw_rc$ciw_ok" = 00 ] || { echo "--45c CI_WAIT_S--"; printf '%s\n' "$ciw_out" | tail -8; }
+ok "泵·CI 等待上限罩得住分片超时加排队：pump.CI_WAIT_S ≥ 3600 且严格大于 check.yml 最长 timeout-minutes×60+600（CI_WAIT_S=${ciw_w} 秒，下限 ${ciw_n} 秒）" $(( ciw_rc | ciw_ok ))
 
 # 46. CI 那道真走一遍（不联网：假 gh + 本地假远端裸仓库）：绿、红了先重跑那一片再绿、一直红、排队被取消重跑后绿、
 #      3 分钟（用例调短）没看到跑记 CI 没触发不干等、没有 CI 跳过；临时检查分支用项目 .factory/config 的 FAC_CI_PREFIX（这里是 ci/），跑完删掉
@@ -1042,6 +1114,79 @@ try:
         "import pytest\npytest.importorskip(\"nope_mod\")\ndef test_ok():\n    assert 1 == 1\n    assert 2 == 2\n")
     git("add", "-A", cwd=wtsi); git("commit", "-qm", "返工加 importorskip", cwd=wtsi)
     assert "跳过" in pump_rework._test_diff_violation(wtsi, base_ref="HEAD^"), "importorskip 仍算新增跳过标记"
+    # 护栏④ TEST_SKIP_RE 收准（巡园 57：assert r["skipped"] is False 被当成新增跳过标记，误杀自动返工）：
+    #   必拦：真实跳过标记/调用（右边到括号、空白、行尾为止）；必放：skipped、skip_check、skip_reason 这类键名/普通词、sig_skip 这类标识符
+    #     （负向核对：skip 右边界拿掉，必放那表里 10 条全红；skipif/skipunless/skiptest 三个后缀拿掉，必拦表里 5 条红）
+    for bad in ('pytest.skip("没装浏览器")', '@pytest.mark.skip', '@pytest.mark.skipif(sys.platform == "win32", reason="x")',
+                'unittest.skip("x")', 'unittest.skipIf(True, "x")', 'unittest.skipUnless(False, "x")',
+                'self.skipTest("x")', 'test.skip("x", () => {})', 'it.skip("x", () => {})',
+                'describe.skip("x", () => {})', 'pytest.importorskip("nope_mod")', '@pytest.mark.xfail',
+                'skip("x")', '@skip', '@pytest.mark.skip(reason="慢")', 'pytest.mark.xfail(strict=True)'):
+        assert pump_rework.TEST_SKIP_RE.search(bad), "必拦的跳过标记没拦住：" + bad
+    for good in ('assert r["skipped"] is False', 'assert out["skipped"] is True', 'import skip_check',
+                 'skip_reason = ""', 'sig_skip = 1', 'skipped = 1', 'self.skip_check()', 'xfailure = 0',
+                 'r = {"skipped": False}'):
+        assert not pump_rework.TEST_SKIP_RE.search(good), "普通词/键名被当成跳过标记：" + good
+    # 真实 diff 回归：返工提交在测试文件里新增 assert r["skipped"] is False（线上被误拦的那一行）→ 不算跳过，护栏②③④⑤全过、放行自动返工
+    wtk = wt_for("f4skipkey")
+    open(os.path.join(wtk, "tests", "test_a.py"), "w", encoding="utf-8").write(
+        "def test_ok():\n    assert 1 == 1\n    assert 2 == 2\n\n"
+        "def test_report():\n    r = {\"skipped\": False}\n    assert r[\"skipped\"] is False\n")
+    git("add", "-A", cwd=wtk); git("commit", "-qm", "返工加 skipped 键断言", cwd=wtk)
+    assert pump_rework._test_diff_violation(wtk) == "", "assert r[\"skipped\"] is False 不应算新增跳过标记"
+    ok, why = pump_rework.check_auto_rework(root=root, thing="f4skipkey", max_rounds=2, rounds=0,
+                                            statuses=["FAIL"], findings=["src/app.py:1 局部单测失败"])
+    assert ok and "五道护栏通过" in why, ("skipped 键断言应放行自动返工", ok, why)
+    # 验收 F1：自检脚本也算测试文件（_is_test_path），里面写的工厂步骤状态字 SKIP（chk(x.get("status") == "SKIP")）不算跳过标记；
+    # 前面带 . 或 @ 的 t.Skip("x")、pytest.skip("x") 是真调用，在自检脚本里新增照拦
+    #   （负向核对：TEST_SKIP_RE 恢复成整体 re.I、不带 SKIP 那条例外，必放表里 6 条和 f4skipst 的放行断言红）
+    for bad in ('t.Skip("x")', 'pytest.skip("x")', 't.SKIP("x")', '@SKIP', 'Skip("x")', 's.Skip(reason="慢")'):
+        assert pump_rework.TEST_SKIP_RE.search(bad), "必拦的跳过标记没拦住：" + bad
+    for good in ('assert st == "SKIP"', "status == 'SKIP'", 'x.get("status") == "SKIP"',
+                 '{"CI": {"status": "SKIP"}}', 'case "$ci6" in SKIP*) ;; esac', 'SKIP'):
+        assert not pump_rework.TEST_SKIP_RE.search(good), "状态字 SKIP 被当成跳过标记：" + good
+    assert pump_rework._is_test_path("scripts/selfcheck/x.sh"), "夹具：自检脚本要算测试文件"
+    wtst = wt_for("f4skipst")
+    os.makedirs(os.path.join(wtst, "scripts", "selfcheck"), exist_ok=True)
+    sc = os.path.join(wtst, "scripts", "selfcheck", "x.sh")
+    open(sc, "w", encoding="utf-8").write("echo start\n")
+    git("add", "-A", cwd=wtst); git("commit", "-qm", "自检脚本", cwd=wtst)
+    open(sc, "w", encoding="utf-8").write('echo start\nchk(x.get("status") == "SKIP", "审满应 SKIP")\n')
+    git("add", "-A", cwd=wtst); git("commit", "-qm", "返工在自检脚本里加状态字断言", cwd=wtst)
+    assert pump_rework._test_diff_violation(wtst) == "", "自检脚本里新增 == \"SKIP\" 断言不应算新增跳过标记"
+    ok, why = pump_rework.check_auto_rework(root=root, thing="f4skipst", max_rounds=2, rounds=0,
+                                            statuses=["FAIL"], findings=["src/app.py:1 局部单测失败"])
+    assert ok and "五道护栏通过" in why, ("自检脚本里的 SKIP 状态字断言应放行自动返工", ok, why)
+    open(sc, "a", encoding="utf-8").write('t.Skip("x")\n')
+    git("add", "-A", cwd=wtst); git("commit", "-qm", "返工在自检脚本里加 t.Skip", cwd=wtst)
+    assert "跳过" in pump_rework._test_diff_violation(wtst, base_ref="HEAD^"), "自检脚本里新增 t.Skip 仍算新增跳过标记"
+    ok, why = pump_rework.check_auto_rework(root=root, thing="f4skipst", max_rounds=2, rounds=0,
+                                            statuses=["FAIL"], findings=["src/app.py:1 局部单测失败"])
+    assert not ok and "护栏④" in why and "跳过" in why, (ok, why)
+    # 审查 F1（第 2 轮）：Go 的 t.SkipNow()、t.Skipf("…") 和 describe.skipIf / it.skipEach 是真跳过调用，前面带 . 或 @ 的照拦；
+    # 裸的 skipf 是变量名（codegraph.sh、drivers/remote.sh 里 skipf = {".DS_Store"}），不算跳过
+    #   （负向核对：TEST_SKIP_RE 换回没补 now/f/each 的那版，必拦表里 t.SkipNow() 先红，下面 Go 测试文件的 diff 回归也红）
+    for bad in ('t.SkipNow()', 't.Skipf("reason")', 't.Skipf("got %d want %d", got, want)', 'b.SkipNow()', 'f.Skipf("x")',
+                't.skipEach(["a"])', 'describe.skipIf(os.Getenv("CI") != "")("x", () => {})', 'it.skipEach([1, 2])("x", () => {})',
+                't.SKIPNOW()', '@skipEach'):
+        assert pump_rework.TEST_SKIP_RE.search(bad), "必拦的跳过标记没拦住：" + bad
+    for good in ('skipf = {".DS_Store"}', 'if fn in skipf or fn.endswith(skipsuf): continue', 'skip_now = True',
+                 'skip_each = []', 'self.skip_check()'):
+        assert not pump_rework.TEST_SKIP_RE.search(good), "普通词/变量名被当成跳过标记：" + good
+    # 真实 diff 回归：返工提交在 Go 测试文件 *_test.go 里新增 t.SkipNow() / t.Skipf("…") → 算新增跳过，护栏④拦停
+    wtgo = wt_for("f4goskip")
+    os.makedirs(os.path.join(wtgo, "pkg"), exist_ok=True)
+    go = os.path.join(wtgo, "pkg", "a_test.go")
+    open(go, "w", encoding="utf-8").write(
+        'package pkg\n\nimport "testing"\n\nfunc TestA(t *testing.T) {\n\tif got := 1; got != 1 {\n\t\tt.Fatalf("got %d", got)\n\t}\n}\n')
+    git("add", "-A", cwd=wtgo); git("commit", "-qm", "加 Go 用例", cwd=wtgo)
+    for goskip in ('func TestB(t *testing.T) {\n\tt.SkipNow()\n}\n', 'func TestC(t *testing.T) {\n\tt.Skipf("浏览器没装：%v", err)\n}\n'):
+        open(go, "a", encoding="utf-8").write(goskip)
+        git("add", "-A", cwd=wtgo); git("commit", "-qm", "返工把 Go 用例跳过", cwd=wtgo)
+        assert "跳过" in pump_rework._test_diff_violation(wtgo, base_ref="HEAD^"), "Go 测试文件里新增 " + goskip.strip() + " 应算新增跳过标记"
+        ok, why = pump_rework.check_auto_rework(root=root, thing="f4goskip", max_rounds=2, rounds=0,
+                                                statuses=["FAIL"], findings=["pkg/a.go:1 局部单测失败"])
+        assert not ok and "护栏④" in why and "跳过" in why, (ok, why)
     print("ARFIXOK")
 finally:
     shutil.rmtree(root, ignore_errors=True)
