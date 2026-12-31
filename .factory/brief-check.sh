@@ -5,7 +5,8 @@
 # 判据调本仓脚本的样子和真实 CLI 对不上（新92）；时限不够跑点名的长自检节（新78）；发版活正文点名不存在的仓内路径（新68）；主桶余量不足只提醒不拦（新26）；
 # 发版/体验文档活正文引用的提交（「提交 <sha>」「commit(s) <sha> [<sha>…]」不分大小写、链接 /commit/<sha>）不在目标工作树 HEAD 祖先链里（新115）；主桶余量 < 500 B 提醒先做零信息损失精简（新113）；
 # 新68/新115 的围栏只跳过程序/命令代码块（sh/bash/python/json…），CHANGELOG 草稿放进 markdown/无语言围栏照查；
-# 新68/新115/新113 看正文和地盘、不看判据，任务书没有判据节也照查；地盘点名自检节脚本提醒实测校准估时（新97）。
+# 新68/新115/新113 看正文和地盘、不看判据，任务书没有判据节也照查；地盘点名自检节脚本提醒实测校准估时（新97）；
+# [测试]/[接口] 判据里无断言、恒退 0 的裸 git status 与不带 --exit-code/--quiet 的任意 git diff 一律退 2（新118），不依赖期望文案。
 set -eu
 brief="${1:-}"
 role="${3:-${FAC_ROLE:-}}"
@@ -22,7 +23,7 @@ else
 fi
 
 python3 - "$brief" "$proj_root" <<'PY'
-import difflib, fnmatch, os, re, subprocess, sys
+import difflib, fnmatch, os, re, shlex, subprocess, sys
 
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 root = sys.argv[2]   # 项目根：判据里的路径/节名核验、发版活的提交祖先链核验、主桶余量统计都用它
@@ -426,6 +427,387 @@ if crit_body:
             msg = "时限 %g 分钟不够跑判据点名的自检节 %s（分片表估时 %d 秒，至少留 2 倍 ≈ %d 分钟）：放宽 时限：，或把这条换成只跑相关方法/单测（不整节跑）" % (limit_min, sec["name"], sec["est"], need)
             if msg not in errs:
                 errs.append(msg)
+    # 新118：判据里无断言、恒退 0 的 git status / 不带 --exit-code/--quiet 的 git diff：工作树脏了、改了地盘外文件它们照样退 0，form check 机械判 PASS 却漏拦。
+    # 只看验法 [测试]/[接口] 的判据行（forms.py CHECK_KINDS：这两种都走 form check 机器核退出码）。两步闭环：先剥外层成对壳（反引号/引号/全角引号/圆括号/花括号），
+    # 按顶层 && || ; ； 拆段；bash/sh/zsh -c（任意标志组合）与 eval 的引号载荷递归拆段；再在段内扫描所有 git 调用（不要求段首，认可 /usr/bin/git 与全局选项，
+    # 也认 $(command -v git) / `command -v git` / ${GIT:-git} / $GIT 后跟 status 或 diff，以及段首 python/python3 -c 列表里的 git 调用）。
+    # 只有段内有明确真断言才放行：A 在 $( 之前以 test/[ /[[ 作断言动词（允许 if/elif、! 与散文「跑/运行/执行」前导）；
+    #   同行先存变量再断言：VAR="$(...)"（可带 local/export）且同层后续段里有引用 $VAR/${VAR} 的真断言也放行；
+    # B python3/python 且含 assert/sys.exit/raise 或执行 .py；C 顶层管道末端是明确真断言：grep/egrep/fgrep/rg/cmp；jq 带 -e/--exit-status；
+    #   awk/perl/node/ruby 含显式非 0 退出（exit 1 / exit(1) / exit NR / exit $x / die / throw / process.exit(1) / assert；裸 exit、exit 0、exit(0) 不算）；
+    #   python3 含 assert/sys.exit/raise 或 .py。裸 test/[ 不读 stdin，不算断言。
+    # 裸 git status 一律拦；任何不带 --exit-code/--quiet 的 git diff（--name-only/--stat/--summary/--patch-with-stat、裸 git diff 都一样）
+    # 不看期望文案用词，一律与 git status 同口径拦。词法级守卫，不是 shell/python 运行时证明器（边界见 prose-gates.md）。
+    def n118_quotes_whole(t, q):
+        i, n = 1, len(t)
+        while i < n:
+            c = t[i]
+            if q != "'" and c == "\\":
+                i += 2
+                continue
+            if c == q:
+                return i == n - 1
+            i += 1
+        return False
+    def n118_brackets_whole(t, op, cl):
+        depth, i, n, quote = 0, 0, len(t), ""
+        while i < n:
+            c = t[i]
+            if quote:
+                if quote != "'" and c == "\\":
+                    i += 2
+                    continue
+                if c == quote:
+                    quote = ""
+            elif c in "\"'`":
+                quote = c
+            elif c == op:
+                depth += 1
+            elif c == cl:
+                depth -= 1
+                if depth == 0:
+                    return i == n - 1
+                if depth < 0:
+                    return False
+            i += 1
+        return False
+    def n118_outer_strip(s):
+        s = s.strip()
+        for _ in range(12):
+            t = s.strip()
+            if not t:
+                return ""
+            if len(t) >= 2 and t[0] in "\"'`" and n118_quotes_whole(t, t[0]):
+                s = t[1:-1]
+                continue
+            if len(t) >= 2 and t[0] == "“" and t[-1] == "”":
+                s = t[1:-1]
+                continue
+            if len(t) >= 2 and t[0] == "(" and not t.startswith("((") and n118_brackets_whole(t, "(", ")"):
+                s = t[1:-1]
+                continue
+            if len(t) >= 2 and t[0] == "{" and n118_brackets_whole(t, "{", "}"):
+                inner = t[1:-1].strip()
+                while inner.endswith((";", "；")):
+                    inner = inner[:-1].rstrip()
+                s = inner
+                continue
+            return t
+        return s.strip()
+    def n118_split(expr):
+        segs, cur, i, n = [], "", 0, len(expr)
+        quote, closeq, dp, db = "", "", 0, 0
+        while i < n:
+            ch = expr[i]
+            if quote:
+                cur += ch
+                if quote != "'" and ch == "\\" and i + 1 < n:
+                    cur += expr[i + 1]
+                    i += 2
+                    continue
+                if ch == closeq:
+                    quote = ""
+                    closeq = ""
+                i += 1
+                continue
+            if ch in "\"'`":
+                quote, closeq = ch, ch
+                cur += ch; i += 1; continue
+            if ch == "“":
+                quote, closeq = ch, "”"
+                cur += ch; i += 1; continue
+            if ch == "(":
+                dp += 1
+            elif ch == ")":
+                dp = max(0, dp - 1)
+            elif ch == "{":
+                db += 1
+            elif ch == "}":
+                db = max(0, db - 1)
+            if dp == 0 and db == 0:
+                if expr.startswith("&&", i) or expr.startswith("||", i):
+                    segs.append(cur); cur = ""; i += 2; continue
+                if ch in ";；":
+                    segs.append(cur); cur = ""; i += 1; continue
+            cur += ch; i += 1
+        segs.append(cur)
+        return [x for x in segs if x.strip()]
+    N118_SH_C = re.compile(r'''(?:^|[\s`"'“（(])(?:ba|z)?sh(?:\s+-[A-Za-z]+)*\s+-[A-Za-z]*c[A-Za-z]*\s+''')
+    N118_EVAL = re.compile(r'''(?:^|[^A-Za-z0-9_.-])eval\s+''')
+    def n118_read_quoted(s, pos):
+        """从 pos 读一段引号载荷（双引号/单引号/ANSI-C $'...'/全角“…”），返回 (载荷, 起, 止)；未闭合或无引号回 None。"""
+        n = len(s)
+        if pos >= n:
+            return None
+        start = pos
+        if s.startswith("$'", pos):
+            kind = "$'"
+            pos += 2
+        elif s.startswith('$"', pos):
+            kind = '$"'
+            pos += 2
+        elif s[pos] in "\"'“":
+            kind = s[pos]
+            pos += 1
+        else:
+            return None
+        if kind == "'":
+            j = s.find("'", pos)
+            if j < 0:
+                return None
+            return s[pos:j], start, j + 1
+        if kind == "“":
+            j = s.find("”", pos)
+            if j < 0:
+                return None
+            return s[pos:j], start, j + 1
+        buf = []
+        if kind == "$'":
+            while pos < n:
+                c = s[pos]
+                if c == "\\" and pos + 1 < n:
+                    nxt = s[pos + 1]
+                    if nxt in ("'", "\\"):
+                        buf.append(nxt)
+                    else:
+                        buf.append(c); buf.append(nxt)
+                    pos += 2
+                    continue
+                if c == "'":
+                    return "".join(buf), start, pos + 1
+                buf.append(c); pos += 1
+            return None
+        # 双引号（含 $"..."）：反斜杠只转义 " \\ \$ \`，转义后把该字符本身放进载荷
+        while pos < n:
+            c = s[pos]
+            if c == "\\" and pos + 1 < n:
+                nxt = s[pos + 1]
+                if nxt in ('"', "\\", "$", "`"):
+                    buf.append(nxt)
+                else:
+                    buf.append(c); buf.append(nxt)
+                pos += 2
+                continue
+            if c == '"':
+                return "".join(buf), start, pos + 1
+            buf.append(c); pos += 1
+        return None
+    N118_ENV = re.compile(r'''^(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)|env|command|exec|time|nice|nohup)\s+)*''')
+    # 子命令后面不能紧跟字母/数字/_/-：git diff-tree、git difftool 不是 diff，git status 后也不会接别的子命令
+    N118_GIT = re.compile(r'''(?<![A-Za-z0-9_.-])(?:(?:/[^\s"'`]+/)?git(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree)\s+\S+|-\S+))*|\$\(\s*command\s+-v\s+git\s*\)|`command\s+-v\s+git`|\$\{GIT:-git\}|\$GIT(?![A-Za-z0-9_]))\s+(status|diff)(?![A-Za-z0-9_-])(.*)''')
+    # git diff 只有带 --exit-code/--quiet 才会因「有差异」退非 0；其余任何写法（--name-only/--stat/--summary/--patch-with-stat、裸 diff）都恒退 0
+    N118_DIFF_QUIET = re.compile(r'''(?:^|\s)(?:--exit-code|--quiet)(?=\s|=|$)''')
+    # exit 的实参：exit(...) 取括号里的，exit X 取紧挨的一个词；语句修饰式 exit if 0 的 exit 本身不带实参
+    N118_EXIT_ARG = re.compile(r'''(?<![A-Za-z0-9_])exit(?:\s*\(((?:[^()]|\([^()]*\))*)\)|\s*([^\s();{}"']*))''')
+    N118_EXIT_MODIFIER = re.compile(r'''^(?:if|unless|while|until|for|foreach|when)(?![A-Za-z0-9_])''')
+    N118_FAIL_WORDS = re.compile(r'''(?<![A-Za-z0-9_])(?:die|throw|assert)(?![A-Za-z0-9_])''')
+    # 同行先存变量再断言：整段就是一条 VAR="$(...)" / VAR=$(...)（可带 local/export/declare/readonly）
+    N118_VAR_ASSIGN = re.compile(r'''^(?:(?:local|export|declare|readonly)\s+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"]*\$\([^\n]*\)[^"]*"|\$\([^\n]*\))$''')
+    N118_PY_GIT = re.compile(r'''([\[(])\s*\\?['"]git\\?['"]\s*,\s*\\?['"](status|diff)\\?['"]''')
+    N118_PY_LIST_SEP = re.compile(r'''[\\'",]+''')
+    N118_PY_GIT_CLOSE = {"[": "]", "(": ")"}
+    def n118_lead(s):
+        s = n118_outer_strip(s)
+        for _ in range(10):
+            old = s
+            s = re.sub(r"^(?:跑|运行|执行)(?:\s+|[：:]\s*)", "", s).strip()
+            s = n118_outer_strip(s)
+            s = re.sub(r"^nice(?:\s+-n\s+\S+|\s+-\S+)?\s+", "", s)
+            s = re.sub(r"^timeout(?:\s+-[A-Za-z]+)?\s+\S+\s+", "", s)
+            s = N118_ENV.sub("", s).strip()
+            s = re.sub(r"^/[^\s/]+(?:/[^\s/]+)*/", "", s)
+            s = n118_outer_strip(s)
+            if s == old:
+                break
+        return s
+    def n118_assert_test(s):
+        i = s.find("$(")
+        prefix = s if i < 0 else s[:i]
+        p = n118_lead(prefix)
+        # if [ … ] / elif [ … ] / ! [ … ] / if ! test …：条件本身退非 0 才是真断言，if 只是把结果接到 then/else 上
+        if re.match(r"^(?:(?:if|elif)\s+)?(?:!\s+)?(?:test|\[\[|\[)(?=\s|$)", p):
+            return True
+        # 算术断言 (( … ))：允许 if/elif/! 与散文前导，(( 后可紧跟空格或非空白；前缀里不得有裸 git 调用
+        if re.match(r"^(?:(?:if|elif)\s+)?(?:!\s+)?\(\(", p) and not N118_GIT.search(p):
+            return True
+        return False
+    def n118_var_assign(seg):
+        """整段是一条把 $(…) 存进变量的赋值就回变量名，否则 None。"""
+        m = N118_VAR_ASSIGN.match(seg)
+        return m.group(1) if m else None
+    def n118_asserts_var(var, seg):
+        """这段是真断言，且断言的是 $var / ${var}（含 ${S:-}/${#S}/${!S} 等展开）；(( … )) 算术断言也认裸变量名。"""
+        if not n118_has_real_assertion(seg):
+            return False
+        v = re.escape(var)
+        if re.search(r"\$(?:%s(?![A-Za-z0-9_])|\{(?:#|!)?%s(?:[:#%%/?^,\[\s}]|\}))" % (v, v), seg):
+            return True
+        return bool(re.match(r"^(?:(?:if|elif)\s+)?(?:!\s+)?\(\(", n118_lead(seg))) and bool(re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % v, seg))
+    def n118_assert_python(s):
+        p = n118_lead(s)
+        if not re.match(r"^(?:python3?)(?=\s|$)", p):
+            return False
+        return bool(re.search(r"(?<![A-Za-z0-9_])(?:assert|raise)(?![A-Za-z0-9_])|sys\.exit|[^\s'\"]+\.py(?=\s|$|['\"])", p))
+    def n118_pipe_stages(s):
+        stages, cur, i, n, quote, closeq, dp = [], "", 0, len(s), "", "", 0
+        while i < n:
+            c = s[i]
+            if quote:
+                cur += c
+                if quote != "'" and c == "\\" and i + 1 < n:
+                    cur += s[i + 1]; i += 2; continue
+                if c == closeq:
+                    quote = ""; closeq = ""
+                i += 1; continue
+            if c in "\"'`":
+                quote, closeq = c, c; cur += c; i += 1; continue
+            if c == "“":
+                quote, closeq = c, "”"; cur += c; i += 1; continue
+            if c == "(":
+                dp += 1
+            elif c == ")":
+                dp = max(0, dp - 1)
+            if c == "|" and dp == 0 and not (i > 0 and s[i - 1] == "|") and not (i + 1 < n and s[i + 1] == "|"):
+                stages.append(cur); cur = ""; i += 1; continue
+            cur += c; i += 1
+        stages.append(cur)
+        return stages
+    def n118_exit_nonzero(code):
+        """exit 带了非 0 的实参才算显式非 0 退出：裸 exit、exit 0、exit(0)、exit()、语句修饰式 exit if 0 都退 0，不算。"""
+        for m in N118_EXIT_ARG.finditer(code):
+            arg = (m.group(1) if m.group(1) is not None else m.group(2)).strip()
+            if not arg or arg == "0" or N118_EXIT_MODIFIER.match(arg):
+                continue
+            if arg.isdigit() and int(arg) == 0:
+                continue
+            return True
+        return False
+    def n118_pipe_last_asserts(last):
+        """管道最后一个阶段只有明确断言才算真断言：匹配失败/显式非 0 退出/assert 才退非 0。"""
+        p = n118_lead(last)
+        if not p:
+            return False
+        parts = p.split(None, 1)
+        verb = parts[0]
+        rest = parts[1] if len(parts) > 1 else ""
+        if verb in ("grep", "egrep", "fgrep", "rg", "cmp"):
+            return True
+        if verb == "jq":
+            return bool(re.search(r'''(?:^|\s)(?:--exit-status|-[A-Za-z]*e[A-Za-z]*)(?=\s|$)''', rest))
+        if verb in ("awk", "perl", "node", "ruby"):
+            return bool(N118_FAIL_WORDS.search(rest)) or n118_exit_nonzero(rest)
+        if verb in ("python", "python3"):
+            return n118_assert_python(p)
+        return False
+    def n118_assert_pipe(s):
+        stages = n118_pipe_stages(s)
+        if len(stages) < 2:
+            return False
+        return n118_pipe_last_asserts(stages[-1])
+    def n118_has_real_assertion(s):
+        s = n118_outer_strip(s)
+        return n118_assert_test(s) or n118_assert_python(s) or n118_assert_pipe(s)
+    def n118_add(out, bare, seg):
+        if not any(b == bare for b, _ in out):
+            out.append((bare, seg))
+    def n118_last_stage_start(s):
+        """顶层管道最后一段在整段里的起点：git 调用落在它前面，退出码就被管道后面的命令吞掉了。"""
+        start = 0
+        for st in n118_pipe_stages(s)[:-1]:
+            start += len(st) + 1
+        return start
+    def n118_scan_segment(seg):
+        out = []
+        last_at = n118_last_stage_start(seg)
+        for m in N118_GIT.finditer(seg):
+            sub, rest = m.group(1), m.group(2)
+            if sub == "status":
+                n118_add(out, "git status", seg)
+            else:
+                # 选项只认管道符之前的：管道后面别的命令的 --exit-code 不是 git diff 的；不在最后一段时带 --exit-code 也被吞
+                opt_rest = rest.split("|", 1)[0]
+                if m.start() < last_at or not N118_DIFF_QUIET.search(opt_rest):
+                    n118_add(out, "git diff", seg)
+        # 段首 python/python3 的载荷里以列表/元组形式调 git（且段内无 assert/sys.exit/raise 才走到这里）：同样是无断言恒退 0。
+        # 列表里的选项带引号和逗号（['git','diff','--name-only',...]、[\"git\", \"diff\", \"--name-only\", ...]），先把它们抹成空白再认选项。
+        if re.match(r"^(?:python3?)(?=\s|$)", n118_lead(seg)):
+            for lm in N118_PY_GIT.finditer(seg):
+                sub = lm.group(2)
+                if sub == "status":
+                    n118_add(out, "git status", seg)
+                else:
+                    close = N118_PY_GIT_CLOSE[lm.group(1)]
+                    end = seg.find(close, lm.end())
+                    chunk = N118_PY_LIST_SEP.sub(" ", seg[lm.start(): end + 1 if end > 0 else len(seg)])
+                    if not N118_DIFF_QUIET.search(chunk):
+                        n118_add(out, "git diff", seg)
+        return out
+    def n118_find(expr, depth=0):
+        if depth > 6:
+            return n118_scan_segment(expr)
+        expr = n118_outer_strip(expr)
+        segs = n118_split(expr)
+        if not segs:
+            return []
+        out = []
+        for idx, seg in enumerate(segs):
+            seg = n118_outer_strip(seg)
+            if not seg:
+                continue
+            if n118_has_real_assertion(seg):
+                continue
+            # 同行先存变量再断言：VAR="$(git status …)" 自己恒退 0，但同一层后面有断言 $VAR 的段，退出码由那段决定
+            var = n118_var_assign(seg)
+            if var and any(n118_asserts_var(var, later) for later in segs[idx + 1:]):
+                continue
+            cands = []
+            for rx in (N118_SH_C, N118_EVAL):
+                for m in rx.finditer(seg):
+                    cands.append((m.start(), m.end()))
+            cands.sort()
+            spans, unclosed = [], False
+            for ms, me in cands:
+                if any(qs <= ms < qe for qs, qe in spans):
+                    continue
+                q = n118_read_quoted(seg, me)
+                if q is None:
+                    unclosed = True
+                    break
+                payload, qs, qe = q
+                out.extend(n118_find(payload, depth + 1))
+                spans.append((qs, qe))
+            if unclosed:
+                # 引号未闭合或没引号：不吞原段，回落整段扫描
+                out.extend(n118_scan_segment(seg))
+                continue
+            if spans:
+                pieces, last = [], 0
+                for qs, qe in sorted(spans):
+                    pieces.append(seg[last:qs])
+                    pieces.append(" ")
+                    last = qe
+                pieces.append(seg[last:])
+                rem = "".join(pieces)
+                if rem.strip():
+                    out.extend(n118_scan_segment(rem))
+                continue
+            out.extend(n118_scan_segment(seg))
+        return out
+    for line in crit_body.split("\n"):
+        mc = CRITERION_RE.match(line)
+        # [测试] 与 [接口] 都走 form check 机器核退出码（forms.py CHECK_KINDS），同口径扫；[界面]/[实机]/[人看] 是人看，不拦
+        if not mc or mc.group(2) not in ("测试", "接口"):
+            continue
+        seen = set()
+        for bare, seg in n118_find(mc.group(3)):
+            key = (bare, seg.strip())
+            if key in seen:
+                continue
+            seen.add(key)
+            if bare == "git status":
+                errs.append("判据里无断言的 `git status`（%s）：工作树有未提交改动时它仍恒退 0，`form check` 机械判 PASS 漏拦脏树；请改写为 test -z \"$(git status --short)\" 或用 python3 -c \"... assert ...\" 真断言" % seg.strip())
+            else:
+                errs.append("判据里无断言的 `git diff --name-only`/`--stat` 等不带 `--exit-code`/`--quiet`（或退出码被管道吞掉）的 `git diff`（%s → %s）：它恒退 0、不会拦越界文件；请改用能证明「仅限」的写法：python3 -c \"... assert set(files) <= {...}\" 或 [ \"$(git diff --name-only <sha>..HEAD | wc -l)\" = 1 ] && git diff --name-only <sha>..HEAD | grep -qx <路径>（单条管道 grep 断言只证含有，不证仅限）；只核有没有差异就加 --exit-code" % (seg.strip(), mc.group(4).strip()))
 # 新68：发版/文档活（地盘含 CHANGELOG.md）正文反引号里点名的 scripts/<名>.sh|py、.agents/skills/… 文件必须真在仓里（或在 地盘： 里）。
 # 发版说明写了不存在的脚本名，多半是切片没合进来就先写了说明。只看反引号里的，散文里提到的不管。
 # 围栏只跳过程序/命令代码块（CODE_LANGS）；CHANGELOG 草稿放进 markdown/无语言围栏照查，与 新115 同口径。
