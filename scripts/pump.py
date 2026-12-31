@@ -2317,12 +2317,58 @@ def launch(root, job, spec, st, children, step_mode=False):
 
 
 class _PlacementCheck(tuple):
-    """placement_check 的三元组返回值；放不下时额外带 permanent（是不是 NEVER_WAITS/缺工具这类等不来的）。"""
+    """placement_check 的三元组返回值；放不下时额外带 permanent（是不是 NEVER_WAITS/缺工具这类等不来的）
+    和 capfull（各处都因这家工人的账号并发满才放不下时，那几句原因；别的放不下是空串）。"""
 
-    def __new__(cls, ok, why, placement, permanent=False):
+    def __new__(cls, ok, why, placement, permanent=False, capfull=""):
         obj = super().__new__(cls, (ok, why, placement))
         obj.permanent = bool(permanent)
+        obj.capfull = capfull or ""
         return obj
+
+
+CAP_FULL_MARK = "账号并发满了"
+
+
+def _cap_full_reasons(evaluations):
+    """各处都因这家工人的「账号并发满了」才出局时，返回那几句原因（去重）；有一处不是因为并发满就返回空。
+    账号并发数的是这家工人在跑的件数（placing.cap_count），跟这一件要几核几 G 无关：同一轮里别件同家的不用再试放。
+    空出核不够/内存不够是按件算的（换件核要得少的可能放得下），没授权、缺工具这些也各件不同，混着就不算。"""
+    evs = [ev for ev in (evaluations or []) if isinstance(ev, dict) and not ev.get("ok")]
+    said = []
+    for ev in evs:
+        caps = [str(r).strip() for r in (ev.get("reasons") or []) if CAP_FULL_MARK in str(r)]
+        if not caps:
+            return ""
+        for c in caps:
+            if c and c not in said:
+                said.append(c)
+    return "；".join(said)
+
+
+def _capfull_narrowed(spec):
+    """这件试放的候选场所是不是被收窄过——和 placement_check 传给 placing.place 的口径一致：任务书「场所：」或 FAC_HOST 的 only，
+    或 FAC_LOCAL_RUN=on 的 local_only（place() 按它们过滤 rows，只评其中一处/本机）。
+    收窄时那处账号并发满不等于这家工人在别处也满（借来的 account_cap=no 场所不出这句），所以不读、也不记 round_capfull。"""
+    only = ((spec or {}).get("place") or "").strip() or os.environ.get("FAC_HOST", "")
+    return bool(only) or os.environ.get("FAC_LOCAL_RUN") == "on"
+
+
+def _remember_capfull(round_capfull, eng, pchk, spec=None):
+    """这一轮里记住这家工人账号并发满：同轮后面别件同家的照这次的说，不再起一遍 placing。调用方只在放不下时叫。
+    只记评的是这家工人全部候选的试放（收窄过的不记，免得同家没点名的活被短路）。"""
+    if _capfull_narrowed(spec) or round_capfull is None or not eng or eng in round_capfull or not getattr(pchk, "capfull", ""):
+        return
+    permanent = bool(pchk.permanent) if hasattr(pchk, "permanent") else False
+    round_capfull[eng] = (pchk.capfull, permanent)
+
+
+def _cached_placement(round_capfull, eng, spec=None):
+    """同轮这家工人已经试出账号并发满：直接拿那次的结果，没有返回 None。收窄过候选的试放不用这份缓存。"""
+    if _capfull_narrowed(spec):
+        return None
+    hit = round_capfull.get(eng) if round_capfull is not None and eng else None
+    return _PlacementCheck(False, hit[0], None, permanent=hit[1]) if hit else None
 
 
 def _permanent_reason_category(reason):
@@ -2427,7 +2473,8 @@ def placement_check(root, job, eng, spec, extra_leases=None, fair=False):
         why += "；" + "；".join(req["need_warn"])   # 认不出的需要行：放不下时也说出来，免得以为它已生效
     if req.get("ui"):
         why += "；" + placing.ui_hint(r)   # 要在网页上点的验收哪处都放不下：说清能做界面验收的有几处
-    return _PlacementCheck(False, why, None, permanent=_placement_failure_permanent(r.get("evaluations") or []))
+    return _PlacementCheck(False, why, None, permanent=_placement_failure_permanent(r.get("evaluations") or []),
+                           capfull=_cap_full_reasons(r.get("evaluations") or []))
 
 
 def child_or_process_alive(info, children):
@@ -6585,8 +6632,10 @@ def dependency_stopped(root, st, dep):
     return ""
 
 
-def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, launched_n, flow_ctx=None):
-    """试放一件。返回 ("launched"/"skip"/"waiting", 留队原因)。叫醒走 emit，由 dispatch 按级别兜。"""
+def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, launched_n, flow_ctx=None, round_capfull=None):
+    """试放一件。返回 ("launched"/"skip"/"waiting", 留队原因)。叫醒走 emit，由 dispatch 按级别兜。
+    round_capfull 是 dispatch 这一轮的 {工人: (原因, 永久)}：这一轮里已经试出账号并发满的工人，别件同家的不再起 placing（见 _remember_capfull；
+    任务书点了场所/FAC_HOST/FAC_LOCAL_RUN 收窄过候选的那件不读也不记）。"""
     job = spec["name"]
     spec.pop("_wait_permanent", None)
     if spec.get("errors"):
@@ -6718,11 +6767,12 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
         return "waiting", "{}，{} 到 {} 再试".format(QUOTA_WHY, eng, enginefault.cooling_clock(until))
     spec["_engine"] = eng
     extra = inflight_reservations(root, st, active_project_leases(root))
-    pchk = placement_check(root, job, eng, spec, extra, fair=step_mode)
+    pchk = _cached_placement(round_capfull, eng, spec) or placement_check(root, job, eng, spec, extra, fair=step_mode)
     ok, why, placement = pchk
     placement_permanent = bool(pchk.permanent) if hasattr(pchk, "permanent") else _permanent_blocker(why)
     if not ok:
         quota.release_free_solo(eng, thing_of(job))
+        _remember_capfull(round_capfull, eng, pchk, spec)
         # 验收任务书没二选一是写错，不是放不下：挂起单件，任务书改了自动解除（老泵里保持留队，到时限照旧叫停不动）
         if step_mode and why.endswith(placing.UI_ASK):
             emit(root, st, "ui 没二选一", "{}：{}".format(job, why), job=job, level="suspend", step_mode=step_mode)
@@ -6757,7 +6807,7 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
                     quota.release_free_solo(cand_eng, thing_of(job))
                     tried.append(cand_eng)
                     continue
-                pchk2 = placement_check(root, job, cand_eng, spec, extra, fair=step_mode)
+                pchk2 = _cached_placement(round_capfull, cand_eng, spec) or placement_check(root, job, cand_eng, spec, extra, fair=step_mode)
                 ok2, why2, placement2 = pchk2
                 perm2 = bool(pchk2.permanent) if hasattr(pchk2, "permanent") else _permanent_blocker(why2)
                 if ok2:
@@ -6767,6 +6817,8 @@ def dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_
                         spec["_cross_family_fallback"] = True
                     ok, why, placement = ok2, why2, placement2
                     break
+                # 起成了别的工人也不清记着的旧工人：账号并发按各家自己在跑的件数算，起了一家不占另一家的名额，下一轮再重新试
+                _remember_capfull(round_capfull, cand_eng, pchk2, spec)
                 quota.release_free_solo(cand_eng, thing_of(job))
                 tried.append(cand_eng)
                 perms.append(perm2)
@@ -6821,6 +6873,7 @@ def dispatch(root, st, step_mode=False, max_n=None):
     else:
         st.pop("width", None)
     launched, waiting, stop = [], [], ""
+    round_capfull = {}   # 这一轮里已经试出账号并发满的工人 {工人: (原因, 永久)}：同轮别件同家的不再起 placing（2026-12-30 线上：十几件审验挤同一家满员的工人，逐件起 placing 子进程，单步超 120 秒被掐，排在后面的作者活饿死）；只记评过全部候选的试放，收窄过候选的不读不记
     for spec in rows:
         job = spec["name"]
         sus = st.get("suspended", {}).get(job)
@@ -6833,10 +6886,10 @@ def dispatch(root, st, step_mode=False, max_n=None):
         if step_mode:
             pass
         if not step_mode:
-            code, why = dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, len(launched), flow_ctx)
+            code, why = dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, len(launched), flow_ctx, round_capfull)
         else:
             try:
-                code, why = dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, len(launched), flow_ctx)
+                code, why = dispatch_one(root, st, spec, queue, inflight, ready, landed, step_mode, max_n, len(launched), flow_ctx, round_capfull)
             except Wake as w:
                 if w.level == "suspend":
                     # “没有可选的工人”只是标题，逐家原因（写过这条分支、冷却、故障）在 action 里：挂起记录带上它，
@@ -7052,6 +7105,10 @@ def pump_round(root, st, step_mode=False, max_n=None):
         forget_events(st, "", reason="队列空了")   # 这一轮的合并结论末尾已经带了一句“队列空了”，不单独叫
     else:
         round_note(root, st, "队列空了", "资源空着但没活可派：写下一批任务书进 .factory/queue/，再起泵", step_mode)
+    # 收口即落盘：finalize_finished 末尾、launch_ci 各分支本来就各自落盘；这一次多保的是 finalize_finished 之后、
+    # 试放之前那几步改的 state（conclude、prune_suspended 清旧挂起/清 stop、forget_events 清叫醒去重、batch_remind_due 提醒这些），
+    # 并在进 dispatch 前留一份完整快照。dispatch() 队列一长会被调度室的单步时限掐掉，step() 末尾那次 save_state 就轮不到
+    save_state(root, st)
     launched, blockers, waiting = [], [], []
     if step_mode:
         if max_n == 0:
