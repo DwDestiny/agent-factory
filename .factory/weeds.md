@@ -152,6 +152,7 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·规矩：返工任务书每条必改项后印“做完即提交”；pump_rework 收工数提交：必改条数≥2 而提交数=1 就打回；forms.py 对 --evidence /dev/null 直接拒记 | v017-codegraph-patrol-selfheal（pi2）2026-12-31：git commit 只 1 次(#056)，五项修复加两节自检合成唯一提交 2934800（落 beta 5f75c969，+524/−26），违反“每做完一条提交一次”（新124 复发）；#059 先敲 form item A3 PASS --evidence /dev/null 再跑断言，没留下假账（result.json 只有真的 check） | 无 | 待拔根 |
 | 过程差评·要求：入队 brief-check 核「任务书点名的自检节文件必须出现在提交 diff」并把 A1–A3 的 form check 命令已跑证据挂进 form；裸写 A1/A2/A3 不计通过 | v016-trial-runtime-fix（pi-beam）2026-12-30：任务书要求 T05–T08 四件并在 scripts/selfcheck/{engines,pick,check,start}.sh 补正反回归，提交 d43f511 只动了 4 个产品文件（33+10-，0 个自检节），自检节里没有新增用例；brief 有 A1–A3 与结果表要求，raw.ndjson 60 次调用里无 form check/表单提交，result.json source=none valid=false「工人没交结果表」，stdout 却写「A1 四节自检全过、A2/A3 通过」 | 无 | 待拔根 |
 | 过程差评·规矩：提交前把四件拆 commit；report 只写 form 记录，没有 form check 时不写「A1 过」；brief-check 查 commits 数 | v016-trial-runtime-fix（pi-beam）2026-12-30：4 条改动（T05–T08）合成 1 个提交 d43f511，违反「每做完一条提交一次」；未交结果表却在报告里列「验收：A1…A2…A3…」当机器记录 | 无 | 待拔根 |
 | 过程差评·要求：入队 brief-check 拦未登记 features/*.md 与「任务书点名的回归项格式须落到 scripts/selfcheck」；form check 记录未交不认散文判据 | v016-forms-verdict-valid（pi-beam）2026-12-29：提交 b3b5d90 新建 .agents/skills/verify-factory/features/structured-io.md（未登记地图页，后经 W1-A 返工删除并入 accept-verdict.md，新104 复发）；forms.sh 只把两处既有断言 valid True 改 False（2+2-），任务书要求的新正反回归（括号结论/rc=75/source=none）未加；raw 45 次调用里无 form check/form submit（result.json source=none valid=true「工人没交结果表」），stdout 称「A1 forms 自检通过 21/21、A2/A3 通过」 | 无 | 待拔根 |
