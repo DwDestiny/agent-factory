@@ -226,7 +226,12 @@ def _query_graph_signals(root, wt, base, files, gcfg):
     if st.get("provider") in (None, "", "none"):
         return {}, None
     try:
-        codegraph.ensure_worktree_index(root=root, wt=wt, timeout_s=t, auto_init=gcfg["auto_init"], env=None)
+        ens = codegraph.ensure_worktree_index(root=root, wt=wt, timeout_s=t, auto_init=gcfg["auto_init"], env=None)
+        if isinstance(ens, dict) and ens.get("ok") is False and ens.get("synced") is not True:
+            # 索引没就绪（如 .codegraph 不存在又没允许自动建库）：带着原始降级原因早退，不再往下问 affected/impact 把原因盖成 git diff 报错；
+            # sync 已成功（synced=True）只是末尾 status 偶发失败（ok=False）时不早退，照常往下查 affected()；
+            # 返回 None 或没明说 ok=False 的旧替身照旧往下走
+            return {}, {"provider": "none", "fresh": False, "degraded_reason": str(ens.get("degraded_reason") or "codegraph 索引未就绪")}
         aff = codegraph.affected(root=root, wt=wt, base_ref=base, timeout_s=t, env=None)
     except Exception as e:
         return {}, {"provider": "none", "fresh": False, "degraded_reason": "codegraph 调用失败：{}".format(type(e).__name__)}

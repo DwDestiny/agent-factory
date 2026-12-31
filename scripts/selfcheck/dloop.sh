@@ -3507,3 +3507,211 @@ python3 "$T/t03.py" "$H" "$T" > "$T/t03.out" 2>&1; t03_rc=$?
 grep -qx T03OK "$T/t03.out"; r=$?
 [ "$r" = 0 ] || { echo "--T03 pump_rework 护栏 rc=$t03_rc--"; tail -8 "$T/t03.out"; }
 ok "T03 pump_rework 五道护栏对抗加固：多行断言改中间行、测试函数新增早退 return、伪造/空 fail_sig、正文含阻断、半坏 plan（含空 plan、缺/空 steps、步骤值不是 dict、FAIL 步骤旁带坏步骤）全拦；结构合法但没有明确 FAIL 步骤同样拦；合法局部修复、helper return 值、否定语境的阻断、plan=None 老调用放行" "$r"
+
+# v0.17 Wave 2 CGP（返工版）：巡检周期只做「已有 .codegraph/ 的非阻断增量 sync」（patrol._sync_project_codegraph，真 codegraph 模块 + 假 CLI）——
+#   已有 .codegraph/ 的普通仓库与 .git 文件仓库（worktree / --separate-git-dir）都真跑增量 sync 并写 state["codegraph_sync"] 冷却时间戳，
+#   FAC_PATROL_CG_SYNC_S=0 关闭；冷却窗口内第 2 拍零调用、零子进程；超窗后再次触发；
+#   无 .codegraph/ 或半截空壳 .codegraph/（假 sync 报 not initialized）时巡检绝不调 init（0 次 init、不生成 .partial）；
+#   另一进程持 root.lock 3 秒时当拍 <1.0 秒返回 None 且不写时间戳（非阻断）；
+#   fix=False、FAC_CODEGRAPH=off、Tier 3、非 .git 目录 都零调用零子进程跳过；同步失败只记一行 patrol.jsonl、不告警、时间戳照记；
+#   同步抛异常不挡巡检返回、不记时间戳；
+#   impact_chains._query_graph_signals（= 自动图谱信号入口）：ens={"ok": False, "synced": True} 仍调 affected()，ens ok=False 且没 synced=True 早退并留原始降级原因。
+#   （负向核对：撤掉 _sync_project_codegraph 的 allow_global_auto_init=False/非阻断，锁占那段必红；改回 .git isdir 判定，.git 文件那段必红；
+#     改回 ok=False 一律早退，F3 那段必红）
+cat > "$T/cgpat.py" <<'PYCGP'
+import json, os, shutil, subprocess, sys, tempfile, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+base = tempfile.mkdtemp(dir=os.path.abspath(T))
+try:
+    import codegraph, impact_chains, impact as impact_mod, patrol
+    bin_ = os.path.join(base, "bin"); os.makedirs(bin_)
+    # 假 codegraph：认 status / init / sync；每次调用往 .codegraph/.calls 记一行、往 bin_ 下的 calls.log 记全局一行（无 .codegraph/ 仓也留痕）；
+    # init 时另写一个 .codegraph/.init-calls 并把 .codegraph/partial-init.partial 落盘，便于核对「巡检绝不调 init」；
+    # CG_PAT_FAIL 时 sync 报错退 1（像真 CLI 报未初始化那样退非 0）
+    with open(os.path.join(bin_, "codegraph"), "w", encoding="utf-8") as f:
+        f.write("#!/usr/bin/env python3\nimport json, os, sys\na = sys.argv[1:]\n"
+                "with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'calls.log'), 'a') as f: f.write(' '.join(a[:1]) + '\\n')\n"
+                "if a[:1] == ['init']:\n"
+                "    os.makedirs('.codegraph', exist_ok=True)\n"
+                "    open('.codegraph/.init-calls', 'a').write(' '.join(a) + '\\n')\n"
+                "    open('.codegraph/partial-init.partial', 'w').write('x')\n"
+                "if a[:1] in (['sync'], ['init']):\n"
+                "    os.makedirs('.codegraph', exist_ok=True)\n"
+                "    with open('.codegraph/.calls', 'a') as f: f.write(' '.join(a[:1]) + '\\n')\n"
+                "if a[:1] == ['sync'] and os.environ.get('CG_PAT_FAIL'): sys.stderr.write('Error: CodeGraph not initialized'); sys.exit(1)\n"
+                "print(json.dumps({'ok': True, 'pendingChanges': {'added': 0, 'modified': 0, 'removed': 0}, 'worktreeMismatch': None, "
+                "'rebuildInProgress': False, 'index': {'state': 'complete', 'filesNeedingReindex': 0}}))\n")
+    os.chmod(os.path.join(bin_, "codegraph"), 0o755)
+    for k in list(os.environ):
+        if k.startswith(("FAC_CODEGRAPH", "FAC_PATROL_CG", "FAC_SPANNERCG", "CG_PAT")): os.environ.pop(k, None)
+    os.environ.update({"FAC_CODEGRAPH_BIN": os.path.join(bin_, "codegraph"), "FAC_PATROL_DESKTOP_NOTIFY": "off", "FAC_NOTIFY_CMD": ""})
+    def repo(name, n=60):
+        r = os.path.join(base, name); os.makedirs(os.path.join(r, ".factory", "queue"))
+        for i in range(n):
+            with open(os.path.join(r, "m%02d.py" % i), "w", encoding="utf-8") as f: f.write("def run():\n    return %d\n" % i)
+        for a in (("init", "-q"), ("add", "-A"), ("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init")):
+            p = subprocess.run(["git", "-C", r] + list(a), capture_output=True, text=True); assert p.returncode == 0, p.stderr
+        return r
+    def home(name, auth=True):
+        h = os.path.join(base, name); os.makedirs(os.path.join(h, "dispatch"))
+        with open(os.path.join(h, "dispatch", "off"), "w", encoding="utf-8") as f: f.write("")   # 不拉起调度室
+        if auth:
+            with open(os.path.join(h, "codegraph-configured"), "w", encoding="utf-8") as f: f.write("mcp_installed: true\n")
+        return h
+    real_sync, real_run = codegraph.sync_root_index, codegraph._run
+    syncs, subs = [], []
+    def spy_sync(*a, **k): syncs.append(a[0]); return real_sync(*a, **k)
+    def spy_run(*a, **k): subs.append(a[0][:2]); return real_run(*a, **k)
+    codegraph.sync_root_index, codegraph._run = spy_sync, spy_run
+    cycle = lambda h, r, now, fix=True: patrol.run_cycle(roots=[r], fix=fix, notify=False, fac_home=h, now=now)
+    calls = lambda r: ([c for c in open(os.path.join(r, ".codegraph", ".calls"), encoding="utf-8").read().split() if c in ("init", "sync")]   # sync 过了以后还有 status，不数
+                       if os.path.isfile(os.path.join(r, ".codegraph", ".calls")) else [])
+    init_calls = lambda r: (open(os.path.join(r, ".codegraph", ".init-calls"), encoding="utf-8").read().splitlines()
+                            if os.path.isfile(os.path.join(r, ".codegraph", ".init-calls")) else [])
+    stamps = lambda h: (json.load(open(os.path.join(patrol.patrol_dir(h), "notify-state.json"), encoding="utf-8")).get("codegraph_sync")
+                        if os.path.isfile(os.path.join(patrol.patrol_dir(h), "notify-state.json")) else None)
+    notes = lambda h: [json.loads(l) for l in open(os.path.join(patrol.patrol_dir(h), "patrol.jsonl"), encoding="utf-8")] if os.path.isfile(os.path.join(patrol.patrol_dir(h), "patrol.jsonl")) else []
+    cg_alerts = lambda res: [a for a in res["alerts"] if "codegraph" in str(a.get("kind"))]
+    cg_healed = lambda res: [h["kind"] for h in res["healed"] if str(h.get("kind", "")).startswith("codegraph")]
+    t0 = 1700000000.0
+    # --- 1. 已有 .codegraph/ 的普通仓库：只做增量 sync、写冷却时间戳、冷却内零调用、FAC_PATROL_CG_SYNC_S=0 关闭 ---
+    HA, R = home("home-auth"), repo("tier1-have")
+    os.makedirs(os.path.join(R, ".codegraph")); open(os.path.join(R, ".codegraph", "index.db"), "w").write("x")   # 已有索引（只 sync，不建库）
+    res = cycle(HA, R, t0)
+    assert syncs == [R] and calls(R) == ["sync"] and not init_calls(R), (syncs, calls(R), init_calls(R))
+    assert stamps(HA) == {R: t0} and cg_healed(res) == [] and cg_alerts(res) == [], (stamps(HA), cg_healed(res), res["alerts"])
+    assert not res["projects"]["tier1-have"].get("error"), res["projects"]
+    syncs.clear(); subs.clear(); res = cycle(HA, R, t0 + 899)
+    assert syncs == [] and subs == [] and calls(R) == ["sync"], (syncs, subs, calls(R))   # 冷却窗口内：零调用、零子进程
+    syncs.clear(); subs.clear(); res = cycle(HA, R, t0 + 900)
+    assert syncs == [R] and calls(R) == ["sync", "sync"], (syncs, calls(R))   # 超窗：再次增量 sync
+    assert stamps(HA) == {R: t0 + 900} and cg_healed(res) == [] and cg_alerts(res) == [], (stamps(HA), cg_healed(res))
+    rows = [x for x in notes(HA) if x.get("kind") == "codegraph_sync"]
+    assert len(rows) == 2 and rows[-1]["project"] == "tier1-have" and "已增量同步" in rows[-1]["detail"], rows   # 普通同步只记一行，不进 healed
+    assert not any(x.get("kind", "").startswith("codegraph_") and x.get("kind") != "codegraph_sync" for x in notes(HA)), notes(HA)
+    syncs.clear(); subs.clear(); cycle(HA, R, t0 + 50000, fix=False)
+    assert syncs == [] and subs == [], (syncs, subs)   # 只看不修：不同步
+    os.environ["FAC_PATROL_CG_SYNC_S"] = "0"
+    syncs.clear(); subs.clear(); cycle(HA, R, t0 + 60000)
+    assert syncs == [] and subs == [] and stamps(HA) == {R: t0 + 900}, (syncs, subs, stamps(HA))   # 0 关闭
+    os.environ.pop("FAC_PATROL_CG_SYNC_S"); os.environ["FAC_CODEGRAPH"] = "off"
+    syncs.clear(); subs.clear(); cycle(HA, R, t0 + 61000)
+    assert syncs == [] and subs == [], (syncs, subs)
+    os.environ.pop("FAC_CODEGRAPH")
+    # --- 2. .git 是文件（worktree / --separate-git-dir）：不被静默跳过，照常增量 sync ---
+    HB = home("home-gitfile")
+    RW = repo("gitfile-main")
+    WT = os.path.join(base, "gitfile-worktree")
+    p = subprocess.run(["git", "-C", RW, "worktree", "add", "-q", "-b", "wtbranch", WT], capture_output=True, text=True)
+    assert p.returncode == 0 and os.path.isfile(os.path.join(WT, ".git")) and not os.path.isdir(os.path.join(WT, ".git")), (p.stderr, os.path.join(WT, ".git"))
+    os.makedirs(os.path.join(WT, ".codegraph")); open(os.path.join(WT, ".codegraph", "index.db"), "w").write("x")
+    syncs.clear(); subs.clear(); res = cycle(HB, WT, t0)
+    assert syncs == [WT] and calls(WT) == ["sync"] and not init_calls(WT), (syncs, calls(WT), init_calls(WT))
+    assert stamps(HB) == {WT: t0}, stamps(HB)
+    RS = os.path.join(base, "gitfile-sep"); os.makedirs(RS)
+    sep = os.path.join(base, "sep-gitdir")
+    p = subprocess.run(["git", "init", "-q", "--separate-git-dir", sep, RS], capture_output=True, text=True); assert p.returncode == 0, p.stderr
+    for i in range(60):
+        with open(os.path.join(RS, "m%02d.py" % i), "w", encoding="utf-8") as f: f.write("def run():\n    return %d\n" % i)
+    os.makedirs(os.path.join(RS, ".factory", "queue"), exist_ok=True)
+    for a in (["git", "-C", RS, "add", "-A"],
+              ["git", "-C", RS, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "init"]):
+        p = subprocess.run(a, capture_output=True, text=True); assert p.returncode == 0, (a, p.stderr)
+    assert os.path.isfile(os.path.join(RS, ".git")) and not os.path.isdir(os.path.join(RS, ".git")), os.path.join(RS, ".git")
+    os.makedirs(os.path.join(RS, ".codegraph")); open(os.path.join(RS, ".codegraph", "index.db"), "w").write("x")
+    syncs.clear(); subs.clear(); res = cycle(HB, RS, t0)
+    assert syncs == [RS] and calls(RS) == ["sync"] and stamps(HB) == {WT: t0, RS: t0}, (syncs, calls(RS), stamps(HB))
+    # --- 3. 验收 F1 / 审查 F2：无 .codegraph/ 与半截空壳 .codegraph/（sync 报 not initialized）时巡检绝不调 init ---
+    HN, RN = home("home-noindex"), repo("tier1-noidx")
+    syncs.clear(); subs.clear(); res = cycle(HN, RN, t0 + 1000)
+    assert syncs == [] and subs == [] and init_calls(RN) == [] and not os.path.exists(os.path.join(RN, ".codegraph")), (syncs, subs, init_calls(RN))
+    assert not (stamps(HN) or {}) and not res["projects"]["tier1-noidx"].get("error") and cg_healed(res) == [], (stamps(HN), res["projects"], res["healed"])
+    RH = repo("tier1-halfempty"); os.makedirs(os.path.join(RH, ".codegraph"))   # 半截空壳：有目录没索引
+    os.environ["CG_PAT_FAIL"] = "1"   # 假 sync 报 CodeGraph not initialized 退 1
+    syncs.clear(); subs.clear(); res = cycle(HA, RH, t0 + 2000)
+    assert syncs == [RH] and calls(RH) == ["sync"] and init_calls(RH) == [], (syncs, calls(RH), init_calls(RH))
+    assert not os.path.exists(os.path.join(RH, ".codegraph", "partial-init.partial")), "巡检绝不该调 init"
+    assert stamps(HA).get(RH) == t0 + 2000 and cg_alerts(res) == [] and cg_healed(res) == [], (stamps(HA), res["alerts"], res["healed"])
+    assert "没同步成" in [x for x in notes(HA) if x.get("kind") == "codegraph_sync"][-1]["detail"], notes(HA)[-1]   # 失败只记一行
+    os.environ.pop("CG_PAT_FAIL")
+    # --- 4. 审查 F1：另一进程持 root.lock 3 秒时，_sync_project_codegraph <1.0 秒返回 None 且不写 state["codegraph_sync"][root] ---
+    HL, RL = home("home-lock"), repo("tier1-lock")
+    os.makedirs(os.path.join(RL, ".codegraph")); open(os.path.join(RL, ".codegraph", "index.db"), "w").write("x")
+    lockp = os.path.join(RL, "_tmp", "factory", "cg-cache", "root.lock"); os.makedirs(os.path.dirname(lockp), exist_ok=True)
+    holder = subprocess.Popen([sys.executable, "-c",
+        "import fcntl, sys, time\n"
+        "f = open(sys.argv[1], 'a+b')\n"
+        "fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n"
+        "sys.stdout.write('locked\\n'); sys.stdout.flush()\n"
+        "time.sleep(3)\n", lockp], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "locked", "子进程没拿到 root.lock"
+        st = {"codegraph_sync": {}}
+        t1 = time.monotonic()
+        out = patrol._sync_project_codegraph(RL, st, t0 + 3000, HL, "cyc-lock", [])
+        dt = time.monotonic() - t1
+    finally:
+        holder.wait(timeout=10)
+    assert out is None and dt < 1.0, (out, dt)
+    assert st.get("codegraph_sync") == {}, st   # 锁被占：不写时间戳，下拍继续重试
+    assert calls(RL) == [] or "init" not in calls(RL), calls(RL)
+    st2 = {"codegraph_sync": {}}
+    out2 = patrol._sync_project_codegraph(RL, st2, t0 + 3000, HL, "cyc-lock2", [])
+    assert isinstance(out2, dict) and out2.get("synced") is True and st2["codegraph_sync"] == {RL: t0 + 3000}, (out2, st2)   # 锁放掉后照常同步
+    # --- 5. 失败只记一行、不告警；异常不挡巡检返回、不记时间戳 ---
+    os.environ["CG_PAT_FAIL"] = "1"
+    syncs.clear(); subs.clear(); res = cycle(HA, R, t0 + 70000)
+    assert syncs == [R] and not res["projects"]["tier1-have"].get("error") and cg_alerts(res) == [] and cg_healed(res) == [], (syncs, res["projects"], res["alerts"])
+    assert stamps(HA).get(R) == t0 + 70000 and "没同步成" in [x for x in notes(HA) if x.get("kind") == "codegraph_sync"][-1]["detail"], stamps(HA)   # 降级也算真跑过
+    os.environ.pop("CG_PAT_FAIL")
+    def boom(*a, **k): raise RuntimeError("图谱炸了")
+    codegraph.sync_root_index = boom
+    try:
+        res = cycle(HA, R, t0 + 80000)
+        assert res.get("cycle_id") and not res["projects"]["tier1-have"].get("error") and res["projects"]["tier1-have"]["root"] == R and cg_alerts(res) == [], res
+    finally:
+        codegraph.sync_root_index = spy_sync
+    assert stamps(HA).get(R) == t0 + 70000, stamps(HA)   # 没跑成：不记时间戳，下拍照常再试
+    # --- 6. Tier 3 与非 .git 目录：跳过 ---
+    R3, ND = repo("tier3-small", 3), os.path.join(base, "plaindir"); os.makedirs(ND)
+    os.makedirs(os.path.join(R3, ".codegraph"))
+    syncs.clear(); subs.clear(); cycle(HA, R3, t0 + 20000); cycle(HA, ND, t0 + 20000)
+    assert syncs == [] and subs == [] and not os.path.isfile(os.path.join(R3, ".codegraph", ".calls")), (syncs, subs)   # Tier 3、非 .git 目录：跳过
+    # --- 7. 审查 F3：ens ok=False 但 synced=True 仍调 affected()；ok=False 且没 synced=True 早退并保留原始原因 ---
+    GC_ROOT = repo("graphchain", 60)
+    open(os.path.join(GC_ROOT, ".factory", "impact.json"), "w", encoding="utf-8").write(json.dumps(
+        {"rules": [{"paths": ["src/feat.py"], "tests": ["tests/test_feat.py"], "features": []}],
+         "leaf_ui_paths": ["ui/**"], "chains": [{"id": "feat", "paths": ["src/feat.py"], "contracts": [], "maps": [], "assertions": []}]}) + "\n")
+    gcfg = impact_mod.graph_config(GC_ROOT); files = ["ui/x.js"]
+    seen = []
+    real_status, real_ens, real_aff, real_imp = codegraph.status, codegraph.ensure_worktree_index, codegraph.affected, codegraph.impact
+    calls_seen = []
+    def spy(name, ret):
+        def f(*a, **k): calls_seen.append(name); return ret
+        return f
+    try:
+        codegraph.status = spy("st", {"provider": "codegraph", "ok": True, "fresh": True, "complete": True})
+        codegraph.affected = spy("aff", {"provider": "codegraph", "ok": True, "fresh": True, "complete": True,
+                                         "covered_files": ["ui/x.js"], "uncovered_files": [], "callers": [], "tests": []})
+        codegraph.impact = spy("imp", {"ok": True, "provider": "codegraph"})
+        codegraph.ensure_worktree_index = spy("ens", {"ok": False, "synced": True, "provider": "codegraph", "degraded_reason": "status 偶发超时"})
+        sig, meta = impact_chains._query_graph_signals(GC_ROOT, GC_ROOT, "origin/main", files, gcfg)
+        assert "aff" in calls_seen and "imp" in calls_seen, calls_seen   # synced=True 仅 status 挂了：照常查 affected/impact
+        assert meta.get("provider") == "codegraph" or meta.get("fresh") is True, meta
+        calls_seen.clear()
+        why = "未建库"
+        codegraph.ensure_worktree_index = spy("ens", {"ok": False, "degraded_reason": why})
+        sig2, meta2 = impact_chains._query_graph_signals(GC_ROOT, GC_ROOT, "origin/main", files, gcfg)
+        assert calls_seen == ["st", "ens"] and sig2 == {} and meta2 == {"provider": "none", "fresh": False, "degraded_reason": why}, (calls_seen, sig2, meta2)   # 查 status 之后进 ens 早退：affected/impact 零调用
+    finally:
+        codegraph.status, codegraph.ensure_worktree_index, codegraph.affected, codegraph.impact = real_status, real_ens, real_aff, real_imp
+    print("CGPATOK")
+finally:
+    codegraph.sync_root_index, codegraph._run = real_sync, real_run
+    shutil.rmtree(base, ignore_errors=True)
+PYCGP
+python3 "$T/cgpat.py" "$H" "$T" > "$T/cgpat.out" 2>&1; cgpat_rc=$?
+grep -qx CGPATOK "$T/cgpat.out"; r=$?
+[ "$r" = 0 ] || { echo "--CGP 巡检周期同步 CodeGraph rc=$cgpat_rc--"; tail -8 "$T/cgpat.out"; }
+ok "CGP 巡检周期同步主仓 CodeGraph（返工）：已有 .codegraph/ 的普通仓库与 .git 文件仓库（worktree / --separate-git-dir）都增量 sync 并写冷却时间戳、FAC_PATROL_CG_SYNC_S=0 关；无索引/半截空壳绝不调 init（0 次 init、不生成 .partial）；root.lock 被占 3 秒时 <1.0 秒返回 None 且不写 state.codegraph_sync；同步失败只记一行不告警、异常不挡巡检；impact_chains ens ok=False+synced=True 仍调 affected、否则早退留原始原因" "$r"

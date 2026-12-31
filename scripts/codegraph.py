@@ -2,7 +2,7 @@
 # Input:  项目根/工作树、改动基线、符号或文件目标；本机 codegraph/spannercg CLI 与 FAC_CODEGRAPH* 环境。
 # Output: 统一信封 Schema v1 的字典/JSON；索引快照与受影响面缓存只写 _tmp/factory/cg-cache/ 和 worktree info/exclude。
 # Pos:    v0.15 图谱 Provider 核心（.factory/plan/codegraph-0.15.md）；纯标准库、只扩面不减法，Wave 2 由 impact/flow/repo-check/fac/pump 接入。
-import argparse, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, errno, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 import impact as impact_rules
 import placing
 
@@ -438,16 +438,42 @@ def _write_exclude(wt, timeout_s, env):
         try: _atomic_write(p, ("\n".join(lines) + "\n").encode("utf-8"))
         except OSError as e: return "写 info/exclude 失败：{}".format(e)
     return ""
+_LOCK_BUSY_ERRNOS = (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES)
 class _lock:
-    def __init__(self, root): self.path = os.path.join(root, CACHE_DIR, "root.lock")
+    """root 级索引锁（_tmp/factory/cg-cache/root.lock）。nonblocking=True 用 LOCK_NB：拿不到立刻关句柄抛 BlockingIOError（或同义 errno 的 OSError），
+    不阻塞调用方（调度室主循环里的巡检就靠这个不被别的进程的长 init 卡死）。缺省仍阻塞，老调用方口径不变。"""
+    def __init__(self, root, nonblocking=False):
+        self.path = os.path.join(root, CACHE_DIR, "root.lock"); self.nonblocking = nonblocking
     def __enter__(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        self.f = open(self.path, "a+b"); fcntl.flock(self.f.fileno(), fcntl.LOCK_EX)
+        self.f = open(self.path, "a+b")
+        try:
+            fcntl.flock(self.f.fileno(), fcntl.LOCK_EX | (fcntl.LOCK_NB if self.nonblocking else 0))
+        except OSError as e:
+            self.f.close()
+            if self.nonblocking and (isinstance(e, BlockingIOError) or e.errno in _LOCK_BUSY_ERRNOS):
+                raise BlockingIOError(e.errno, e.strerror or "lock busy", self.path)
+            raise
         return self.f
     def __exit__(self, *_):
         fcntl.flock(self.f.fileno(), fcntl.LOCK_UN); self.f.close()
 
-def ensure_worktree_index(root, wt, *, timeout_s=5.0, init_timeout_s=None, auto_init=False, force_init=False, env=None):
+# sync 退非 0 时认输出：说“没初始化”的才算半截空壳 .codegraph/（init 中途被杀留下的），可以补一次 init 自愈；
+# “库被锁”是别的进程正在用索引，属正常并发，绝不当损坏、不重建。两类都在才算锁（拿不准不动索引）。
+_UNINIT_RE = re.compile(r"\b(?:not\s+(?:been\s+)?initiali[sz]ed|uninitiali[sz]ed|no\s+index|(?:index|no\s+index)\s+not\s+found|missing\s+index)\b", re.I)
+_LOCK_RE = re.compile(r"database\s+(?:is\s+)?locked|SQLITE_BUSY|could\s+not\s+acquire\s+(?:the\s+)?[\w\s]{0,20}?lock", re.I)
+def _sync_failure_kind(rc, out, err):
+    text = " ".join(x.decode("utf-8", "replace") for x in (out, err))
+    if _LOCK_RE.search(text): return "lock"
+    return "uninit" if _UNINIT_RE.search(text) else ""
+def _lock_busy_envelope(provider, start, tier):
+    return _envelope(provider, start, ok=True, fresh=False, complete=False, degraded_reason="主仓索引锁正被别的进程占用，本拍跳过",
+                     synced=False, skipped=True, lock_busy=True, tier=tier)
+def ensure_worktree_index(root, wt, *, timeout_s=5.0, init_timeout_s=None, auto_init=False, force_init=False, self_heal=False, nonblocking=False, env=None):
+    """主仓与 worktree 的 codegraph 索引就绪（锁内 init/copy/sync）。self_heal=True 时主仓路径多一步：.codegraph/ 在、sync 却报没初始化
+    （半截空壳）且本机允许自动建库，就补跑一次 init -y --local-only . 再 sync 一次；database is locked 不触发 init，照常降级。
+    nonblocking=True 时拿不到 root 锁（别的进程正在长 init/sync）立刻返回 skipped=True、lock_busy=True 的跳过信封（ok=True、synced=False），
+    不等着卡住调用方；缺省仍阻塞等锁。"""
     start, root, wt = time.monotonic(), os.path.abspath(root), os.path.abspath(wt or root)
     prof, provider, exe, _name = _backend(root, env)
     if prof["mode"] == "off": return _degraded(start, "FAC_CODEGRAPH=off")
@@ -461,35 +487,65 @@ def ensure_worktree_index(root, wt, *, timeout_s=5.0, init_timeout_s=None, auto_
     first_build = root_missing and can_init
     if not same and root_missing:
         if not can_init: return _degraded(start, "root/.codegraph 不存在，且未允许自动初始化", target)
-        first = ensure_worktree_index(root, root, timeout_s=timeout_s, init_timeout_s=init_timeout_s, auto_init=auto_init, force_init=force_init, env=env)
+        first = ensure_worktree_index(root, root, timeout_s=timeout_s, init_timeout_s=init_timeout_s, auto_init=auto_init, force_init=force_init, nonblocking=nonblocking, env=env)
         if not first.get("ok"): return first
     if same and root_missing and not can_init: return _degraded(start, ".codegraph 不存在，且未允许自动初始化", target)
-    copied, init_why = False, ""
+    # 自愈要能建库才做：调用方明说可以（force_init / auto_init），或 self_heal 且本机该不该自动建库问 should_auto_init；查不出按拦，不自愈
+    can_heal = can_init or (self_heal and prof["tier"] in (1, 2) and should_auto_init(root, env))
+    copied, init_why, healed, ran_init, init_ok, tail = False, "", False, False, False, ""
     eff_init_tmo = _positive_float(init_timeout_s) if init_timeout_s is not None else _positive_float(_machine_cfg("FAC_CODEGRAPH_INIT_TIMEOUT_S", env))
     if eff_init_tmo is None:
         eff_init_tmo = max(300.0, float(timeout_s or 0))
+    lk = _lock(root, nonblocking=nonblocking)
     try:
-        with _lock(root):
-            err = _write_exclude(root if same else wt, timeout_s, env)
-            if err: return _degraded(start, err, target)
-            if same and root_missing and can_init:
-                irc, _iout, ierr = _run([exe, "init", "-y", "--local-only", "."], root, eff_init_tmo, env)
-                if irc != 0: init_why = "codegraph init 失败/超时：" + placing.safe_text(ierr.decode("utf-8", "replace"), keep_newlines=False)[:240]
-            if not same:
-                shutil.copytree(root_idx, os.path.join(wt, ".codegraph"), symlinks=True, dirs_exist_ok=True)
-                copied = True
-            rc, _out, errb = _run([exe, "sync"], root if same else wt, eff_init_tmo if first_build else timeout_s, env)
+        lk.__enter__()
+    except OSError as e:
+        if nonblocking and (isinstance(e, BlockingIOError) or e.errno in _LOCK_BUSY_ERRNOS):
+            return _lock_busy_envelope(provider, start, prof["tier"])
+        return _degraded(start, "准备 worktree 索引失败：{}".format(e), target)
+    try:
+        err = _write_exclude(root if same else wt, timeout_s, env)
+        if err: return _degraded(start, err, target)
+        if same and root_missing and can_init:
+            irc, _iout, ierr = _run([exe, "init", "-y", "--local-only", "."], root, eff_init_tmo, env)
+            ran_init, init_ok = True, irc == 0
+            if irc != 0: init_why = "codegraph init 失败/超时：" + placing.safe_text(ierr.decode("utf-8", "replace"), keep_newlines=False)[:240]
+        if not same:
+            shutil.copytree(root_idx, os.path.join(wt, ".codegraph"), symlinks=True, dirs_exist_ok=True)
+            copied = True
+        rc, _out, errb = _run([exe, "sync"], root if same else wt, eff_init_tmo if first_build else timeout_s, env)
+        kind = _sync_failure_kind(rc, _out, errb) if (same and rc != 0) else ""
+        if kind == "lock":
+            tail = "；索引正被别的进程占用（database is locked 属正常并发，不算损坏、不重建）"
+        elif kind == "uninit":
+            if can_heal and not ran_init:   # 刚才首次建库没成才不再补：同一次里不跑两遍 init
+                hirc, _hout, herr = _run([exe, "init", "-y", "--local-only", "."], root, eff_init_tmo, env)
+                if hirc != 0:
+                    tail = "；.codegraph/ 是半截空壳（索引未初始化），补跑 init 自愈失败：" + placing.safe_text(herr.decode("utf-8", "replace"), keep_newlines=False)[:160]
+                else:
+                    rc, _out, errb = _run([exe, "sync"], root, timeout_s, env)
+                    healed = rc == 0
+                    if not healed: tail = "；.codegraph/ 是半截空壳（索引未初始化），补跑 init 后重试 sync 仍失败"
+            else:
+                tail = (("；.codegraph/ 仍报索引未初始化（刚才 init 已退 0，没再补跑）" if init_ok else
+                         "；.codegraph/ 是半截空壳（索引未初始化），刚才的 init 没成，没再补跑") if ran_init else
+                        "；.codegraph/ 是半截空壳（索引未初始化），未允许自动建库，没自愈")
     except (OSError, shutil.Error) as e: return _degraded(start, "准备 worktree 索引失败：{}".format(e), target)
-    if rc != 0: return _degraded(start, "codegraph sync 失败/超时：{}".format(placing.safe_text(errb.decode("utf-8", "replace"), keep_newlines=False)[:240]), target)
+    finally:
+        lk.__exit__(None, None, None)
+    if rc != 0: return _degraded(start, "codegraph sync 失败/超时：{}{}".format(placing.safe_text(errb.decode("utf-8", "replace"), keep_newlines=False)[:240], tail), target)
     r = status(root, wt, timeout_s=timeout_s, env=env)
     r["synced"], r["copied_snapshot"], r["auto_initialized"] = True, copied, bool(can_init)
+    if healed: r["self_healed"] = True   # 这次 sync 是补 init 才过的：结果照常 ok，多带一个键给调用方记一笔
     if init_why: r["init_error"] = init_why   # init 没成、后面 sync 却过了：成败口径不变（老调用方照旧），原因带回去给调用方自己定
     r["elapsed_ms"] = int((time.monotonic() - start) * 1000)
     return r
-def sync_root_index(root, *, timeout_s=15.0, init_timeout_s=None, allow_global_auto_init=True, env=None):
+def sync_root_index(root, *, timeout_s=15.0, init_timeout_s=None, allow_global_auto_init=True, nonblocking=False, env=None):
     """主仓非阻断增量同步（fac land / fac patrol 用）：已有 .codegraph/ 就在锁内 codegraph sync 并补 info/exclude；没有时只在本机全局授权
-    （或项目明写开）且画像 Tier 1/2 才 init + sync，其余跳过。不成就回降级信封，不抛异常；跳过一律 ok=True、synced=False、skipped=True。
-    查不出该不该建库（allow_global_auto_init=False、没授权）按拦：不建。"""
+    （或项目明写开）且画像 Tier 1/2 才 init + sync，其余跳过。已有的 .codegraph/ 是半截空壳（init 中途被杀，sync 报没初始化）时同样只在
+    该不该自动建库成立才补一次 init 再 sync 自愈；database is locked 不重跑 init、直接降级。
+    不成就回降级信封，不抛异常；跳过一律 ok=True、synced=False、skipped=True。
+    查不出该不该建库（allow_global_auto_init=False、没授权）按拦：不建、也不自愈。"""
     start, root = time.monotonic(), os.path.abspath(root)
     prof = profile_project(root, env)
     def skip(reason):
@@ -498,13 +554,16 @@ def sync_root_index(root, *, timeout_s=15.0, init_timeout_s=None, allow_global_a
         why = prof["degraded_reason"] or prof["hint"] or "主仓索引只由 codegraph 提供；当前推荐 {}".format(prof["provider"])
         return skip(why + "；主仓索引未同步")
     if os.path.isdir(os.path.join(root, ".codegraph")):
-        r = ensure_worktree_index(root, root, timeout_s=timeout_s, init_timeout_s=init_timeout_s, auto_init=False, env=env)
+        r = ensure_worktree_index(root, root, timeout_s=timeout_s, init_timeout_s=init_timeout_s, auto_init=False, self_heal=bool(allow_global_auto_init), nonblocking=nonblocking, env=env)
     elif allow_global_auto_init and prof["tier"] in (1, 2) and should_auto_init(root, env):
-        r = ensure_worktree_index(root, root, timeout_s=timeout_s, init_timeout_s=init_timeout_s, auto_init=True, env=env)
+        r = ensure_worktree_index(root, root, timeout_s=timeout_s, init_timeout_s=init_timeout_s, auto_init=True, self_heal=True, nonblocking=nonblocking, env=env)
     else:
         return skip("root/.codegraph 不存在，且未允许自动初始化；主仓索引未同步")
     out = dict(r)
-    out["synced"], out["skipped"] = r.get("synced") is True, False
+    if r.get("skipped") is True:   # 锁被别人占着跳过：不许被下面覆盖成 skipped=False / synced=True 的假成功
+        out["skipped"], out["synced"] = True, False
+    else:
+        out["synced"], out["skipped"] = r.get("synced") is True, False
     if r.get("init_error"):
         out.update({"ok": False, "provider": "none", "fresh": False, "complete": False, "synced": False, "degraded_reason": r["init_error"]})
     return out
