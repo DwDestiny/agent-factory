@@ -2,7 +2,10 @@
 # agent-factory 项目入队硬检查（.factory/brief-check.sh）
 # 拦截本仓历史高频返工项：判据缺箭头、判据依赖“作者报告”、判据用远端无分支的 origin/<branch> 两点 diff、改主桶文稿未写 gates_hard 复验、
 # 判据里 --only 引用了不存在的自检节名（新35）；判据节别名、→ 两侧空格容错与空判据拦截与 scripts/forms.py 同口径（新18/41/45）；
-# 判据调本仓脚本的样子和真实 CLI 对不上（新92）；时限不够跑点名的长自检节（新78）；发版活正文点名不存在的仓内路径（新68）；主桶余量不足只提醒不拦（新26）。
+# 判据调本仓脚本的样子和真实 CLI 对不上（新92）；时限不够跑点名的长自检节（新78）；发版活正文点名不存在的仓内路径（新68）；主桶余量不足只提醒不拦（新26）；
+# 发版/体验文档活正文引用的提交（「提交 <sha>」「commit(s) <sha> [<sha>…]」不分大小写、链接 /commit/<sha>）不在目标工作树 HEAD 祖先链里（新115）；主桶余量 < 500 B 提醒先做零信息损失精简（新113）；
+# 新68/新115 的围栏只跳过程序/命令代码块（sh/bash/python/json…），CHANGELOG 草稿放进 markdown/无语言围栏照查；
+# 新68/新115/新113 看正文和地盘、不看判据，任务书没有判据节也照查；地盘点名自检节脚本提醒实测校准估时（新97）。
 set -eu
 brief="${1:-}"
 role="${3:-${FAC_ROLE:-}}"
@@ -22,6 +25,7 @@ python3 - "$brief" "$proj_root" <<'PY'
 import difflib, fnmatch, os, re, subprocess, sys
 
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+root = sys.argv[2]   # 项目根：判据里的路径/节名核验、发版活的提交祖先链核验、主桶余量统计都用它
 errs = []
 warns = []
 
@@ -59,6 +63,7 @@ def _territory_buckets(territory):
 # 解析头部 地盘：
 territory = ""
 limit_min = None   # 头部 时限：<N> 分钟（新78 用）
+named_tree = ""    # 头部 工作树：<路径>（新115 用：引用的提交在这棵树里核）
 for line in text.splitlines():
     s = line.strip()
     if not s:
@@ -68,6 +73,8 @@ for line in text.splitlines():
         limit_min = float(mlim.group(1))
     if s.startswith("地盘：") or s.startswith("地盘:"):
         territory = s.split("：", 1)[-1] if "：" in s else s.split(":", 1)[-1]
+    if s.startswith("工作树：") or s.startswith("工作树:"):
+        named_tree = (s.split("：", 1)[-1] if "：" in s else s.split(":", 1)[-1]).strip().strip("\"'` ")
 
 # 切出判据节：与 forms.py 同口径（## 判据 / 完成判据 / 验收判据 / 完成/验收判据，以及
 # ## 验收标准 / ## 完成标准 / ## 交付标准，带括号/冒号/说明后缀都认；到下一个 ^## 标题为止；跳过围栏代码块）。
@@ -80,13 +87,20 @@ VALID_KINDS = {"测试", "接口", "界面", "实机", "人看"}
 lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 sections = []
 st = {"in": False, "fence": False, "title": "", "line": 0, "valid": 0, "err0": 0, "lines": []}
-fence_of = []   # 每一行是不是在围栏代码块里
+code_fenced = []   # 每一行是不是在程序/命令代码块里（开栏语言标签在 CODE_LANGS 白名单里，不分大小写）。发版活 新68/新115 只跳这种：
+                   # markdown/md/txt/text、无语言标签、不认识的标签一律当正文照查（返工 F1：CHANGELOG 草稿常放进 markdown 或无语言围栏，以前整块跳过放行；查不出算拦）
+CODE_LANGS = {"sh", "bash", "zsh", "shell", "console", "python", "py", "js", "javascript", "ts", "typescript", "json", "yaml", "yml",
+              "toml", "go", "rust", "sql", "diff", "patch", "c", "cpp", "java", "ruby", "php", "makefile", "dockerfile"}
+_open_lang = ""
 for _l in lines:
     if FENCE_RE.match(_l):
-        fence_of.append(True)
+        if not st["fence"]:   # 开栏行：语言标签是围栏符后面第一个词
+            _mf = re.match(r"^[ \t]*(?:```+|~~~+)[ \t]*([^\s`]+)", _l)
+            _open_lang = _mf.group(1).lower() if _mf else ""
+        code_fenced.append(_open_lang in CODE_LANGS)
         st["fence"] = not st["fence"]
         continue
-    fence_of.append(st["fence"])
+    code_fenced.append(st["fence"] and _open_lang in CODE_LANGS)
 st["fence"] = False
 def close_section():
     if not st["in"]:
@@ -139,6 +153,57 @@ for lineno, line in enumerate(lines, 1):
         errs.append("判据行写法不合规（须用「→」分隔；`->` 不算）：{}".format(s[:90]))
 close_section()
 crit_body = "\n".join(sections)
+# 新56：判据里显式引用的本仓 scripts/、.agents/skills/、references/ 具体文件路径必须真实存在
+# （不限扩展名，无扩展名脚本也查；./ 前缀规范化后同查；目录、通配符/花括号路径跳过）；
+# 作者活本轮要新建的文件可以用 地盘： 声明豁免（支持目录前缀与 fnmatch 通配，含 /*、/**）。
+# 只认裸仓内相对路径；_tmp/、/tmp/ 等示例里的同形路径因前面带 / 不匹配。查不出时按拦截类缺省算拦。
+def check_paths(body, path_re, lead):
+    territory_tokens = []
+    for tok in re.split(r"\s+", territory.strip()):
+        tok = tok.strip("\"'`“”‘’（）()[]<>，,、;；")
+        if tok:
+            territory_tokens.append(tok)
+    def _strip_dot_slash(p):
+        while p.startswith("./"):
+            p = p[2:]
+        return p
+    def in_territory(path):
+        path = _strip_dot_slash(path)
+        for tok in territory_tokens:
+            t = _strip_dot_slash(tok)
+            base = t.rstrip("/")
+            if base.endswith("/**"):
+                base = base[:-3].rstrip("/")
+            elif base.endswith("/*"):
+                base = base[:-2].rstrip("/")
+            if base and (path == base or path.startswith(base + "/")):
+                return True
+            if t and fnmatch.fnmatchcase(path, t.rstrip("/") or t):
+                return True
+        return False
+    missing_paths = []
+    seen_paths = set()
+    for match in path_re.finditer(body):
+        raw = match.group(1)
+        if any(c in raw for c in "*?["):
+            continue
+        end = match.end()
+        if end < len(body) and body[end] in "*?[{":
+            continue
+        rel = _strip_dot_slash(raw).rstrip(".,;:")
+        if not rel or rel.endswith("/"):
+            continue
+        if rel in seen_paths:
+            continue
+        seen_paths.add(rel)
+        full = os.path.join(root, *rel.split("/"))
+        if os.path.isdir(full) or os.path.isfile(full) or in_territory(rel):
+            continue
+        missing_paths.append(rel)
+    if missing_paths:
+        errs.append(lead + "：{}；改成真实存在的路径。本轮要新建它，必须把该文件或所在目录写进 地盘：".format("、".join(missing_paths)))
+path_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts|\.agents/skills|references)/[A-Za-z0-9_./*?\[\]-]+)")
+
 if crit_body:
     if "作者报告" in crit_body:
         errs.append("判据中不得以「作者报告」为验收入口：请改成直接跑命令或查代码/证据")
@@ -149,7 +214,6 @@ if crit_body:
         if "gates_hard" not in crit_body and "gates_hard" not in text:
             errs.append("地盘触及主桶文字（SKILL.md / references/ / assets/templates/）：请在判据里明确跑 `--only gates_hard` 核对 38,000 字节预算")
     # 新35：判据里 selfcheck --only <节名/编号> 必须是真实分片表里的节（作者活与返工活都走这里）
-    root = sys.argv[2]
     common = os.path.join(root, "scripts", "selfcheck", "common.sh")
     table = ""
     if os.path.isfile(common):
@@ -282,77 +346,8 @@ if crit_body:
                 msg = "判据点名的自检节 %s 分片表估时 %d 秒（>=240）：先单跑新用例，整节只跑 1 遍；仍超预算就考虑拆片" % (sec["name"], sec["est"])
                 if msg not in warns:
                     warns.append(msg)
-    # 新56：判据里显式引用的本仓 scripts/、.agents/skills/、references/ 具体文件路径必须真实存在
-    # （不限扩展名，无扩展名脚本也查；./ 前缀规范化后同查；目录、通配符/花括号路径跳过）；
-    # 作者活本轮要新建的文件可以用 地盘： 声明豁免（支持目录前缀与 fnmatch 通配，含 /*、/**）。
-    # 只认裸仓内相对路径；_tmp/、/tmp/ 等示例里的同形路径因前面带 / 不匹配。查不出时按拦截类缺省算拦。
-    def check_paths(body, path_re, lead):
-        territory_tokens = []
-        for tok in re.split(r"\s+", territory.strip()):
-            tok = tok.strip("\"'`“”‘’（）()[]<>，,、;；")
-            if tok:
-                territory_tokens.append(tok)
-        def _strip_dot_slash(p):
-            while p.startswith("./"):
-                p = p[2:]
-            return p
-        def in_territory(path):
-            path = _strip_dot_slash(path)
-            for tok in territory_tokens:
-                t = _strip_dot_slash(tok)
-                base = t.rstrip("/")
-                if base.endswith("/**"):
-                    base = base[:-3].rstrip("/")
-                elif base.endswith("/*"):
-                    base = base[:-2].rstrip("/")
-                if base and (path == base or path.startswith(base + "/")):
-                    return True
-                if t and fnmatch.fnmatchcase(path, t.rstrip("/") or t):
-                    return True
-            return False
-        missing_paths = []
-        seen_paths = set()
-        for match in path_re.finditer(body):
-            raw = match.group(1)
-            if any(c in raw for c in "*?["):
-                continue
-            end = match.end()
-            if end < len(body) and body[end] in "*?[{":
-                continue
-            rel = _strip_dot_slash(raw).rstrip(".,;:")
-            if not rel or rel.endswith("/"):
-                continue
-            if rel in seen_paths:
-                continue
-            seen_paths.add(rel)
-            full = os.path.join(root, *rel.split("/"))
-            if os.path.isdir(full) or os.path.isfile(full) or in_territory(rel):
-                continue
-            missing_paths.append(rel)
-        if missing_paths:
-            errs.append(lead + "：{}；改成真实存在的路径。本轮要新建它，必须把该文件或所在目录写进 地盘：".format("、".join(missing_paths)))
-    path_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts|\.agents/skills|references)/[A-Za-z0-9_./*?\[\]-]+)")
+    # 新56：判据里显式引用的本仓路径必须真实存在（check_paths 与下面发版活 新68 共用，定义在外层）
     check_paths(crit_body, path_re, "判据引用的仓库路径不存在")
-    # 新68：发版/文档活（地盘含 CHANGELOG.md）正文反引号里点名的 scripts/<名>.sh|py、.agents/skills/… 文件必须真在仓里（或在 地盘： 里）。
-    # 发版说明写了不存在的脚本名，多半是切片没合进来就先写了说明。只看反引号里的，散文里提到的不管。
-    if "CHANGELOG.md" in territory:
-        prose = "\n".join(l for l, fenced in zip(lines, fence_of) if not fenced and l.strip() not in ("```", "~~~"))
-        spans = "\n".join(m.group(1) for m in re.finditer(r"`([^`\n]+)`", prose))
-        ghost_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts/[A-Za-z0-9_/*?\[\]-]+\.(?:sh|py)|\.agents/skills/[A-Za-z0-9_./*?\[\]-]+))")
-        check_paths(spans, ghost_re, "发版活正文（反引号里）点名的仓库路径不存在")
-    # 新26：地盘动主桶而主桶余量不足 500 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据
-    touches_main, _touches_plan = _territory_buckets(territory)
-    if touches_main:
-        bskip = re.compile(r"/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$")
-        bfiles = []
-        for sub in ("references", "assets/templates"):
-            for dp, _dirs, fns in os.walk(os.path.join(root, sub)):
-                bfiles += [os.path.join(dp, fn) for fn in fns if fn.endswith(".md")]
-        bfiles = [x for x in bfiles if not bskip.search("/" + os.path.relpath(x, root).replace(os.sep, "/"))] + [os.path.join(root, "SKILL.md")]
-        total = sum(os.path.getsize(x) for x in bfiles if os.path.isfile(x))
-        left = 38000 - total
-        if left < 500:
-            warns.append("主桶文字（SKILL.md + references/ + assets/templates/）现在 %d / 38000 字节，只剩 %d B，这份任务书的地盘又动了它：先删后加、别调额度，改完跑 --only gates_hard" % (total, max(0, left)))
     # 新26（plan 桶）：地盘动 plan 桶而 plan 桶余量不足 500 B：只提醒不拦。算法和 text.sh 同一份数据
     _touches_main, touches_plan = _territory_buckets(territory)
     if touches_plan:
@@ -431,6 +426,79 @@ if crit_body:
             msg = "时限 %g 分钟不够跑判据点名的自检节 %s（分片表估时 %d 秒，至少留 2 倍 ≈ %d 分钟）：放宽 时限：，或把这条换成只跑相关方法/单测（不整节跑）" % (limit_min, sec["name"], sec["est"], need)
             if msg not in errs:
                 errs.append(msg)
+# 新68：发版/文档活（地盘含 CHANGELOG.md）正文反引号里点名的 scripts/<名>.sh|py、.agents/skills/… 文件必须真在仓里（或在 地盘： 里）。
+# 发版说明写了不存在的脚本名，多半是切片没合进来就先写了说明。只看反引号里的，散文里提到的不管。
+# 围栏只跳过程序/命令代码块（CODE_LANGS）；CHANGELOG 草稿放进 markdown/无语言围栏照查，与 新115 同口径。
+if "CHANGELOG.md" in territory:
+    prose = "\n".join(l for l, fenced in zip(lines, code_fenced) if not fenced and l.strip() not in ("```", "~~~"))
+    spans = "\n".join(m.group(1) for m in re.finditer(r"`([^`\n]+)`", prose))
+    ghost_re = re.compile(r"(?<![A-Za-z0-9_./-])((?:\./)?(?:scripts/[A-Za-z0-9_/*?\[\]-]+\.(?:sh|py)|\.agents/skills/[A-Za-z0-9_./*?\[\]-]+))")
+    check_paths(spans, ghost_re, "发版活正文（反引号里）点名的仓库路径不存在")
+# 新68 这条看的也是正文不是判据：任务书没有判据节也照查（以前同样包在 if crit_body: 里）。
+# 新115：发版/体验文档活（地盘含 CHANGELOG.md 或 .factory/trial/）正文（围栏代码块外）写了「提交 <sha>」「commit <sha>」或链接 /commit/<sha>：
+# 引用的提交必须在目标工作树的 HEAD 祖先链里，任一不在就硬拦——文档写「已修」而分支里还没合进那次提交，多半是切片没合就先写了说明。
+# 这条看的是正文不是判据：任务书没有判据节也照查（以前包在 if crit_body: 里，没判据节就整段绕过）。
+# 目标工作树和 pump._brief_tree_root 同口径：头部 工作树： 点名的树（相对项目根或绝对路径）在且有 .git 就用它，没点名或树不在看当前仓库根。
+# 查不出算拦（拦截类缺省）：提交不存在、不是 git 仓库、git 起不来都退非 0，回执里写明是哪一种。
+if "CHANGELOG.md" in territory or ".factory/trial" in territory:
+    tree = root
+    p = named_tree if os.path.isabs(named_tree) else os.path.join(root, named_tree)
+    if named_tree and os.path.exists(os.path.join(p, ".git")):
+        tree = os.path.realpath(p)
+    prose = "\n".join(l for l, fenced in zip(lines, code_fenced) if not fenced)
+    # 提交号紧跟在 提交/commit(s)、链接 /commit/<sha> 后面（不分大小写，中间只隔冒号、空白、反引号或 /）；后面还可以用空白、逗号、顿号、and/&、
+    # 反引号连着写更多提交号，逐个核；遇到别的文本就停，没有前缀的裸词不碰（返工 F2）
+    sha_re = re.compile(r"(?:提交|commits?)[：:\s`/]*", re.IGNORECASE)
+    one_re = re.compile(r"[0-9a-fA-F]{7,40}(?![0-9a-fA-F])")
+    sep_re = re.compile(r"(?:[\s,，、&`]|\band\b)+", re.IGNORECASE)
+    shas = []
+    for m in sha_re.finditer(prose):
+        i = m.end()
+        while True:
+            ms = one_re.match(prose, i)
+            if not ms:
+                break
+            if ms.group(0).lower() not in shas:
+                shas.append(ms.group(0).lower())
+            mg = sep_re.match(prose, ms.end())
+            if not mg:
+                break
+            i = mg.end()
+    bad = []
+    for sha in shas:
+        try:
+            pr = subprocess.run(["git", "-C", tree, "merge-base", "--is-ancestor", sha, "HEAD"],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10)
+            rc, err = pr.returncode, (pr.stderr or "").strip()
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
+            rc, err = 128, str(e)
+        if rc == 0:
+            continue
+        if rc == 1:
+            why = "不在 HEAD 祖先链里（还没合入）"
+        elif "Not a valid object name" in err or "Not a valid commit name" in err or "bad revision" in err or "unknown revision" in err:
+            why = "这个仓库里没有这个提交"
+        else:
+            why = "核验没跑成（%s）" % ((err.splitlines() or ["git 退 %d" % rc])[-1][:160])
+        bad.append("%s：%s" % (sha, why))
+    if bad:
+        errs.append("发版/体验文档活正文引用的提交在目标工作树 {} 里核不过（git merge-base --is-ancestor <提交> HEAD）：{}。"
+                    "先合入依赖提交或变基到含该提交的基线再入队；判据里加一条 git merge-base --is-ancestor <提交> HEAD 核验".format(tree, "；".join(bad)))
+# 新26/新113：地盘动主桶而主桶余量不足 500 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据。
+# 新113：回执写明当前字节数与余量，先做零信息损失精简或把示例挪到 assets/examples/，别靠调额度
+# 这条看的是地盘不是判据：任务书没有判据节也照查（以前包在 if crit_body: 里，没判据节就不提醒）。
+touches_main, _touches_plan = _territory_buckets(territory)
+if touches_main:
+    bskip = re.compile(r"/(references|assets/templates)/plan/|/references/trial\.md$|/references/issue\.md$|/references/visibility-checklist\.md$|/assets/templates/trial\.md$|/assets/templates/brief-trial\.md$")
+    bfiles = []
+    for sub in ("references", "assets/templates"):
+        for dp, _dirs, fns in os.walk(os.path.join(root, sub)):
+            bfiles += [os.path.join(dp, fn) for fn in fns if fn.endswith(".md")]
+    bfiles = [x for x in bfiles if not bskip.search("/" + os.path.relpath(x, root).replace(os.sep, "/"))] + [os.path.join(root, "SKILL.md")]
+    total = sum(os.path.getsize(x) for x in bfiles if os.path.isfile(x))
+    left = 38000 - total
+    if left < 500:
+        warns.append("主桶文字（SKILL.md + references/ + assets/templates/）现在 %d / 38000 字节，只剩 %d B（不足 500 B），这份任务书的地盘又动了它：先做零信息损失精简（先删后加），或把示例挪到 assets/examples/；别调额度，改完跑 --only gates_hard" % (total, max(0, left)))
 # 新96：地盘触及写共享目录的核心脚本，正文却没写消费方/兼容口径；或明确要在 queue/cooldown 落非标准旁支文件却没写扫描方/排除口径——只提醒不拦
 shared_writers = ("scripts/pump.py", "scripts/quota.py", "scripts/fulltest.py", "scripts/engines/", "scripts/proto_store.py")
 def territory_tokens():
@@ -471,6 +539,20 @@ def nonstandard_side_files():
 side_files = nonstandard_side_files()
 if side_files and not any(w in text for w in scan_words):
     warns.append("正文要在共享目录新增非标准旁支文件 %s：先写清谁还扫/扫描方、哪些要排除和兼容口径（巡园新96）" % "、".join(side_files[:3]))
+# 新97：地盘点名自检节脚本（scripts/selfcheck/*.sh；分片表件 common.sh、partition.py 不算）：只提醒不拦——
+# 新节或扩写先实测耗时，再同步校准 common.sh 分片表估时；验收按估时留预算，估时偏低整节会超时、A1 白跑
+sc_secs = []
+for tok in territory_tokens():
+    while tok.startswith("./"):
+        tok = tok[2:]
+    rest = tok[len("scripts/selfcheck/"):] if tok.startswith("scripts/selfcheck/") else ("" if tok == "scripts/selfcheck" else None)
+    if rest is None or rest == "common.sh" or rest == "partition.py" or ("/" in rest and "*" not in rest):
+        continue
+    if rest == "" or rest.endswith(".sh") or "*" in rest:
+        if tok not in sc_secs:
+            sc_secs.append(tok)
+if sc_secs:
+    warns.append("地盘点名了自检节脚本 %s：新增或扩写自检节先实测耗时，再同步校准 scripts/selfcheck/common.sh 分片表估时，免得验收 A1 按偏低估时留预算、整节跑到超时" % "、".join(sc_secs[:4]))
 # 新92：拆活硬闸行数上限以 scripts/flow.py 的 DEFAULT_SPLIT_MAX_LINES 为准；正文写旧值（常见 ≤800 行/800 行上限）提醒对照真实常量
 split_max = 600
 try:

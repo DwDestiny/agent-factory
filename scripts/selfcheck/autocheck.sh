@@ -641,9 +641,9 @@ def test_ci_fail_markers():
     real = ["$ ./fac selfcheck --only autocheck"] + ["  过 前面第 {} 项".format(i) for i in range(9)] + [
         "-- ac ci_log --",
         "Traceback (most recent call last):",
-        '  File "/home/ubuntu/fac/scripts/selfcheck/aclib/run.py", line 1169, in <module>',
+        '  File "/workspace/demo/scripts/selfcheck/aclib/run.py", line 1169, in <module>',
         '    {"ci_log": test_ci_log}[MODE]()',
-        '  File "/home/ubuntu/fac/scripts/selfcheck/aclib/run.py", line 46, in chk',
+        '  File "/workspace/demo/scripts/selfcheck/aclib/run.py", line 46, in chk',
         '    raise SystemExit("没过：" + msg)',
         "SystemExit: 没过：CI FAIL 应写 FAIL 结果：0 1",
     ]
