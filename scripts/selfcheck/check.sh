@@ -1192,6 +1192,25 @@ PYW102
 [ "$(cat "$T/p102rnd")" = "0 0" ]; r=$?
 [ "$r" = 0 ] || { echo "--p102rnd--"; cat "$T/p102rnd"; }
 ok "issue #102 包壳高熵串：固定种子 20 个随机全大写 8+8 包壳串 _secret_value 全部判为密钥无一漏放；带占位词的可读占位照旧认，双尖括号按多层不认" $r
+# v0.17 红队 T02：壳里夹了小写/数字高熵段、又带个占位词的包壳值（[[FAKE_API_KEY_<32 位 hex>]]、[[PLACEHOLDER_<随机串>]]、[[EXAMPLE_sk_live_…]]）
+# 以前因为 FAKE/PLACEHOLDER/EXAMPLE 是占位词直接放行；现在先查壳里有没有密钥段，命中就拦，可读的包壳占位照旧退 0
+# （负向核对：把 _secret_value 里 _wrap_carries_secret 那两行拿掉，头三条漏放、scan 退 0，红）
+mkdir -p "$T/p102t02"
+printf 'API_KEY = "[[FAKE_API_KEY_9f8e7d6c5b4a39281706f5e4d3c2b1a0]]"\nTOKEN = "[[PLACEHOLDER_Zx9Qp2Lm7Rt4Vw8Ks3Nc6Hf1Jd5Bg0]]"\nSECRET = "[[EXAMPLE_sk_live_9a8b7c6d5e4f3a2b1c0d]]"\n' > "$T/p102t02/leak.py"
+printf 'API_KEY = "<your-api-key>"\nTOKEN = "[[your_token_here]]"\nSECRET = "{{example_secret}}"\nKEY = "[[YOUR_API_KEY]]"\n' > "$T/p102t02/ok.py"
+python3 - "$H" > "$T/p102t02r" 2>&1 <<'PYT02'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import sanitize
+bad = ["[[FAKE_API_KEY_9f8e7d6c5b4a39281706f5e4d3c2b1a0]]", "[[PLACEHOLDER_Zx9Qp2Lm7Rt4Vw8Ks3Nc6Hf1Jd5Bg0]]", "[[EXAMPLE_sk_live_9a8b7c6d5e4f3a2b1c0d]]"]
+good = ["<your-api-key>", "[[your_token_here]]", "{{example_secret}}", "[[YOUR_API_KEY]]"]
+print(sum(sanitize._secret_value(v) is not True for v in bad), sum(sanitize._secret_value(v) is not False for v in good))
+PYT02
+python3 "$H/scripts/sanitize.py" scan --root "$T/p102t02" > "$T/p102t02o" 2> "$T/p102t02e"; t02rc=$?
+[ "$(cat "$T/p102t02r")" = "0 0" ] && [ "$t02rc" = 2 ] && has "$(cat "$T/p102t02e")" 'leak.py:1:' && has "$(cat "$T/p102t02e")" 'leak.py:2:' && has "$(cat "$T/p102t02e")" 'leak.py:3:' && ! has "$(cat "$T/p102t02e")" 'ok.py' && ! grep -qE '9f8e7d6c5b4a39281706f5e4d3c2b1a0|Zx9Qp2Lm7Rt4Vw8Ks3Nc6Hf1Jd5Bg0|9a8b7c6d5e4f3a2b1c0d' "$T/p102t02e"; r=$?
+[ "$r" = 0 ] || { echo "--p102t02 rc=$t02rc $(cat "$T/p102t02r")--"; cat "$T/p102t02e"; }
+rm -rf "$T/p102t02"
+ok "issue #102 包壳夹带密钥段（红队 T02）：[[FAKE_API_KEY_<hex>]]、[[PLACEHOLDER_<随机串>]]、[[EXAMPLE_sk_live_…]] _secret_value 判为密钥、scan 退 2 逐行报出且不回显原文，不再因壳里带占位词放行；<your-api-key>、[[your_token_here]]、{{example_secret}}、[[YOUR_API_KEY]] 照旧放行" "$r"
 
 WT102="$T/p102wt"; mkdir -p "$WT102"; git init -q -b main "$WT102"; git -C "$WT102" config user.name t; git -C "$WT102" config user.email t@e
 printf 'API_KEY = "aB9xK2mP7qR4zL8n"\n' > "$WT102/hit.py"

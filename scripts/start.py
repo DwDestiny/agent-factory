@@ -746,6 +746,16 @@ def repo_warns(root):
     return warns
 
 
+def _append_exclude(root, pattern):
+    """本地 info/exclude 只从 codegraph.append_exclude 写（落点先过软链/越界核验，核不过不建目录、不写盘）。
+    函数内才 import codegraph：模块导入时不加载图谱模块；导不进来也按拦处理，带回说明。"""
+    try:
+        import codegraph
+    except Exception as e:
+        return "codegraph 模块导入失败：%s" % e
+    return codegraph.append_exclude(root, pattern)
+
+
 def check_p1(root, readonly=False):
     ev, bad, todo = [], [], []
     warns = repo_warns(root)
@@ -755,23 +765,19 @@ def check_p1(root, readonly=False):
             ev.append("已自动跑 fac init（_tmp 忽略、快捷命令）")
     else:
         irc = 1
-    # _tmp 忽略（fac init 没写成也直接补到 .git/info/exclude）
+    # _tmp 忽略（fac init 没写成也经统一入口补到 info/exclude）：被拒就把原因如实记下，不谎称写过
     irc, _, _ = run(["git", "-C", root, "check-ignore", "-q", "_tmp/"], cwd=root)
+    refused = ""
     if irc != 0 and not readonly:
-        gi = os.path.join(root, ".git", "info", "exclude")
-        try:
-            os.makedirs(os.path.dirname(gi), exist_ok=True)
-            old = read_text(gi)
-            if not re.search(r"(^|\n)_tmp/?\s*(\n|$)", old):
-                with open(gi, "a", encoding="utf-8") as f:
-                    f.write("_tmp/\n")
+        refused = _append_exclude(root, "_tmp/")
+        if not refused:
             ev.append("已自动把 _tmp/ 写进 .git/info/exclude")
             irc, _, _ = run(["git", "-C", root, "check-ignore", "-q", "_tmp/"], cwd=root)
-        except OSError:
-            pass
     if irc == 0:
         ev.append("_tmp 已忽略")
     else:
+        if refused:
+            bad.append("自动把 _tmp/ 写进 .git/info/exclude 被拒：%s" % refused)
         lrc, lso, _ = run(["git", "-C", root, "ls-files", "--", "_tmp"], cwd=root)
         tracked = [x.strip() for x in (lso or "").splitlines() if x.strip()] if lrc == 0 else []
         if tracked:
@@ -780,19 +786,17 @@ def check_p1(root, readonly=False):
                         "_tmp`（保留本地文件，只取消 Git 追踪），再提交后重跑 `fac start`")
         else:
             bad.append("_tmp 没被忽略")
-            todo.append("把 _tmp/ 写进 .gitignore 或 .git/info/exclude")
+            todo.append("把 _tmp/ 写进 .gitignore" + ("" if refused else " 或 .git/info/exclude"))
     # 队列和泵的状态是本机运行态，不进 Git：不写进忽略，下面叫人敲的 git add .factory 会把它们一起提交
     if not readonly:
+        denied = []
         for d in (".factory/queue/", ".factory/pump/"):
             if run(["git", "-C", root, "check-ignore", "-q", d], cwd=root)[0] != 0:
-                gi = os.path.join(root, ".git", "info", "exclude")
-                try:
-                    os.makedirs(os.path.dirname(gi), exist_ok=True)
-                    old = read_text(gi)
-                    with open(gi, "a", encoding="utf-8") as f:
-                        f.write(("" if not old or old.endswith("\n") else "\n") + d + "\n")
-                except OSError:
-                    pass
+                err = _append_exclude(root, d)
+                if err: denied.append("%s（%s）" % (d, err))
+        if denied:
+            bad.append("自动写进 .git/info/exclude 被拒，%s 没被忽略" % "、".join(denied))
+            todo.append("把 .factory/queue/、.factory/pump/ 写进 .gitignore（本机运行态不进 Git）")
     # config 草稿
     cp = os.path.join(root, ".factory", "config")
     if (not readonly) and (not os.path.isfile(cp) or not read_text(cp).strip()):

@@ -10,7 +10,7 @@ Pos:    只搬相对路径、符号名、行号和 caller -> callee 方向，不
         简报不套 .factory/sanitize-allow：名单按项目里的路径认，临时文件不在项目里，套上去只会把整份放行。
         codegraph 只在 collect_graph_data 里延迟 import，缺失或出错都降级成 provider=none；配置与联调见 assets/examples/codegraph-setup.md。
 """
-import contextlib, os, re, subprocess, tempfile
+import contextlib, os, re, tempfile
 
 import placing, sanitize
 
@@ -198,21 +198,20 @@ def _ref_path(wt):
     return (os.path.join(ref, REF_NAME), "") if ref and not why else ("", why)
 
 def _exclude(wt):
-    """把 /_ref/ 写进这棵工作树的 info/exclude（路径问 git 要，已有这一行就不重复写）。出错返回说明。"""
+    """把 /_ref/ 写进这棵工作树的 info/exclude（已有这一行就不重复写）。出错返回说明。
+    落点先过 codegraph._exclude_target 的 fail-closed 核验（wt/.git、.git/info、exclude 是软链或越出 common dir 一律拒写，不建目录、不落盘）；
+    这里函数内才 import codegraph，模块导入时不加载图谱模块（同 collect_graph_data）。"""
+    import codegraph
+    path, err = codegraph._exclude_target(wt, 3, None)
+    if err: return err
     try:
-        p = subprocess.run(["git", "-C", wt, "rev-parse", "--git-path", "info/exclude"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           stdin=subprocess.DEVNULL, timeout=3)
-        out = p.stdout.decode("utf-8", "replace").splitlines()
-        if p.returncode != 0 or not out or not out[0].strip():
-            return "不是可用的 git 工作树"
-        path = os.path.normpath(os.path.join(wt, out[0].strip()))   # 给的是相对路径就相对工作树，给绝对路径时 join 原样保留
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a+", encoding="utf-8") as f:
             f.seek(0)
             old = f.read()
             if EXCLUDE_LINE not in [x.strip() for x in old.splitlines()]:
                 f.write(("\n" if old and not old.endswith("\n") else "") + EXCLUDE_LINE + "\n")
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
         return "info/exclude 没写成：" + type(exc).__name__
     return ""
 

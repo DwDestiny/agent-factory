@@ -80,7 +80,7 @@ else:
 PY
 mkdir -p "$T/cgbin"; cp "$T/cgbin-codegraph" "$T/cgbin/codegraph"; cp "$T/cgbin-codegraph" "$T/cgbin/spannercg"; chmod +x "$T/cgbin"/*
 cat > "$T/cg_probe.py" <<'PY'
-import ast, hashlib, json, os, shutil, stat, subprocess, sys, time
+import ast, hashlib, io, json, os, re, shutil, stat, subprocess, sys, time, tokenize
 H, T = sys.argv[1], sys.argv[2]
 S = os.path.join(H, "scripts")
 sys.path.insert(0, S)
@@ -1037,6 +1037,225 @@ else: sys.exit(2)
     assert os.path.isfile(os.path.join(rh3, "fac", "work", "cgj", ".codegraph", "index.db"))
     return "假 SSH/假 codegraph：远端有 CLI 时 prepare 在 ~/fac/codegraph/<REPO_KEY> init+sync（二次增量只 sync），start 把快照放进工作树并写 info/exclude 保持零脏树、bin 进 run.env FAC_EXTRA_PATH；缺 CLI/off/sync 失败/超时各一行诊断且退 0；中文路径 TMPDIR 下 source run.env 正反核对通过；FAC_TOOLS_DIR/tool/bin/codegraph 命中"
 
+def s_exclude_symlink():
+    # v0.17 红队 T03：写 info/exclude 前先过 fail-closed 核验（负向核对：退回只认 git rev-parse --git-path 的老写法，三种软链布置都在仓外写出 .codegraph/，红）
+    r = repo("cg-excl", {"a.py": "x=1\n"}); out = os.path.join(T, "仓外-excl"); os.makedirs(out)
+    ex = os.path.join(r, ".git", "info", "exclude")
+    assert codegraph._write_exclude(r, 5.0, None) == "" and ".codegraph/" in open(ex, encoding="utf-8").read(), "正常仓"
+    wt = os.path.join(T, "cg-excl-wt"); git(r, "worktree", "add", "-q", wt, "-b", "exclwt")
+    assert codegraph._write_exclude(wt, 5.0, None) == "" and not os.path.exists(os.path.join(wt, ".git", "info")), "合法 worktree"
+    assert open(ex, encoding="utf-8").read().count(".codegraph/") == 1, "worktree 该写主仓 common dir 的 exclude"
+    o1 = os.path.join(out, "info-link"); os.makedirs(o1); shutil.rmtree(os.path.join(r, ".git", "info")); os.symlink(o1, os.path.join(r, ".git", "info"))
+    e1 = codegraph._write_exclude(r, 5.0, None)
+    r2 = repo("cg-excl2", {"a.py": "x=1\n"}); o2 = os.path.join(out, "excl-link"); os.makedirs(o2)
+    os.makedirs(os.path.join(r2, ".git", "info"), exist_ok=True); ex2 = os.path.join(r2, ".git", "info", "exclude")
+    if os.path.exists(ex2): os.remove(ex2)
+    os.symlink(os.path.join(o2, "exclude"), ex2); e2 = codegraph._write_exclude(r2, 5.0, None)
+    r3 = repo("cg-excl3", {"a.py": "x=1\n"}); o3 = os.path.join(out, "dotgit-link"); shutil.move(os.path.join(r3, ".git"), o3); os.symlink(o3, os.path.join(r3, ".git"))
+    e3 = codegraph._write_exclude(r3, 5.0, None)
+    assert e1 and e2 and e3 and all("拒绝写入 info/exclude" in e and "软链接" in e for e in (e1, e2, e3)), (e1, e2, e3)
+    assert not os.path.exists(os.path.join(o1, "exclude")) and not os.path.exists(os.path.join(o2, "exclude")), "仓外目录被写出了 exclude"
+    assert ".codegraph/" not in open(os.path.join(o3, "info", "exclude"), encoding="utf-8").read(), ".git 是软链时写进了仓外 gitdir"
+    return "正常仓和真 worktree 照常写入并返回空串；.git/info、.git/info/exclude、.git 任一是软链都返回带「软链接」的错误，仓外不落盘"
+
+def s_exclude_symlink_shared():
+    # v0.17 验收 F3 同类：codegraph_brief._exclude 与 skill_sync._write_exclude 同走 codegraph._exclude_target 的 fail-closed 核验
+    # （负向核对：两处退回只认 git rev-parse --git-path 的老写法，.git/info、.git 软链两档都在仓外写出 /_ref/，红；skill_sync 老写法只认 exclude 自己是软链，报错口径也不同）
+    import skill_sync
+    out = os.path.join(T, "仓外-excl-shared"); os.makedirs(out)
+    def brief(r): return codegraph_brief._exclude(r)
+    def sync(r):
+        try: skill_sync._write_exclude(r); return ""
+        except skill_sync.Blocked as e: return str(e)
+    def text(p): return open(p, encoding="utf-8").read() if os.path.exists(p) else None
+    rb = repo("cg-excls-b", {"a.py": "x=1\n"}); exb = os.path.join(rb, ".git", "info", "exclude")
+    assert brief(rb) == "" and "/_ref/" in text(exb) and brief(rb) == "" and text(exb).count("/_ref/") == 1, "正常仓：codegraph_brief"
+    rs = repo("cg-excls-s", {"a.py": "x=1\n"}); exs = os.path.join(rs, ".git", "info", "exclude")
+    assert sync(rs) == "" and "/_ref/" in text(exs), "正常仓：skill_sync"
+    wtb, wts = os.path.join(T, "cg-excls-wt-b"), os.path.join(T, "cg-excls-wt-s")
+    git(rb, "worktree", "add", "-q", wtb, "-b", "exclsb"); git(rs, "worktree", "add", "-q", wts, "-b", "exclss")
+    assert brief(wtb) == "" and text(exb).count("/_ref/") == 1 and not os.path.exists(os.path.join(wtb, ".git", "info")), "合法 worktree：codegraph_brief 该写主仓 common dir"
+    assert sync(wts) == "" and text(exs).count("/_ref/") == 1 and not os.path.exists(os.path.join(wts, ".git", "info")), "合法 worktree：skill_sync 该写主仓 common dir"
+    def laid(tag, kind):   # 返回 (仓路径, 仓外 exclude 落点)；info、exclude 两档仓外目录先建好（软链指向真目录），dotgit 档 .git 整个挪成仓外目录本身
+        r = repo("cg-excls-" + tag, {"a.py": "x=1\n"}); o = os.path.join(out, tag); gi = os.path.join(r, ".git", "info"); target = os.path.join(o, "exclude")
+        if kind == "info": os.makedirs(o); shutil.rmtree(gi); os.symlink(o, gi)
+        elif kind == "exclude":
+            os.makedirs(o); os.makedirs(gi, exist_ok=True)
+            if os.path.exists(os.path.join(gi, "exclude")): os.remove(os.path.join(gi, "exclude"))
+            os.symlink(target, os.path.join(gi, "exclude"))
+        else:
+            shutil.move(os.path.join(r, ".git"), o); os.symlink(o, os.path.join(r, ".git")); target = os.path.join(o, "info", "exclude")   # .git 整个挪成仓外目录本身
+        return r, target
+    for kind in ("info", "exclude", "dotgit"):
+        for name, fn, tag in (("codegraph_brief._exclude", brief, "b"), ("skill_sync._write_exclude", sync, "s")):
+            r, target = laid("%s-%s" % (kind, tag), kind); before = text(target); e = fn(r)
+            assert e and "拒绝写入 info/exclude" in e and "软链接" in e, (kind, name, e)
+            assert text(target) == before and "/_ref/" not in (text(target) or ""), (kind, name, "仓外被写出了 exclude", text(target))
+    return "正常仓和真 worktree 两处都照常写入（worktree 落主仓 common dir）；.git/info、.git/info/exclude、.git 任一是软链，codegraph_brief._exclude 返回带「软链接」的错误、skill_sync._write_exclude 抛同口径 Blocked，仓外不落盘"
+
+def _laid(tag, kind):
+    """软链布置的仓（带 origin）：返回 (仓路径, 仓外目录)。info：.git/info 换成指向仓外空目录的软链；exclude：.git/info/exclude 换成指向仓外（还没有的）
+    exclude 的软链；dotgit：.git 整个挪成仓外目录本身、原处留软链。"""
+    r = repo(tag, {"a.py": "x=1\n", "README.md": "# t\n"}); o = os.path.join(T, "仓外-" + tag); gi = os.path.join(r, ".git", "info")
+    if kind == "info": os.makedirs(o); shutil.rmtree(gi); os.symlink(o, gi)
+    elif kind == "exclude":
+        os.makedirs(o); os.makedirs(gi, exist_ok=True)
+        if os.path.lexists(os.path.join(gi, "exclude")): os.remove(os.path.join(gi, "exclude"))
+        os.symlink(os.path.join(o, "exclude"), os.path.join(gi, "exclude"))
+    else:
+        shutil.move(os.path.join(r, ".git"), o); os.symlink(o, os.path.join(r, ".git"))
+    return r, o
+def _outside_state(o, kind):
+    """仓外目录的样子：{相对路径: 文件字节或目录 None}。dotgit 档仓外就是整个 gitdir，git 自己会刷 index 等，只比 info/ 下的东西。"""
+    snap = {}
+    for dp, dns, fns in os.walk(o):
+        for d in dns: snap[os.path.relpath(os.path.join(dp, d), o)] = None
+        for f in fns:
+            with open(os.path.join(dp, f), "rb") as fh: snap[os.path.relpath(os.path.join(dp, f), o)] = fh.read()
+    return {k: v for k, v in snap.items() if k == "info" or k.startswith("info" + os.sep)} if kind == "dotgit" else snap
+
+def s_fac_init_exclude():
+    # v0.17 返工 F1：fac init 不再裸写 >> .git/info/exclude，改经 codegraph.append_exclude（负向核对：退回裸写，三种软链布置都在仓外写出 _tmp/ 且退 0，红）
+    os.environ["FAC_COMMANDS"] = "off"   # 不装快捷命令，只看 _tmp/ 这一步
+    def fac_init(r):
+        p = subprocess.run(["bash", os.path.join(S, "fac"), "init"], cwd=r, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        return p.returncode, p.stderr.decode("utf-8", "replace")
+    def lines(p): return [x.strip() for x in (open(p, encoding="utf-8").read() if os.path.exists(p) else "").splitlines()]
+    r = repo("cg-init-nrm", {"a.py": "x=1\n"}); ex = os.path.join(r, ".git", "info", "exclude")
+    rc, err = fac_init(r); assert rc == 0 and not err, (rc, err[-400:])
+    assert lines(ex).count("_tmp/") == 1, "正常仓：_tmp/ 恰好一行"
+    assert fac_init(r)[0] == 0 and lines(ex).count("_tmp/") == 1, "再跑一次不重复追加"
+    rg = repo("cg-init-gi", {"a.py": "x=1\n", ".gitignore": "_tmp/\n"}); exg = os.path.join(rg, ".git", "info", "exclude"); before = open(exg, "rb").read()
+    assert fac_init(rg)[0] == 0 and open(exg, "rb").read() == before, ".gitignore 已有 _tmp/：不动 info/exclude"
+    wt = os.path.join(T, "cg-init-wt"); git(r, "worktree", "add", "-q", wt, "-b", "initwt")
+    rc, err = fac_init(wt); assert rc == 0 and not err, (rc, err[-400:])
+    assert not os.path.exists(os.path.join(wt, ".git", "info")) and lines(ex).count("_tmp/") == 1, "合法 worktree：只落主仓 common dir，工作树里不建 .git/info"
+    for kind in ("info", "exclude", "dotgit"):
+        rr, o = _laid("cg-init-" + kind, kind); before = _outside_state(o, kind); target = os.path.join(o, "info", "exclude") if kind == "dotgit" else os.path.join(o, "exclude")
+        rc, err = fac_init(rr)
+        assert rc != 0 and "拒绝写入 info/exclude" in err and "软链接" in err, (kind, rc, err[-300:])
+        assert _outside_state(o, kind) == before and (kind == "dotgit" or not os.path.lexists(target)), (kind, "仓外被写出了 exclude")
+    return "正常仓、.gitignore 已有 _tmp/ 的仓、真 worktree 都退 0（worktree 只落主仓 common dir，重跑不重复追加）；.git/info、.git/info/exclude、.git 任一是软链都退非 0、stderr 带拒绝原因，仓外零写盘"
+
+def s_start_check_p1_exclude():
+    # v0.17 返工 F2：check_p1 补写 _tmp/、.factory/queue/、.factory/pump/ 改经统一入口（负向核对：退回拼 root/.git/info/exclude 裸写，三种软链布置都在仓外写出
+    # 这三行、真 worktree 里 queue/pump 一行都写不进去，红）
+    import start
+    os.environ["FAC_COMMANDS"] = "off"
+    RULES = ("_tmp/", ".factory/queue/", ".factory/pump/")
+    def lines(p): return [x.strip() for x in (open(p, encoding="utf-8").read() if os.path.exists(p) else "").splitlines()]
+    r = repo("cg-p1-nrm", {"a.py": "x=1\n"}); ex = os.path.join(r, ".git", "info", "exclude")
+    res = start.check_p1(r, readonly=False); assert res["status"] == "passed", res
+    assert all(lines(ex).count(x) == 1 for x in RULES), "正常仓：三条各一行"
+    assert "_tmp 已忽略" in res["evidence"] and not any("被拒" in x for x in res["evidence"]), res["evidence"]
+    res = start.check_p1(r, readonly=False); assert res["status"] == "passed" and all(lines(ex).count(x) == 1 for x in RULES), "重跑不重复追加"
+    wt = os.path.join(T, "cg-p1-wt"); git(r, "worktree", "add", "-q", wt, "-b", "p1wt")
+    res = start.check_p1(wt, readonly=False); assert res["status"] == "passed", res
+    assert not os.path.exists(os.path.join(wt, ".git", "info")) and all(lines(ex).count(x) == 1 for x in RULES), "真 worktree：三条都落主仓 common dir"
+    for kind in ("info", "exclude", "dotgit"):
+        rr, o = _laid("cg-p1-" + kind, kind); before = _outside_state(o, kind)
+        res = start.check_p1(rr, readonly=False)
+        assert res["status"] == "failed", (kind, res)
+        ev = res["evidence"]
+        assert not any("已自动跑 fac init" in x or "已自动把 _tmp/ 写进" in x for x in ev), (kind, ev)
+        assert sum("被拒" in x and "软链接" in x for x in ev) == 2 and ".factory/queue/、.factory/pump/ 写进 .gitignore" in res["todo"] and "把 _tmp/ 写进 .gitignore" in res["todo"], (kind, ev, res["todo"])
+        assert _outside_state(o, kind) == before, (kind, "仓外被写盘")
+    return "正常仓与真 worktree 下 _tmp/、.factory/queue/、.factory/pump/ 各写一行、P1 通过（worktree 落主仓 common dir，重跑不重复）；.git/info、.git/info/exclude、.git 任一是软链时 P1 不通过，bad/todo 如实带拒绝原因、不谎称写过，仓外零写盘"
+
+_EXCL_SKIP_DIRS = {"selfcheck", "__pycache__"}
+_EXCL_SKIP_FILES = {"drivers/remote.sh", "adopt_migrations.py", "codegraph.py"}   # 远端新克隆、升版补丁（各有自己的落点核验）、统一入口自己
+def _strip_py(src):
+    """Python 源码去掉注释和 docstring（换成空行/截断，行号不变）。"""
+    blank, lines = set(), src.split("\n")
+    for n in ast.walk(ast.parse(src)):
+        if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.body and isinstance(n.body[0], ast.Expr) \
+           and isinstance(n.body[0].value, ast.Constant) and isinstance(n.body[0].value.value, str):
+            blank.update(range(n.body[0].lineno, n.body[0].end_lineno + 1))
+    try: toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
+    except (tokenize.TokenError, SyntaxError, IndentationError): toks = []
+    cuts = {}
+    for t in toks:
+        if t.type == tokenize.COMMENT: cuts[t.start[0]] = min(cuts.get(t.start[0], 10 ** 9), t.start[1])
+    for i, line in enumerate(lines, 1):
+        if i in blank: lines[i - 1] = ""
+        elif i in cuts: lines[i - 1] = line[:cuts[i]]
+    return "\n".join(lines)
+def _strip_sh(line):
+    """bash 一行去掉注释：引号外的 # 在词首才是注释，引号里的 # 不算。"""
+    q, out, i = None, [], 0
+    while i < len(line):
+        c = line[i]
+        if q:
+            if c == "\\" and q == '"' and i + 1 < len(line): out.append(line[i:i + 2]); i += 2; continue
+            if c == q: q = None
+            out.append(c)
+        elif c in "'\"": q = c; out.append(c)
+        elif c == "\\" and i + 1 < len(line): out.append(line[i:i + 2]); i += 2; continue
+        elif c == "#" and (i == 0 or line[i - 1] in " \t"): break
+        else: out.append(c)
+        i += 1
+    return "".join(out)
+def _excl_hits(src, kind):
+    """一份源码里直接写 .git/info/exclude 的口子：返回 [(行号, 规则)]。kind 是 py 或 sh。只读（grep、check-ignore）和提示文案里的路径不算。"""
+    text = _strip_py(src) if kind == "py" else "\n".join(_strip_sh(x) for x in src.split("\n"))
+    rules = [
+        ("R2 拼路径", r"join\((?:[^()]|\([^()]*\))*(?:[\"']info[\"']\s*,\s*[\"']exclude[\"']|info/exclude)|[\"']\.git[\"']\s*,\s*[\"']info[\"']"),
+        ("R3 字面量赋值", r"(?<![=!<>])=\s*[\"']?[^\s\"';&|]*info/exclude"),
+        ("R4 git-path 取路径", r"--git-path[^\n]*info/exclude"),   # relay.sh 的 gpath 通用助手取的是 objects/shallow，不算
+        ("R5 以写方式打开", r"open\((?:[^()]|\([^()]*\))*exclude(?:[^()]|\([^()]*\))*,\s*[\"'][awx+]"),
+    ]
+    if kind == "sh":   # 重定向、命令替换只对 shell 有意义（Python 的 > 是比较）
+        rules[0:0] = [("R1 重定向写", r"(?<![0-9&<>])>{1,2}\s*[\"']?[^\n|;&]*exclude"), ("R6 命令替换取路径", r"\$\([^\n)]*info/exclude")]
+    hits = set()
+    for label, pat in rules:
+        hits.update((text.count("\n", 0, m.start()) + 1, label) for m in re.finditer(pat, text))
+    return sorted(hits)
+def s_exclude_static_guard():
+    # v0.17 返工 F1/F2 的同类：机械静态守卫——scripts/ 里（自检、远端新克隆的 remote.sh、自带落点核验的 adopt_migrations.py、统一入口 codegraph.py 除外）
+    # 不许再直接拼、重定向写 .git/info/exclude，也不许用 rev-parse --git-path 取它。先拿历次出过事的写法核守卫自己认得（红队 T03、验收 F3、F1、F2），
+    # 注释、只读 grep、提示文案不误伤；再扫真树
+    must = [
+        ("sh", "grep -qxF '_tmp/' x 2>/dev/null || echo '_tmp/' >> \"$ROOT/.git/info/exclude\"\n", "R1"),                                # F1
+        ("sh", "echo '#_tmp/' >> .git/info/exclude\n", "R1"),                                                                            # 引号里的 # 不是注释
+        ("sh", "EX=\"$R/.git/info/exclude\"\nprintf '_ref/\\n' >> \"$EX\"\n", "R3"),
+        ("sh", "ex=\"$(git -C \"$rw\" rev-parse --git-path info/exclude 2>/dev/null)\" || ex=\"\"\nmkdir -p \"$(dirname \"$ex\")\"\n", "R4"),  # remote.sh 式
+        ("sh", "ex=\"$(gpath info/exclude)\" || ex=\"\"\nprintf '_tmp/\\n' >> \"$ex\"\n", "R6"),                                        # 经助手间接取路径
+        ("py", "gi = os.path.join(root, \".git\", \"info\", \"exclude\")\nos.makedirs(os.path.dirname(gi), exist_ok=True)\n", "R2"),        # F2、F3
+        ("py", "p = os.path.join(os.path.dirname(x),\n              \"info\",\n              \"exclude\")\n", "R2"),                                # 括号里套括号、跨行
+        ("py", "ex = os.path.join(wt, git(wt, \"rev-parse\", \"--git-path\", \"info/exclude\").strip())\n", "R4"),                       # T03
+        ("py", "with open(exclude_path, \"a\") as f:\n    f.write(\"_tmp/\\\\n\")\n", "R5"),
+    ]
+    for kind, src, rule in must:
+        got = _excl_hits(src, kind); assert any(r.startswith(rule) for _, r in got), (rule, got, src)
+    clean = [
+        ("sh", "# echo '_tmp/' >> \"$ROOT/.git/info/exclude\"\n"),
+        ("sh", "grep -qxF '_tmp/' \"$ROOT/.git/info/exclude\" 2>/dev/null\n"),
+        ("sh", "ex_err=\"$(python3 \"$HERE/codegraph.py\" append-exclude --root \"$ROOT\" --pattern '_tmp/' 2>&1 >/dev/null)\" || ex_err=\"${ex_err:-退非 0}\"\n"),
+        ("sh", "[ -z \"$ex_err\" ] || die \"自动写 .git/info/exclude 被拒。$ex_err\"\n"),
+        ("py", "def f(root):\n    \"\"\"把 /_ref/ 写进 .git/info/exclude（worktree 的 .git 是文件，不能直接拼）\"\"\"\n    return codegraph.append_exclude(root, \"/_ref/\")\n"),
+        ("py", "x = 1  # .git/info/exclude 落点\n"),
+        ("py", "todo.append(\"把 _tmp/ 写进 .gitignore 或 .git/info/exclude\")\nprint(\"自动写入 .git/info/exclude\")\n"),
+        ("py", "p, err = codegraph._exclude_target(root, 3, None)\nos.makedirs(os.path.dirname(p), exist_ok=True)\n"),
+    ]
+    for kind, src in clean: assert _excl_hits(src, kind) == [], (kind, _excl_hits(src, kind), src)
+    seen, hits = [], []
+    for dp, dns, fns in os.walk(S):
+        dns[:] = sorted(d for d in dns if d not in _EXCL_SKIP_DIRS)
+        for f in sorted(fns):
+            p = os.path.join(dp, f); rel = os.path.relpath(p, S).replace(os.sep, "/")
+            if rel in _EXCL_SKIP_FILES or os.path.islink(p) or not os.path.isfile(p): continue
+            try: src = open(p, encoding="utf-8").read()
+            except (OSError, UnicodeDecodeError): continue
+            if f.endswith(".py"): kind = "py"
+            elif f.endswith((".sh", ".bash", ".zsh")) or (src.startswith("#!") and "sh" in src.split("\n", 1)[0]): kind = "sh"
+            else: continue
+            seen.append(rel); hits += [(rel, ln, rule) for ln, rule in _excl_hits(src, kind)]
+    # 扫到的要是真树：点名的在、排除的不在（免得路径写错扫了个空还绿）
+    assert all(x in seen for x in ("fac", "start.py", "skill_sync.py", "sanitize.py", "codegraph_brief.py", "fulltest.py", "adopt.py")) \
+        and not ({"drivers/remote.sh", "adopt_migrations.py", "codegraph.py", "selfcheck/codegraph.sh"} & set(seen)) and len(seen) > 50, seen[:12]
+    assert not hits, hits
+    return "守卫认得历次 9 种裸写（重定向、字面量赋值、--git-path 和命令替换取路径、os.path.join 拼路径含跨行、写方式 open），注释/只读 grep/提示文案/统一入口调用 8 种不误伤；实扫 scripts/ 的 %d 份源码（排除自检、remote.sh、adopt_migrations.py、codegraph.py）无直接写 info/exclude 的口子" % len(seen)
+
 CHECKS = [
     ("项目画像分级：小仓/纯 Shell 仓 Tier 3 零落盘，大仓选 Tier 1", s_tier),
     ("FAC_CODEGRAPH=off：五个入口都退 provider=none，零子进程", s_off),
@@ -1069,6 +1288,11 @@ CHECKS = [
     ("锁占用非阻断：另一进程持 root.lock 时 nonblocking=True 立即返回 skipped/lock_busy 跳过信封", s_sync_lock_busy),
     ("首次 init 退 0 但 sync 仍报未初始化：原因写「init 已退 0，没再补跑」不当成 init 失败", s_first_init_ok_uninit),
     ("impact_chains：索引没就绪（ensure_worktree_index ok=False）早退，原因不被 affected 盖掉", s_chains_early_exit),
+    ("info/exclude 软链防线：.git、.git/info、.git/info/exclude 是软链一律拒写不落盘，正常仓与真 worktree 照常写入", s_exclude_symlink),
+    ("info/exclude 软链防线同口径：codegraph_brief._exclude、skill_sync._write_exclude 同走 _exclude_target，三种软链布置一律拒写不落盘，正常仓与真 worktree 照常写入", s_exclude_symlink_shared),
+    ("fac init 写 _tmp/ 忽略改经 codegraph.append_exclude：.git/info、.git/info/exclude、.git 软链一律退非 0、仓外零写盘；正常仓、.gitignore 已有的仓、真 worktree 退 0", s_fac_init_exclude),
+    ("start.check_p1 补写 _tmp/、.factory/queue/、.factory/pump/ 改经 codegraph.append_exclude：三种软链布置 P1 不通过且 bad/todo 带拒绝原因、仓外零写盘；正常仓与真 worktree 各写一行", s_start_check_p1_exclude),
+    ("静态守卫：scripts/ 里除自检、remote.sh、adopt_migrations.py、codegraph.py 外不再直接拼或重定向写 .git/info/exclude，也不用 rev-parse --git-path 取它", s_exclude_static_guard),
 ]
 for label, fn in CHECKS:
     try:
@@ -1084,7 +1308,7 @@ PY
 t0=$(date +%s)
 python3 "$T/cg_probe.py" "$H" "$T" > "$T/cg_probe.out" 2> "$T/cg_probe.err"; prc=$?
 cgt=$(( $(date +%s) - t0 ))
-# 第 39 片现 31 条探针（13 条起步，含 4 套假 SSH 远端 prepare/start 与慢超时夹具；v0.17 先加主仓同步 4 条到 27 条，再加自愈、非阻断锁等 4 条）。
+# 第 39 片现 36 条探针（13 条起步，含 4 套假 SSH 远端 prepare/start 与慢超时夹具；v0.17 先加主仓同步 4 条到 27 条，再加自愈、非阻断锁等 4 条，红队收口加 info/exclude 软链防线 1 条，验收返工 F3 再加简报/技能同步同口径 1 条，F1/F2 返工加 fac init、check_p1、静态守卫 3 条）。
 # Linux 2-vCPU CI 并发跑 4 片时实测 19～23 秒；慢速 macOS CI 3 片并发实测 54 秒（beta Run 52945239044 macos-latest 3/4：31 条全过，却被旧的 45 秒上限判红）。
 # 稳态上限默认 120 秒（CG_SELFCHECK_MAX_S 可覆盖；空、非负整数以外的值退回 120）：给慢机留 2 倍以上余量，仍只拦真正挂死（300 秒建库挂死、死锁）。
 # 负向核对：CG_SELFCHECK_MAX_S=0 或退回 15 秒这类过紧阈值时，下面这条耗时项必红。

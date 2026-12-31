@@ -4,11 +4,11 @@
 Input:  本机 ~/.claude/skills/<技能>；白名单 FAC_REMOTE_SKILLS（本机 ~/.config/factory/config 或环境变量，逗号/空格分隔，默认空不启用）；
         任务书可选显式点名（行首“技能：/远程技能：/参考技能：”或正文出现白名单里的技能名，与白名单求交）；工作树 wt。
 Output: wt/_ref/skills/<技能>/...（软链接解引用拷入，解到隐藏文件/目录的不拷；文件只读 0444），并把 _ref/ 写进
-        `git -C "$wt" rev-parse --git-path info/exclude`（worktree 下 .git 是文件，按 git 给的路径写），保持工作树零脏树；
+        这棵工作树的 info/exclude（落点经 codegraph._exclude_target 核验：.git、.git/info、exclude 是软链或越出 common dir 一律拦、不写盘），保持工作树零脏树；
         被硬过滤或 scripts/sanitize.py 复扫命中（敏感词/机器名）时删除该技能目录并报错拦截（退出 2）；
         临时副本放 wt/_tmp、扫过才原子移入，半途中断不把 .tmp 带进 _ref；默认未设白名单时不写任何文件、不调用 git/sanitize，退出 0。
 Pos:    scripts/fac 在远程 push 前按需调用；配置与安全边界见 assets/examples/remote-skills.md。
-        纯标准库；脱敏复扫直接导入同仓 scripts/sanitize.py 做封闭扫描（不读项目 allow 清单、剥除行内 fac-sanitize-ok 标记）。
+        纯标准库加同仓两份脚本：脱敏复扫导入 scripts/sanitize.py 做封闭扫描（不读项目 allow 清单、剥除行内 fac-sanitize-ok 标记）；info/exclude 落点导入 scripts/codegraph.py 核验。
 """
 import argparse
 import contextlib
@@ -325,19 +325,18 @@ def _rm_tree(base_real, target):
 
 
 def _write_exclude(wt):
-    """经 git rev-parse --git-path info/exclude 写 _ref/（worktree 的 .git 是文件，不能直接拼 .git/info/exclude）。"""
+    """写 _ref/ 到这棵工作树的 info/exclude（worktree 的 .git 是文件，不能直接拼 .git/info/exclude）。
+    落点先过同仓 codegraph._exclude_target 的 fail-closed 核验（wt/.git、.git/info、exclude 是软链或越出 common dir 一律拦），
+    核不过抛 Blocked，不建目录、不写盘；模块导不进来也按拦截处理。"""
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
     try:
-        p = subprocess.run(
-            ["git", "-C", wt, "rev-parse", "--git-path", "info/exclude"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=10)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise Blocked("查 git info/exclude 失败：%s" % e)
-    out = p.stdout.decode("utf-8", "replace").splitlines()
-    if p.returncode != 0 or not out or not out[0].strip():
-        raise Blocked("不是可用的 git 工作树：%s" % wt)
-    path = os.path.normpath(os.path.join(wt, out[0].strip()))
-    if os.path.islink(path):
-        raise Blocked("info/exclude 是软链接，拒绝写入：%s" % path)
+        import codegraph
+    except Exception as e:
+        raise Blocked("codegraph 模块导入失败：%s" % e)
+    path, err = codegraph._exclude_target(wt, 10, None)
+    if err:
+        raise Blocked(err)
     try:
         old = ""
         if os.path.isfile(path):

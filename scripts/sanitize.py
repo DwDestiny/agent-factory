@@ -445,6 +445,36 @@ def _is_ua_value(v):
     return bool(UA_VERSION_RE.match(m.group(2)))
 
 
+WRAP_SEG_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
+
+
+def _wrap_seg_random(seg):
+    # 包壳值壳里切出的一段（只含 ASCII 字母数字，8 位起）像随机串：数字和字母混、大小写混，或全大写/全小写却不可读（门槛同 _is_wrap_placeholder）
+    if len(seg) < 8:
+        return False
+    letters = sum(c.isalpha() for c in seg)
+    if not letters:
+        return False   # 纯数字不算：没包壳的 8 位数字也不当密钥
+    if letters < len(seg) or (any(c.isupper() for c in seg) and any(c.islower() for c in seg)):
+        return True
+    up = seg.upper()
+    if WRAP_CONSONANT_RUN_RE.search(up) or WRAP_VOWEL_RUN_RE.search(up):
+        return True
+    return sum(c in "AEIOUY" for c in up) / len(up) < 0.25
+
+
+def _wrap_carries_secret(inner):
+    # 包壳值壳里夹带的密钥段：带已知密钥前缀，或按非字母数字切开后有一段 16 位以上十六进制 / 像随机串
+    if KEY_PREFIX_ANY_RE.search(inner):
+        return True
+    for seg in WRAP_SEG_SPLIT_RE.split(inner):
+        if len(seg) >= 16 and HEX_LONG_RE.fullmatch(seg):
+            return True
+        if _wrap_seg_random(seg):
+            return True
+    return False
+
+
 def _secret_value(v):
     if not v or len(v) < 8 or any(ch.isspace() for ch in v):
         return False
@@ -458,6 +488,10 @@ def _secret_value(v):
     inner = _wrap_inner(v)
     if inner and UPPER_CONST_RE.match(inner):
         return not _is_upper_const_name(v)
+    # 壳里夹了小写、数字或连字符的（[[FAKE_API_KEY_<hex>]]、[[PLACEHOLDER_<随机串>]]、[[EXAMPLE_sk_live_…]]）：先查壳里有没有密钥段，
+    # 有就拦，不许因为壳里带个占位词就掉进下面的放行（v0.17 红队 T02）；没夹带的可读包壳占位（<your-api-key>）照常往下走
+    if inner and _wrap_carries_secret(inner):
+        return True
     if PLACEHOLDER_WORD_RE.search(v):
         return False
     if HEX_LONG_RE.match(v):

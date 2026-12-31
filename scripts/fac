@@ -752,14 +752,16 @@ trial_check() { local g r; case "$1" in */*|.*|'') echo "版本名不对：$1"; 
   r="$(LC_ALL=C awk '/^## /{s=$0;h=0;next} s=="## 这版修"&&/^\|/{if(!h++)next; if($0~/^\|[-| ]+$/)next; n=split($0,x,"|"); v=x[n-1]; gsub(/^ +| +$/,"",v); if(v!="复验过")print "没复验："$0} s=="## 告诉用户"&&/[0-9]+(-|\/|月)[0-9]+/{d=1} END{if(!d)print "告诉用户：写上哪天说的"}' "$g")"; [ -z "$r" ] || { echo "$r"; return 1; }
   trial_ancestors "$g"; }
 # “这版修”里点了名的修复提交，要在当前 HEAD 的祖先里：清单可以先于修复合入就写上“复验过”，只看字面会放行（v0.16 收口时漏过一次）。
-# 只认紧跟“提交”/“commit”的十六进制串（空格、冒号、反引号隔着都算；隔着记号又一位数字都没有的不算，多半是英文词），没写提交号的行不拦；别的节不看。
-# 不在 git 仓库里没处核，不拦。点到名的核不上（没有、不是祖先），或 git、python 没跑成，一律算没过
+# 只认紧跟“提交”/“commit”的十六进制串（空格、冒号、反引号隔着都算），没写提交号的行不拦；别的节不看。
+# 只有一种不当提交号：英文 commit 隔着纯空白跟的 7 位英文词，只认一张写死的白名单（acceded、deceded、defaced、effaced、faceted）。
+# 别的哪怕一位数字都没有也照核：中文“提交”后头的、隔着冒号或反引号的、8 位以上的（v0.17 红队：提交 deadbeef 以前被当成英文词放行），
+# 白名单外的 commit abcdefa 也算（v0.17 验收 F1：按“7 位无数字”放，假提交号挑个纯字母的就漏）。不在 git 仓库里没处核，不拦。点到名的核不上（没有、不是祖先），或 git、python 没跑成，一律算没过
 trial_ancestors() { python3 - "$1" "$ROOT" <<'PY' 2>&1
 import re, subprocess, sys
 doc, root = sys.argv[1], sys.argv[2]
 def git(*a): return subprocess.run(["git", "-C", root] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
 if git("rev-parse", "--is-inside-work-tree").stdout.strip() != "true": sys.exit(0)
-RX = re.compile(r"(?:提交|commit)(?P<gap>[\s：:`]*)(?P<sha>[0-9a-f]{7,})(?![0-9a-f])", re.I)
+RX = re.compile(r"(?P<kw>提交|commit)(?P<gap>[\s：:`]*)(?P<sha>[0-9a-f]{7,})(?![0-9a-f])", re.I)
 refs, sec = {}, ""   # 提交号 → 点名它的几处（行号、编号）
 try:
     with open(doc, encoding="utf-8", errors="replace") as f: lines = f.read().split("\n")
@@ -769,8 +771,8 @@ for n, line in enumerate(lines, 1):
     if sec != "## 这版修": continue
     cells = [c.strip() for c in line.split("|")]
     for m in RX.finditer(line):
-        sha = m.group("sha").lower()
-        if m.group("gap") and not re.search("[0-9]", sha): continue
+        sha, gap = m.group("sha").lower(), m.group("gap")
+        if m.group("kw").lower() == "commit" and gap and gap.isspace() and sha in ("acceded", "deceded", "defaced", "effaced", "faceted"): continue   # 英文词白名单（sha 已转小写）
         spot = (n, cells[1] if line.startswith("|") and len(cells) > 2 else "")
         if spot not in refs.setdefault(sha, []): refs[sha].append(spot)
 bad = []
@@ -1843,7 +1845,12 @@ agents)
 init)
   tmp_root_ok
   mkdir -p "$FD" && touch "$TALLY" || die "建不了 ${FD}，看看有没有写权限"
-  grep -qxF '_tmp/' "$ROOT/.gitignore" 2>/dev/null || grep -qxF '_tmp/' "$ROOT/.git/info/exclude" 2>/dev/null || echo '_tmp/' >> "$ROOT/.git/info/exclude"
+  # _tmp/ 的忽略只经 codegraph.append_exclude 写 info/exclude（.gitignore 已有就不动）：.git、.git/info、exclude 是软链或越出 common dir 一律拒写，
+  # 不建目录、不落盘。被拒不悄悄退 0：原因记下来，其余步骤照跑，最后退非 0（要绕开就把 _tmp/ 写进 .gitignore）
+  ex_err=""
+  if ! grep -qxF '_tmp/' "$ROOT/.gitignore" 2>/dev/null; then
+    ex_err="$(python3 "$HERE/codegraph.py" append-exclude --root "$ROOT" --pattern '_tmp/' 2>&1 >/dev/null)" || ex_err="${ex_err:-codegraph.py append-exclude 退出非 0}"
+  fi
   for c in git gh python3; do printf '%-6s %s\n' "$c" "$(command -v $c >/dev/null && echo 有 || echo 没有)"; done
   "$0" agents
   R="$(pfile rules.md)"; echo "项目规矩：$([ -f "$R" ] && echo "$R" || echo "还没有，照 $SKD/assets/templates/project-rules.md 建 $R")"
@@ -1857,7 +1864,8 @@ for k,n,w,c in (("allow_merge_commit","合并提交",0,""),("allow_squash_merge"
     on=bool(s.get(k)); ok=(on==bool(w)); print(("  " if ok else "  【要改】")+n+"："+("开了" if on else "没开")+("" if ok else "，要"+("开" if w else "关"))+c)'
     gh api "repos/{owner}/{repo}/rules/branches/$BASE" --jq 'if length>0 then "主线保护：有" else "主线保护：没看到（老式保护规则另查）" end' 2>/dev/null); fi
   [ "${FAC_COMMANDS:-on}" = off ] || "$0" commands
-  echo "工作目录：$FD" ;;
+  echo "工作目录：$FD"
+  [ -z "$ex_err" ] || die "init 没做完：_tmp/ 还没被忽略，自动写 .git/info/exclude 被拒。${ex_err}；把 _tmp/ 写进 .gitignore 也可以" ;;
 cap)
   read -r _mt _ma <<<"$(mem_gb)"
   echo "核数 $(ncpu)，负载 $(loadavg)，可用内存 ${_ma}G"

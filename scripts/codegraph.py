@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # Input:  项目根/工作树、改动基线、符号或文件目标；本机 codegraph/spannercg CLI 与 FAC_CODEGRAPH* 环境。
 # Output: 统一信封 Schema v1 的字典/JSON；索引快照与受影响面缓存只写 _tmp/factory/cg-cache/ 和 worktree info/exclude。
+#         本地 info/exclude 全仓只从 append_exclude 写（子命令 append-exclude 给 bash 调）：落点先过 _exclude_target 的软链/越界核验。
 # Pos:    v0.15 图谱 Provider 核心（.factory/plan/codegraph-0.15.md）；纯标准库、只扩面不减法，Wave 2 由 impact/flow/repo-check/fac/pump 接入。
-import argparse, errno, fcntl, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, errno, fcntl, hashlib, json, os, re, shutil, stat, subprocess, sys, tempfile, time
 import impact as impact_rules
 import placing
 
@@ -419,25 +420,83 @@ def status(root, wt=None, *, timeout_s=3.0, env=None):
     return _envelope(provider if ok else "none", start, ok=ok, fresh=fresh, complete=complete, degraded_reason=why,
                      indexed_head=indexed, target_head=target, covered_files=_paths(data.get("covered_files")),
                      uncovered_files=_paths(data.get("uncovered_files")), index_present=os.path.isdir(os.path.join(wt, ".codegraph")), tier=prof["tier"])
-def _atomic_write(path, data):
+def _atomic_write(path, data, mode=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".atomic-", dir=os.path.dirname(path))
+    if mode is not None: os.fchmod(fd, mode)   # mkstemp 建的是 0600；调用方给了权限就照它（exclude 原文件权限照搬）
     with os.fdopen(fd, "wb") as f: f.write(data)
     os.replace(tmp, path)
-def _write_exclude(wt, timeout_s, env):
-    rc, out, err = _git(wt, ["rev-parse", "--git-path", "info/exclude"], timeout_s, env)
-    if rc != 0: return "git rev-parse info/exclude 失败：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:200]
-    p = placing.safe_text(out.decode("utf-8", "replace"), keep_newlines=False).strip()
-    if not p: return "git rev-parse info/exclude 返回空"
-    p = p if os.path.isabs(p) else os.path.join(wt, p)
-    try:
-        with open(p, encoding="utf-8") as f: lines = f.read().splitlines()
-    except OSError: lines = []
-    if ".codegraph/" not in [x.strip() for x in lines]:
-        lines.append(".codegraph/")
-        try: _atomic_write(p, ("\n".join(lines) + "\n").encode("utf-8"))
+def _within(path, root_real):
+    real = os.path.realpath(path)
+    return real == root_real or real.startswith(root_real + os.sep)
+def _exclude_target(wt, timeout_s, env):
+    """定 info/exclude 的真实路径，先过 fail-closed 核验（口径同 adopt_migrations._git_info_exclude_path），返回 (路径, 错误)：
+    wt/.git 是软链拒写（合法 worktree 的 .git 是普通文件，照常）；common_dir、common_dir/info、exclude 都不能是软链、类型要对，
+    exclude 的父目录和真实路径都要落在 realpath(common_dir) 里。任一不满足带错返回，调用方不建目录、不写盘。"""
+    def text(s): return placing.safe_text(s.decode("utf-8", "replace") if isinstance(s, bytes) else s, keep_newlines=False)[:200]
+    if os.path.islink(os.path.join(wt, ".git")):
+        return "", "拒绝写入 info/exclude：.git 是软链接，可能写向仓库外部"
+    rc, out, err = _git(wt, ["rev-parse", "--path-format=absolute", "--git-common-dir"], timeout_s, env)
+    if rc == 0:
+        common_dir = placing.safe_text(out.decode("utf-8", "replace"), keep_newlines=False).strip()
+    else:
+        rc, out, err = _git(wt, ["rev-parse", "--git-common-dir"], timeout_s, env)
+        if rc != 0: return "", "git rev-parse --git-common-dir 失败：" + text(err)
+        raw = placing.safe_text(out.decode("utf-8", "replace"), keep_newlines=False).strip()
+        common_dir = raw if os.path.isabs(raw) else os.path.join(wt, raw)
+    if not common_dir: return "", "git rev-parse --git-common-dir 返回空"
+    if os.path.islink(common_dir): return "", "拒绝写入 info/exclude：git common dir 是软链接，可能写向仓库外部"
+    common_real = os.path.realpath(common_dir)
+    if not os.path.isdir(common_real): return "", "git common dir 不存在或不是目录：{}".format(text(common_dir))
+    info_dir, ex_path = os.path.join(common_real, "info"), os.path.join(common_real, "info", "exclude")
+    for p, label, want_dir in ((info_dir, ".git/info", True), (ex_path, ".git/info/exclude", False)):
+        if os.path.islink(p): return "", "拒绝写入 info/exclude：{} 是软链接，可能写向仓库外部".format(label)
+        if os.path.exists(p) and (not os.path.isdir(p) if want_dir else os.path.isdir(p)):
+            return "", "拒绝写入 info/exclude：{} 类型异常（期望{}）".format(label, "目录" if want_dir else "文件")
+        if not _within(p, common_real): return "", "拒绝写入 info/exclude：{} 真实路径越出 git common dir".format(label)
+    if not _within(os.path.dirname(ex_path), common_real): return "", "拒绝写入 info/exclude：父目录真实路径越出 git common dir"
+    return ex_path, ""
+def append_exclude(wt, pattern, timeout_s=5, env=None):
+    """全仓本地 info/exclude 的统一写入入口（fac init、start.check_p1、图谱的 _write_exclude 都走这里）：把一条忽略规则 pattern 写进这棵工作树
+    所在仓的 info/exclude。落点由 _exclude_target 定，先过同一套 fail-closed 核验（.git、common dir、.git/info、exclude 是软链或越界一律拒，
+    不建目录、不写盘；合法 worktree 落主仓 common dir）。已有同一行（剥空白、去末尾 / 后相同）就不重复写。
+    写入拿 info 目录的排他锁：两个进程同时来先后各写各的，不丢对方那一行；临时文件加改名，做到一半被杀只留一个 .atomic-* 临时文件，exclude 本身完好。
+    exclude 原文件的权限照搬（mkstemp 建的是 0600，直接换上去共享仓里别的用户就读不了），新文件按 0666 去掉 umask，同 git 自己建的。
+    出错返回非空说明（空串是写成了或本来就有），调用方拿到说明就不建目录、不写盘。"""
+    pat = str(pattern if pattern is not None else "").strip()
+    if not pat or "\n" in pat or "\r" in pat: return "写 info/exclude：忽略规则是空的或带换行：{!r}".format(pat)
+    if pat[0] in "#!": return "写 info/exclude：忽略规则不能以 # 或 ! 开头：{}".format(pat)
+    wt = os.path.abspath(wt)
+    p, err = _exclude_target(wt, timeout_s, env)
+    if err: return err
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try: dfd = os.open(os.path.dirname(p), flags)
+    except FileNotFoundError:   # 还没有 info 目录：落点核过了在 common dir 里，建出来再锁
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        try: dfd = os.open(os.path.dirname(p), flags)
         except OSError as e: return "写 info/exclude 失败：{}".format(e)
-    return ""
+    except OSError as e: return "写 info/exclude 失败：{}".format(e)
+    try:
+        try: fcntl.flock(dfd, fcntl.LOCK_EX)
+        except OSError: pass   # 个别文件系统不给目录上锁：只少了并发保护，上面的软链和越界核验照旧
+        try:
+            with open(p, "rb") as f: text = f.read().decode("utf-8", "surrogateescape")
+        except FileNotFoundError: text = ""   # 还没有 exclude：当空文件新建
+        except OSError as e: return "读 info/exclude 失败：{}".format(e)   # 读不了就不改：不能盖掉没看过的内容
+        lines = text.split("\n")
+        if lines and lines[-1] == "": lines.pop()   # 末尾换行不算一行；内容原样留着（含不是 UTF-8 的字节）
+        key = pat.rstrip("/")
+        if any(x.strip().rstrip("/") == key for x in lines): return ""
+        try:
+            um = os.umask(0); os.umask(um)
+            mode = stat.S_IMODE(os.lstat(p).st_mode) if os.path.lexists(p) else 0o666 & ~um
+            _atomic_write(p, ("\n".join(lines + [pat]) + "\n").encode("utf-8", "surrogateescape"), mode)
+        except OSError as e: return "写 info/exclude 失败：{}".format(e)
+        return ""
+    finally:
+        os.close(dfd)   # 关句柄即放锁
+def _write_exclude(wt, timeout_s, env):
+    return append_exclude(wt, ".codegraph/", timeout_s, env)
 _LOCK_BUSY_ERRNOS = (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES)
 class _lock:
     """root 级索引锁（_tmp/factory/cg-cache/root.lock）。nonblocking=True 用 LOCK_NB：拿不到立刻关句柄抛 BlockingIOError（或同义 errno 的 OSError），
@@ -747,11 +806,17 @@ def main(argv=None):
     bp("cycles")
     q = bp("remote-plan"); q.add_argument("--project", default="")
     q = bp("sync-root"); q.set_defaults(timeout_s=15.0)
+    q = bp("append-exclude"); q.add_argument("--pattern", required=True)   # fac init 用：拒写退 1、原因进 stderr
     a = p.parse_args(argv)
     if not os.path.isdir(a.root):
         sys.stderr.write("codegraph.py：--root 指的目录不存在：{}\n".format(a.root))
         print(json.dumps(_degraded(time.monotonic(), "目标目录不存在：{}".format(a.root)), ensure_ascii=False, sort_keys=True))
         return 2
+    if a.cmd == "append-exclude":
+        err = append_exclude(a.root, a.pattern, a.timeout_s, None)
+        if err:
+            sys.stderr.write("codegraph.py：{}\n".format(err)); return 1
+        print(json.dumps({"ok": True, "pattern": a.pattern.strip()}, ensure_ascii=False, sort_keys=True)); return 0
     try:
         if a.cmd == "profile": r = profile_project(a.root)
         elif a.cmd == "status": r = status(a.root, a.wt, timeout_s=a.timeout_s)
