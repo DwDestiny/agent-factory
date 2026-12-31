@@ -2,6 +2,15 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.17.0-beta.1 · 2026-12-31
+
+> 测试版：版本化幂等迁移补丁与升版深度体检、CodeGraph 全局授权自动建库与主仓自动同步及半截空壳自愈、调度韧性与软提醒兜底及点目录自动返工修复、入队硬闸与体验机核及主桶精简，共 13 路 Wave 1/2 能力。感谢社区贡献者 [@Pidan0](https://github.com/Pidan0)（PR `#252` 版本化幂等迁移补丁与升版深度体检）。
+
+- **版本化幂等迁移补丁与升版深度体检（社区 PR `#252`，提交 `140f7b05`，感谢 `@Pidan0`）**：新增 `scripts/adopt_migrations.py` 与 `scripts/adopt_deep_audit.py`，`fac adopt --patch [--dry-run]` 支持幂等无损迁移（`.claude`/`.agent` 相对软链、`.codegraph/` 忽略、`fac factory local` 仓 `.git/info/exclude` 保护、越界/实体目录 fail-closed），同步输出只读深度体检（空转开关/缺字段、自定义引擎覆写漂移、远程场所缓存缺口）与 `fac update` 升版收尾提示。
+- **CodeGraph 全局授权自动建库、主仓自动同步与半截空壳自愈（提交 `95516b9f`、`5f75c969`、`02eb1c17`）**：`scripts/codegraph.py` 抽离单一真源 `global_configured()` / `should_auto_init()` 与 `sync-root`（不存在目录退 2）；`scripts/fac` 在 `fac land` / `fac land --batch` 合入收尾对干净且位于主线分支的主检出静默快进并调用非阻断 `sync-root`（`FAC_CODEGRAPH=off` 不起 Python，脏树/非主线不动树跳过），`fac run` 尾段复用 `should_auto_init()`；`scripts/patrol.py` 按 `FAC_PATROL_CG_SYNC_S`（缺省 900 秒）对已有 `.codegraph/` 的仓做非阻断增量同步（遇锁跳过不写冷却、不触发 15s 截断建库，支持 `.git` 文件工作树）；`scripts/codegraph.py` 支持半截空壳 `.codegraph/` 补 `init` 自愈而 `database is locked` 绝不误重建；`scripts/impact_chains.py` 同步校验 `synced` 早退口径。
+- **调度韧性、软提醒兜底与点目录自动返工修复（提交 `6115ef3e`、`1391f971`、`875d5fd3`、`40b88f57`）**：`scripts/quota.py` 在 `FAC_CROSS_FAMILY=prefer` 下区分 `near`/`quota85` 软提醒与硬阻塞、避免误拦同家兜底；`scripts/dispatch.py` 与 `scripts/pump_rework.py` 对 `FAC_DISPATCH_STEP_MAX`/`FAC_AUTO_REWORK` 越界钳位往 stderr 提示；`scripts/pump.py` 补齐手写审验单反查作者家族、悬置无 rc 的 CI 自动收口与空 stdout 结论兜底，并在 `pump_round` 收口阶段即落盘 `save_state()` 及按轮记忆同家账号并发满短路（不误伤点名场所/本机活）；`scripts/pump_rework.py` 剥离字面 `./` 修复 `.factory/`/`.agents/` 点目录被护栏②误报越界。
+- **入队硬闸、体验机核、主桶精简与双平台自检校准（提交 `fd0711f8`、`7a437463`、`25be47f8`、`d7860ba5`、`ceda1ff3`）**：`scripts/fac` 修复 `fac trial` 提交祖先链机核（同步 `references/trial.md`）与 `fac receipt` 先核工作树存在性；`scripts/forms.py` 清理散文结论残余 `**`、`scripts/start.py` 调整非 JSON 老界面仓提示顺位、`scripts/sanitize.py` 收紧包壳全大写占位低熵判定；`.factory/brief-check.sh` 补齐 `新115`/`新113`/`新97` 与 `新118`，收紧 `fac add` 对 `[测试]`/`[接口]` 判据中无断言恒退 0 的 `git status` 与不带 `--exit-code`/`--quiet` 的 `git diff` 的入队硬拦截（真断言与 `[人看]`/`[界面]`/`[实机]` 照常放行）；主桶零信息损失精简至 `36,797 B`，校准 `scripts/selfcheck/common.sh` 分片估时并修复 `scripts/selfcheck/ci.sh` 将 `__pycache__` 目录误判为可执行脚本的故障。
+
 ## 0.16.0 · 2026-12-30
 
 > 正式版（用户批准提前转，原话「直接发正式吧」，跳过 3 天测试观察期）：整合 0.16.0-beta.1 全部能力、社区 PR #251（#250 enginefault 逐行故障判定与边界加固）、社区 PR #254（远程 rsh_t stdin base64 传输与依赖 PATH 对齐，PR #258）及三路发版前体验 T01–T08 安全与门禁收口。感谢社区贡献者 [@Pidan0](https://github.com/Pidan0)（PR #251 修复 #250、PR #254 经 PR #258 整合）。
