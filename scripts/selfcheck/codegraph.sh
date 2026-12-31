@@ -1058,6 +1058,41 @@ def s_exclude_symlink():
     assert ".codegraph/" not in open(os.path.join(o3, "info", "exclude"), encoding="utf-8").read(), ".git 是软链时写进了仓外 gitdir"
     return "正常仓和真 worktree 照常写入并返回空串；.git/info、.git/info/exclude、.git 任一是软链都返回带「软链接」的错误，仓外不落盘"
 
+def s_exclude_symlink_shared():
+    # v0.17 验收 F3 同类：codegraph_brief._exclude 与 skill_sync._write_exclude 同走 codegraph._exclude_target 的 fail-closed 核验
+    # （负向核对：两处退回只认 git rev-parse --git-path 的老写法，.git/info、.git 软链两档都在仓外写出 /_ref/，红；skill_sync 老写法只认 exclude 自己是软链，报错口径也不同）
+    import skill_sync
+    out = os.path.join(T, "仓外-excl-shared"); os.makedirs(out)
+    def brief(r): return codegraph_brief._exclude(r)
+    def sync(r):
+        try: skill_sync._write_exclude(r); return ""
+        except skill_sync.Blocked as e: return str(e)
+    def text(p): return open(p, encoding="utf-8").read() if os.path.exists(p) else None
+    rb = repo("cg-excls-b", {"a.py": "x=1\n"}); exb = os.path.join(rb, ".git", "info", "exclude")
+    assert brief(rb) == "" and "/_ref/" in text(exb) and brief(rb) == "" and text(exb).count("/_ref/") == 1, "正常仓：codegraph_brief"
+    rs = repo("cg-excls-s", {"a.py": "x=1\n"}); exs = os.path.join(rs, ".git", "info", "exclude")
+    assert sync(rs) == "" and "/_ref/" in text(exs), "正常仓：skill_sync"
+    wtb, wts = os.path.join(T, "cg-excls-wt-b"), os.path.join(T, "cg-excls-wt-s")
+    git(rb, "worktree", "add", "-q", wtb, "-b", "exclsb"); git(rs, "worktree", "add", "-q", wts, "-b", "exclss")
+    assert brief(wtb) == "" and text(exb).count("/_ref/") == 1 and not os.path.exists(os.path.join(wtb, ".git", "info")), "合法 worktree：codegraph_brief 该写主仓 common dir"
+    assert sync(wts) == "" and text(exs).count("/_ref/") == 1 and not os.path.exists(os.path.join(wts, ".git", "info")), "合法 worktree：skill_sync 该写主仓 common dir"
+    def laid(tag, kind):   # 返回 (仓路径, 仓外 exclude 落点)；info、exclude 两档仓外目录先建好（软链指向真目录），dotgit 档 .git 整个挪成仓外目录本身
+        r = repo("cg-excls-" + tag, {"a.py": "x=1\n"}); o = os.path.join(out, tag); gi = os.path.join(r, ".git", "info"); target = os.path.join(o, "exclude")
+        if kind == "info": os.makedirs(o); shutil.rmtree(gi); os.symlink(o, gi)
+        elif kind == "exclude":
+            os.makedirs(o); os.makedirs(gi, exist_ok=True)
+            if os.path.exists(os.path.join(gi, "exclude")): os.remove(os.path.join(gi, "exclude"))
+            os.symlink(target, os.path.join(gi, "exclude"))
+        else:
+            shutil.move(os.path.join(r, ".git"), o); os.symlink(o, os.path.join(r, ".git")); target = os.path.join(o, "info", "exclude")   # .git 整个挪成仓外目录本身
+        return r, target
+    for kind in ("info", "exclude", "dotgit"):
+        for name, fn, tag in (("codegraph_brief._exclude", brief, "b"), ("skill_sync._write_exclude", sync, "s")):
+            r, target = laid("%s-%s" % (kind, tag), kind); before = text(target); e = fn(r)
+            assert e and "拒绝写入 info/exclude" in e and "软链接" in e, (kind, name, e)
+            assert text(target) == before and "/_ref/" not in (text(target) or ""), (kind, name, "仓外被写出了 exclude", text(target))
+    return "正常仓和真 worktree 两处都照常写入（worktree 落主仓 common dir）；.git/info、.git/info/exclude、.git 任一是软链，codegraph_brief._exclude 返回带「软链接」的错误、skill_sync._write_exclude 抛同口径 Blocked，仓外不落盘"
+
 CHECKS = [
     ("项目画像分级：小仓/纯 Shell 仓 Tier 3 零落盘，大仓选 Tier 1", s_tier),
     ("FAC_CODEGRAPH=off：五个入口都退 provider=none，零子进程", s_off),
@@ -1091,6 +1126,7 @@ CHECKS = [
     ("首次 init 退 0 但 sync 仍报未初始化：原因写「init 已退 0，没再补跑」不当成 init 失败", s_first_init_ok_uninit),
     ("impact_chains：索引没就绪（ensure_worktree_index ok=False）早退，原因不被 affected 盖掉", s_chains_early_exit),
     ("info/exclude 软链防线：.git、.git/info、.git/info/exclude 是软链一律拒写不落盘，正常仓与真 worktree 照常写入", s_exclude_symlink),
+    ("info/exclude 软链防线同口径：codegraph_brief._exclude、skill_sync._write_exclude 同走 _exclude_target，三种软链布置一律拒写不落盘，正常仓与真 worktree 照常写入", s_exclude_symlink_shared),
 ]
 for label, fn in CHECKS:
     try:
@@ -1106,7 +1142,7 @@ PY
 t0=$(date +%s)
 python3 "$T/cg_probe.py" "$H" "$T" > "$T/cg_probe.out" 2> "$T/cg_probe.err"; prc=$?
 cgt=$(( $(date +%s) - t0 ))
-# 第 39 片现 32 条探针（13 条起步，含 4 套假 SSH 远端 prepare/start 与慢超时夹具；v0.17 先加主仓同步 4 条到 27 条，再加自愈、非阻断锁等 4 条，红队收口加 info/exclude 软链防线 1 条）。
+# 第 39 片现 33 条探针（13 条起步，含 4 套假 SSH 远端 prepare/start 与慢超时夹具；v0.17 先加主仓同步 4 条到 27 条，再加自愈、非阻断锁等 4 条，红队收口加 info/exclude 软链防线 1 条，验收返工 F3 再加简报/技能同步同口径 1 条）。
 # Linux 2-vCPU CI 并发跑 4 片时实测 19～23 秒；慢速 macOS CI 3 片并发实测 54 秒（beta Run 52945239044 macos-latest 3/4：31 条全过，却被旧的 45 秒上限判红）。
 # 稳态上限默认 120 秒（CG_SELFCHECK_MAX_S 可覆盖；空、非负整数以外的值退回 120）：给慢机留 2 倍以上余量，仍只拦真正挂死（300 秒建库挂死、死锁）。
 # 负向核对：CG_SELFCHECK_MAX_S=0 或退回 15 秒这类过紧阈值时，下面这条耗时项必红。
