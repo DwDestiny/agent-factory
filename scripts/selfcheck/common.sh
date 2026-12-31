@@ -286,7 +286,7 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "36	+places.sh sched_b.sh	351" \
     "37	+places.sh sched_c.sh	330" \
     "38	proto.sh	25" \
-    "39	codegraph.sh	20" \
+    "39	codegraph.sh	55" \
     "40	+places.sh +schedproj.sh +rb.sh pump_b.sh	290" \
     "41	pstep_b.sh	225" \
     "42	adopt_patch.sh	10"
