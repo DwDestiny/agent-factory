@@ -424,12 +424,39 @@ def _atomic_write(path, data):
     fd, tmp = tempfile.mkstemp(prefix=".atomic-", dir=os.path.dirname(path))
     with os.fdopen(fd, "wb") as f: f.write(data)
     os.replace(tmp, path)
+def _within(path, root_real):
+    real = os.path.realpath(path)
+    return real == root_real or real.startswith(root_real + os.sep)
+def _exclude_target(wt, timeout_s, env):
+    """定 info/exclude 的真实路径，先过 fail-closed 核验（口径同 adopt_migrations._git_info_exclude_path），返回 (路径, 错误)：
+    wt/.git 是软链拒写（合法 worktree 的 .git 是普通文件，照常）；common_dir、common_dir/info、exclude 都不能是软链、类型要对，
+    exclude 的父目录和真实路径都要落在 realpath(common_dir) 里。任一不满足带错返回，调用方不建目录、不写盘。"""
+    def text(s): return placing.safe_text(s.decode("utf-8", "replace") if isinstance(s, bytes) else s, keep_newlines=False)[:200]
+    if os.path.islink(os.path.join(wt, ".git")):
+        return "", "拒绝写入 info/exclude：.git 是软链接，可能写向仓库外部"
+    rc, out, err = _git(wt, ["rev-parse", "--path-format=absolute", "--git-common-dir"], timeout_s, env)
+    if rc == 0:
+        common_dir = placing.safe_text(out.decode("utf-8", "replace"), keep_newlines=False).strip()
+    else:
+        rc, out, err = _git(wt, ["rev-parse", "--git-common-dir"], timeout_s, env)
+        if rc != 0: return "", "git rev-parse --git-common-dir 失败：" + text(err)
+        raw = placing.safe_text(out.decode("utf-8", "replace"), keep_newlines=False).strip()
+        common_dir = raw if os.path.isabs(raw) else os.path.join(wt, raw)
+    if not common_dir: return "", "git rev-parse --git-common-dir 返回空"
+    if os.path.islink(common_dir): return "", "拒绝写入 info/exclude：git common dir 是软链接，可能写向仓库外部"
+    common_real = os.path.realpath(common_dir)
+    if not os.path.isdir(common_real): return "", "git common dir 不存在或不是目录：{}".format(text(common_dir))
+    info_dir, ex_path = os.path.join(common_real, "info"), os.path.join(common_real, "info", "exclude")
+    for p, label, want_dir in ((info_dir, ".git/info", True), (ex_path, ".git/info/exclude", False)):
+        if os.path.islink(p): return "", "拒绝写入 info/exclude：{} 是软链接，可能写向仓库外部".format(label)
+        if os.path.exists(p) and (not os.path.isdir(p) if want_dir else os.path.isdir(p)):
+            return "", "拒绝写入 info/exclude：{} 类型异常（期望{}）".format(label, "目录" if want_dir else "文件")
+        if not _within(p, common_real): return "", "拒绝写入 info/exclude：{} 真实路径越出 git common dir".format(label)
+    if not _within(os.path.dirname(ex_path), common_real): return "", "拒绝写入 info/exclude：父目录真实路径越出 git common dir"
+    return ex_path, ""
 def _write_exclude(wt, timeout_s, env):
-    rc, out, err = _git(wt, ["rev-parse", "--git-path", "info/exclude"], timeout_s, env)
-    if rc != 0: return "git rev-parse info/exclude 失败：" + placing.safe_text(err.decode("utf-8", "replace"), keep_newlines=False)[:200]
-    p = placing.safe_text(out.decode("utf-8", "replace"), keep_newlines=False).strip()
-    if not p: return "git rev-parse info/exclude 返回空"
-    p = p if os.path.isabs(p) else os.path.join(wt, p)
+    p, err = _exclude_target(wt, timeout_s, env)
+    if err: return err
     try:
         with open(p, encoding="utf-8") as f: lines = f.read().splitlines()
     except OSError: lines = []

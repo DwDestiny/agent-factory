@@ -1037,6 +1037,27 @@ else: sys.exit(2)
     assert os.path.isfile(os.path.join(rh3, "fac", "work", "cgj", ".codegraph", "index.db"))
     return "假 SSH/假 codegraph：远端有 CLI 时 prepare 在 ~/fac/codegraph/<REPO_KEY> init+sync（二次增量只 sync），start 把快照放进工作树并写 info/exclude 保持零脏树、bin 进 run.env FAC_EXTRA_PATH；缺 CLI/off/sync 失败/超时各一行诊断且退 0；中文路径 TMPDIR 下 source run.env 正反核对通过；FAC_TOOLS_DIR/tool/bin/codegraph 命中"
 
+def s_exclude_symlink():
+    # v0.17 红队 T03：写 info/exclude 前先过 fail-closed 核验（负向核对：退回只认 git rev-parse --git-path 的老写法，三种软链布置都在仓外写出 .codegraph/，红）
+    r = repo("cg-excl", {"a.py": "x=1\n"}); out = os.path.join(T, "仓外-excl"); os.makedirs(out)
+    ex = os.path.join(r, ".git", "info", "exclude")
+    assert codegraph._write_exclude(r, 5.0, None) == "" and ".codegraph/" in open(ex, encoding="utf-8").read(), "正常仓"
+    wt = os.path.join(T, "cg-excl-wt"); git(r, "worktree", "add", "-q", wt, "-b", "exclwt")
+    assert codegraph._write_exclude(wt, 5.0, None) == "" and not os.path.exists(os.path.join(wt, ".git", "info")), "合法 worktree"
+    assert open(ex, encoding="utf-8").read().count(".codegraph/") == 1, "worktree 该写主仓 common dir 的 exclude"
+    o1 = os.path.join(out, "info-link"); os.makedirs(o1); shutil.rmtree(os.path.join(r, ".git", "info")); os.symlink(o1, os.path.join(r, ".git", "info"))
+    e1 = codegraph._write_exclude(r, 5.0, None)
+    r2 = repo("cg-excl2", {"a.py": "x=1\n"}); o2 = os.path.join(out, "excl-link"); os.makedirs(o2)
+    os.makedirs(os.path.join(r2, ".git", "info"), exist_ok=True); ex2 = os.path.join(r2, ".git", "info", "exclude")
+    if os.path.exists(ex2): os.remove(ex2)
+    os.symlink(os.path.join(o2, "exclude"), ex2); e2 = codegraph._write_exclude(r2, 5.0, None)
+    r3 = repo("cg-excl3", {"a.py": "x=1\n"}); o3 = os.path.join(out, "dotgit-link"); shutil.move(os.path.join(r3, ".git"), o3); os.symlink(o3, os.path.join(r3, ".git"))
+    e3 = codegraph._write_exclude(r3, 5.0, None)
+    assert e1 and e2 and e3 and all("拒绝写入 info/exclude" in e and "软链接" in e for e in (e1, e2, e3)), (e1, e2, e3)
+    assert not os.path.exists(os.path.join(o1, "exclude")) and not os.path.exists(os.path.join(o2, "exclude")), "仓外目录被写出了 exclude"
+    assert ".codegraph/" not in open(os.path.join(o3, "info", "exclude"), encoding="utf-8").read(), ".git 是软链时写进了仓外 gitdir"
+    return "正常仓和真 worktree 照常写入并返回空串；.git/info、.git/info/exclude、.git 任一是软链都返回带「软链接」的错误，仓外不落盘"
+
 CHECKS = [
     ("项目画像分级：小仓/纯 Shell 仓 Tier 3 零落盘，大仓选 Tier 1", s_tier),
     ("FAC_CODEGRAPH=off：五个入口都退 provider=none，零子进程", s_off),
@@ -1069,6 +1090,7 @@ CHECKS = [
     ("锁占用非阻断：另一进程持 root.lock 时 nonblocking=True 立即返回 skipped/lock_busy 跳过信封", s_sync_lock_busy),
     ("首次 init 退 0 但 sync 仍报未初始化：原因写「init 已退 0，没再补跑」不当成 init 失败", s_first_init_ok_uninit),
     ("impact_chains：索引没就绪（ensure_worktree_index ok=False）早退，原因不被 affected 盖掉", s_chains_early_exit),
+    ("info/exclude 软链防线：.git、.git/info、.git/info/exclude 是软链一律拒写不落盘，正常仓与真 worktree 照常写入", s_exclude_symlink),
 ]
 for label, fn in CHECKS:
     try:
@@ -1084,7 +1106,7 @@ PY
 t0=$(date +%s)
 python3 "$T/cg_probe.py" "$H" "$T" > "$T/cg_probe.out" 2> "$T/cg_probe.err"; prc=$?
 cgt=$(( $(date +%s) - t0 ))
-# 第 39 片现 31 条探针（13 条起步，含 4 套假 SSH 远端 prepare/start 与慢超时夹具；v0.17 先加主仓同步 4 条到 27 条，再加自愈、非阻断锁等 4 条）。
+# 第 39 片现 32 条探针（13 条起步，含 4 套假 SSH 远端 prepare/start 与慢超时夹具；v0.17 先加主仓同步 4 条到 27 条，再加自愈、非阻断锁等 4 条，红队收口加 info/exclude 软链防线 1 条）。
 # Linux 2-vCPU CI 并发跑 4 片时实测 19～23 秒；慢速 macOS CI 3 片并发实测 54 秒（beta Run 52945239044 macos-latest 3/4：31 条全过，却被旧的 45 秒上限判红）。
 # 稳态上限默认 120 秒（CG_SELFCHECK_MAX_S 可覆盖；空、非负整数以外的值退回 120）：给慢机留 2 倍以上余量，仍只拦真正挂死（300 秒建库挂死、死锁）。
 # 负向核对：CG_SELFCHECK_MAX_S=0 或退回 15 秒这类过紧阈值时，下面这条耗时项必红。
