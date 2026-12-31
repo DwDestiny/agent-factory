@@ -800,7 +800,7 @@ def _print_patch_text(payload):
     elif missing:
         print("仍有 {} 项基础规范缺口（未更新 synced-version）：{}".format(
             len(missing), "、".join(m["id"] for m in missing)))
-        print("请补齐缺口后执行 fac adopt --done 确认对齐")
+        print("运行 fac adopt 查看各项说明与补齐方式，补齐后执行 fac adopt --done 确认对齐")
     elif needs_decision:
         print("存在 {} 项待拍板决策（未自动更新 synced-version），确认后可执行 fac adopt --done".format(len(needs_decision)))
     elif blocked:

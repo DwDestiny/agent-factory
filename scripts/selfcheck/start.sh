@@ -2011,3 +2011,33 @@ PY17U
 [ $r = 0 ] || { echo "--V17u rc=$u1/$u2/$u3 status_line=$sl hint_line=$hl help_hint=$uh usage_line=$ul--"; head -3 "$T/v17u1.out"; echo "--stderr--"; head -5 "$T/v17u1.err" "$T/v17u2.err"; }
 ok "V17 老界面仓 fac start --status（非 JSON）：开工状态行在最前，迁移提示挪到状态摘要（含规划四步）之后压轴；--status --json stdout 仍纯 JSON、提示走 stderr；--help 仍先提示后用法" $r
 cd "$T/r" || exit 2
+
+# ---------- v017 T07：M2 未核过（cache_only=True）时按本机有无候选工人给不同 todo ----------
+# cands 非空（已装工人、仅未探测）不得误让用户“装一家”，应提示跑 fac start 核已装工人；
+# cands 为空（FAC_ENGINES=none）才提示装一家，且给出仓库 scripts/engines/README.md 的绝对路径。
+# （负向核对：todo 写死“装一家能用的工人”时 v17nh 红；cands 为空时不指 README 绝对路径时 v17eh 红）
+V17MH="$T/st/v17m2-home"; rm -rf "$V17MH"
+v17nh="$(env -u FAC_INTERNAL FAC_HOME="$V17MH" FAC_ENGINES='waga wagb' python3 - "$H" "$PWD" <<'PYV17NH'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import start
+res = start.check_m2(sys.argv[2], do_probe=False, cache_only=True)
+todo = res.get("todo", "")
+print("v17nh", res.get("status") == "failed", "装一家" not in todo, "fac start" in todo and "已装工人" in todo)
+PYV17NH
+)"; v17nh_rc=$?
+has "$v17nh" 'v17nh True True True'; v17nh_msg=$?
+V17MH2="$T/st/v17m2-home2"; rm -rf "$V17MH2"
+v17eh="$(env -u FAC_INTERNAL FAC_HOME="$V17MH2" FAC_ENGINES=none python3 - "$H" "$PWD" <<'PYV17EH'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts"); import start
+res = start.check_m2(sys.argv[2], do_probe=False, cache_only=True)
+todo = res.get("todo", "")
+readme = os.path.join(os.path.dirname(os.path.abspath(start.__file__)), "engines", "README.md")
+print("v17eh", res.get("status") == "failed", "装一家" in todo, readme in todo and os.path.isabs(readme) and os.path.isfile(readme))
+PYV17EH
+)"; v17eh_rc=$?
+has "$v17eh" 'v17eh True True True'; v17eh_msg=$?
+[ "$v17nh_rc$v17nh_msg$v17eh_rc$v17eh_msg" = 0000 ]; r=$?
+[ $r = 0 ] || { echo "--v17 T07 nh=[$v17nh] eh=[$v17eh]--"; }
+ok "v017 T07 M2 cache_only：cands 非空时 todo 不提“装一家”而提示跑 fac start 核已装工人；cands 为空时 todo 提示装一家并含 scripts/engines/README.md 绝对路径" $r
+cd "$T/r" || exit 2

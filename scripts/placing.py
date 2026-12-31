@@ -3000,7 +3000,10 @@ def path_in_use(root, real, skip_pid=0, skip_out=""):
                     if _under(real, rp):
                         # 登记在仓根 rr 本身（根仓巡园/只读调研）不占 rr/_tmp/ 下独立的子工作树或证据目录；
                         # 目标就是 rr 本身、或恰好等于/包含这件活的 out 目录，照旧拦
-                        in_tmp = real != rr and _under(real, os.path.join(rr, "_tmp"))
+                        in_tmp = real != rr and (
+                            _under(real, os.path.join(rr, "_tmp"))
+                            or _under(real, os.path.join(rr, ".factory", "pump"))
+                        )
                         hits_out = bool(out_real) and _under(out_real, real)
                         if not (rp == rr and in_tmp and not hits_out):
                             return "在用：进程 %d（%s）还在这件活里" % (pid, n)
