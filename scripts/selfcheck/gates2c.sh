@@ -686,6 +686,7 @@ rm -f .factory/trial/9.9.md
 
 # 12. 返工回归：F1 完整测试任务书动态段写真实轮次令牌，端到端走通生成→派工→verdict→check VERIFIED→ready 放行
 cd "$FT" || exit 2
+FT_SHARED_EV_BEFORE="$(cat "$H/_tmp/evidence/verdict" 2>/dev/null || true)"
 echo e2e >> i.js; git add i.js; git commit -qm "完整测试端到端"
 H2="$(git rev-parse HEAD)"
 printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$H2" > _tmp/factory/rel/brief.md
@@ -703,6 +704,11 @@ has "$o3" '完整测试核验：VERIFIED' && has "$o4" '放行：'; ft_g=$?
 [ "$ft_a" = 0 ] && [ "$ft_b" = 0 ] && [ "$ft_c" = 0 ] && [ "$ft_d" = 0 ] && [ "$ft_e" = 0 ] && [ "$ft_f" = 0 ] && [ "$ft_g" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F1 ft_a=$ft_a ft_b=$ft_b ft_c=$ft_c ft_d=$ft_d ft_e=$ft_e ft_f=$ft_f ft_g=$ft_g--"; printf '%s\n' "$o" "$o2" "$o3" "$o4"; [ -f _tmp/factory/fulltest/brief.run.md ] && grep -n '^轮次：' _tmp/factory/fulltest/brief.run.md; cat _tmp/evidence/verdict 2>/dev/null; }
 ok "完整测试 F1：fac fulltest 生成任务书→fac run 派工出的 brief.run.md 含真实轮次令牌→工人写 verdict→check --record 判 VERIFIED→fac ready 放行（${FTRT}）" $r
+rm -rf "$FT/_tmp/evidence"
+FT_SHARED_EV_AFTER="$(cat "$H/_tmp/evidence/verdict" 2>/dev/null || true)"
+[ ! -e "$FT/_tmp/evidence" ] && [ "$FT_SHARED_EV_BEFORE" = "$FT_SHARED_EV_AFTER" ]; ft_iso=$?
+[ "$ft_iso" = 0 ] || echo "--新123 隔离：夹具 evidence 残留=$(ls -A "$FT/_tmp/evidence" 2>/dev/null | tr '\n' ' ') 共享证据变化=${FT_SHARED_EV_BEFORE:+有}->${FT_SHARED_EV_AFTER:+有}--"
+ok "新123 隔离：F1 端到端派工写出的夹具 _tmp/evidence 已清理不残留，共享仓库 _tmp/evidence/verdict 不被自检夹具覆盖" $ft_iso
 
 
 # 13. 返工回归 F2：同一提交先记 VERIFIED、再记 NOT_VERIFIED，status 和 fac ready 都按最新一条拦下
@@ -986,6 +992,747 @@ tr18="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/temp
 [ $r = 0 ] || { echo "--F8 a=$ft_a b=$ft_b total=$tot18 skill=$(wc -c < "$SKF") trial=$tr18--"; }
 ok "完整测试 F8：SKILL.md 保留开工厂/用工厂推进/画业务图/值不值得做/完整测试触发词与同家验收、额度用完等不降级、合并前要用户原话、一个项目一个，主桶 ${tot18}≤38000、SKILL.md $(wc -c < "$SKF")≤9000、trial ${tr18}≤3200" $r
 
+
+ftfx() { local d="$1"; shift; ( cd "$d" && env -u FAC_UI -u FAC_TEST_ACCOUNT -u FAC_UI_DESIGN bash "$F" fulltest "$@" ); }
+# 20a. v018 返工 F1/F5：Issue #269 括号负例边界（F1 结构白名单正反样本 + 真实失败状态词/括号内失败词边界，正反机核与端到端）
+FT269_POS=(
+  'cli_exec：过，实跑通过（含选址失败不兜底本机、提交失败保草稿、网络失败回退与失败提示、失败报错校验）'
+  'cli_exec：过（含失败提示、失败回退、失败保草稿、失败不兜底、失败报错、失败拦截、失败处理、失败告警）'
+  'cli_exec：过（含失败回滚、失败重试、失败兜底、失败降级、失败恢复、失败保护）'
+  'cli_exec：过（含失败不兜底本机、提交失败保草稿）'
+  'cli_exec：过（覆盖失败保草稿/失败回退；失败提示）'
+  'cli_exec：过（含报错提示、报错拦截、报错兜底、报错处理、报错校验、错误处理、错误提示、错误恢复、错误兜底、错误拦截、错误校验）'
+  'cli_exec：PASS（含失败提示）'
+  'cli_exec：OK（含失败提示）'
+  'cli_exec：VERIFIED（含失败提示）'
+  # 返工第 5 轮 F1/F2：括号尾部正向白名单与 #238 正态清晰度形容词正例
+  'cli_exec：过 + 错误处理清楚'
+  'cli_exec：过，报错提示清楚'
+  'cli_exec：过，报错提示清楚，退出 0'
+  'cli_exec：过（含失败提示），退出 0'
+  # 返工第 8 轮 F1：组合否定语法防误伤正例
+  'cli_exec：过，没出错 rc=0'
+  'cli_exec：过，无异常 rc=0'
+)
+FT269_NEG=(
+  'cli_exec：过，失败提示缺失'
+  'cli_exec：过，失败回退未生效'
+  'cli_exec：过，提交失败保草稿未生效'
+  'cli_exec：选址失败'
+  'cli_exec：过，rc=1 失败提示'
+  'cli_exec：过，失败提示未能生效'
+  'cli_exec：过（含失败提示，未能生效）'
+  'cli_exec：过（含失败提示，没有生效）'
+  'cli_exec：过（含失败提示，不生效）'
+  'cli_exec：过（含失败提示，未生效）'
+  'cli_exec：过（含失败提示，没生效）'
+  'cli_exec：过（含失败提示，失效）'
+  'cli_exec：过（含失败提示，缺失）'
+  'cli_exec：过（含失败提示，缺漏）'
+  'cli_exec：过（含失败提示，无效）'
+  'cli_exec：过（含失败提示，错误）'
+  'cli_exec：过（含失败提示，异常）'
+  'cli_exec：过（含失败提示，崩溃）'
+  'cli_exec：过（含失败提示，未通过）'
+  'cli_exec：过（含失败提示，不通过）'
+  'cli_exec：过（含失败提示，多一个词）'
+  'cli_exec：过（含失败提示，fail）'
+  'cli_exec：过（含失败提示，rc=1）'
+  'cli_exec：过（含失败提示，exit 1）'
+  'cli_exec：过（含失败提示缺失）'
+  'cli_exec：过（含失败回退未生效）'
+  'cli_exec：过（含失败提示，未触发）'
+  'cli_exec：过（含失败提示，没出来）'
+  'cli_exec：过（含失败提示，没拦截）'
+  'cli_exec：过（含失败提示，未保住）'
+  'cli_exec：过（含失败提示，丢失）'
+  'cli_exec：过（含失败提示，exit 2）'
+  'cli_exec：过（含失败提示，ERROR）'
+  'cli_exec：失败（含失败提示）'
+  'cli_exec：过，失败提示缺失（含失败回退）'
+  'cli_exec：过，失败回退未生效（含失败提示）'
+  'cli_exec：实跑（含失败提示）'
+  'cli_exec：过（错误）'
+  # 返工第 3 轮 F1：能力名词前的否定/缺失/遗漏前缀与英文否定前缀一律不得被剥掉，端到端降级为 INCONCLUSIVE（绝非 VERIFIED）
+  'cli_exec：过（缺少失败提示）'
+  'cli_exec：过（无失败提示）'
+  'cli_exec：过（不支持失败提示）'
+  'cli_exec：过（忘了失败提示）'
+  'cli_exec：过（漏了失败提示）'
+  'cli_exec：过（no失败提示）'
+  # 返工第 5 轮 F1/F2：括号尾部非白名单一律拒剥，以及不了/没上线与正态形容词否定边界
+  'cli_exec：过（含失败提示），通过不了'
+  'cli_exec：过（含失败提示），没上线'
+  'cli_exec：过（含失败提示），待确认'
+  'cli_exec：过 + 错误处理不清楚'
+  'cli_exec：过 + 错误处理清楚，通过不了'
+  'cli_exec：过 + 错误处理清楚，没上线'
+  'cli_exec：过，错误处理没做'
+  # 返工第 6 轮 F1：并列正态子句剥离后的残余尾部非闭合正向白名单一律拒剥并降级 INCONCLUSIVE
+  'cli_exec：过 + 错误处理清楚，待确认'
+  'cli_exec：过 + 错误处理清楚，仅部分生效'
+  'cli_exec：过 + 错误处理清楚，未确认'
+  'cli_exec：过 + 错误处理清楚，还有问题'
+  'cli_exec：过，报错提示清楚，待确认'
+  'cli_exec：过 + 审批失败回滚已实拍，待确认'
+  # 返工第 8 轮 F1：组合否定语法典型负例
+  'cli_exec：过，出错了'
+  'cli_exec：过，没效果'
+  'cli_exec：过，不起效'
+  'cli_exec：过，tests not run'
+  'cli_exec：过，not executed'
+  'cli_exec：过，never ran'
+  'cli_exec：过，no effect'
+  'cli_exec：过，无响应'
+  'cli_exec：过，打不开'
+  'cli_exec：过，走不通'
+  'cli_exec：过，不达标'
+  'cli_exec：过，出问题了'
+)
+python3 - "$H" "${FT269_POS[@]}" -- "${FT269_NEG[@]}" <<'PY269'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+args = sys.argv[2:]
+i = args.index("--")
+pos, neg = args[:i], args[i + 1:]
+bad = [s for s in pos if not fulltest.line_proves_pass(s)] + [s for s in neg if fulltest.line_proves_pass(s)]
+if bad:
+    raise SystemExit("line_proves_pass 判错：%r" % bad)
+PY269
+t269_lp=$?
+FT269="$T/ft269"; mkdir -p "$FT269/.factory" "$FT269/ev"; git -C "$FT269" init -q
+printf 'FAC_UI=no\n' > "$FT269/.factory/config"
+printf '证据\n' > "$FT269/ev/1.txt"
+t269_bad=""
+for body in "${FT269_NEG[@]}"; do
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; t269_a=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && ! has "$o" '完整测试核验：VERIFIED' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$t269_a" -ne 0 ] || t269_bad="$t269_bad [证据-:$body rc=$t269_a]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; t269_b=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && ! has "$o" '完整测试核验：VERIFIED' && has "$o" '机械断言没有实跑记录' && [ "$t269_b" -ne 0 ] || t269_bad="$t269_bad [verdict-:$body rc=$t269_b]"
+done
+for body in "${FT269_POS[@]}"; do
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; t269_c=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$t269_c" = 0 ] || t269_bad="$t269_bad [verdict+:$body rc=$t269_c]"
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; t269_d=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$t269_d" = 0 ] || t269_bad="$t269_bad [证据+:$body rc=$t269_d]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+done
+[ -z "$t269_bad" ] && [ "$t269_lp" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F5 #269 lp=$t269_lp bad=$t269_bad--"; printf '%s\n' "$o"; }
+ok "v018 F5 #269 括号负例边界（结构白名单）：括号内每个子项严格匹配白名单且无否定/失败残词才剥离，正向括号说明全判 True；未能生效/没有生效/不生效/未生效/没生效/失效/缺失/错误/异常/无效/多一个词等任一子项不合规整段不剥、全判 False；缺少/无/不支持/忘了/漏了/no 前缀与端到端证据正文均降级 INCONCLUSIVE（绝非 VERIFIED）" $r
+
+# 20a2. v018 返工第 4 轮：F1 闭合正向领域名词白名单/平铺括号、F2 闭合正态子句与否定词加固、F3 多行 fail-closed 结算回归
+FT269_F1_POS=(
+  'cli_exec：过，实跑通过（含选址失败不兜底本机、提交失败保草稿、网络失败回退与失败提示、失败报错校验）'
+  'cli_exec：过（覆盖接口失败重试、表单提交失败保草稿）'
+)
+ZWSP="$(python3 -c 'import sys; sys.stdout.write("\u200b")')"
+FT269_F1_NEG=(
+  'cli_exec：过（absent失败提示）'
+  'cli_exec：过（missed失败提示）'
+  'cli_exec：过（none失败提示）'
+  'cli_exec：过（lacks失败提示）'
+  'cli_exec：过（omit失败提示）'
+  'cli_exec：过（gone失败提示）'
+  'cli_exec：过（lost失败提示）'
+  'cli_exec：过（失去失败提示）'
+  'cli_exec：过（匮乏失败提示）'
+  'cli_exec：过（删除失败提示）'
+  'cli_exec：过（按失败处理）'
+  'cli_exec：过（命令失败报错）'
+  'cli_exec：过（absent（含失败提示））'
+  'cli_exec：过（含失败提示）（absent）'
+  'cli_exec：过，absent（含失败提示）'
+  'cli_exec：过（、失败提示）'
+  'cli_exec：过（失败提示、）'
+  "cli_exec：过（${ZWSP}失败提示）"
+  "测试${ZWSP}通过。"
+  'cli_exec：过（含失败提示）gone'
+  'cli_exec：过（含失败提示），但没上线'
+  'cli_exec：过（）（含失败提示）'
+  'cli_exec：过（含失败提示)'
+  'cli_exec：过(含失败提示）'
+)
+FT269_F2_POS=(
+  'ui_hard：过 + 审批失败回滚已实拍'
+  'restart_persist：过 + 开关失败回滚单测通过'
+  'cli_exec：过 + 审批失败回滚已实拍'
+  'cli_exec：过 + 开关失败回滚单测通过'
+  'cli_exec：过，account=tester@example.invalid rc=0'
+  'cli_exec：过，commit bad12345 deadbeef rc=0'
+  'ui_hard：过，页面无白屏、无闪退、不卡死'
+  'cli_exec：过，页面无白屏、无闪退、不卡死'
+  'cli_exec：过 + 审批失败回滚已实拍 + 开关失败重试单测通过'
+  'cli_exec：过，失败回滚已实拍'
+)
+FT269_F2_NEG=(
+  'cli_exec：过，失败重试没做'
+  'cli_exec：过，失败兜底不可用'
+  'cli_exec：过，缺失败回滚'
+  'cli_exec：过，无失败兜底'
+  'cli_exec：过 + 无审批失败回滚已实拍'
+  'cli_exec：过，失败回滚未实现'
+  'cli_exec：过，坏了'
+  'cli_exec：过，未测'
+  'cli_exec：过，失败重试形同虚设'
+  'cli_exec：过 + 审批失败回滚通过不了'
+)
+python3 - "$H" "${FT269_F1_POS[@]}" "${FT269_F2_POS[@]}" -- "${FT269_F1_NEG[@]}" "${FT269_F2_NEG[@]}" <<'PY269F12'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+args = sys.argv[2:]
+i = args.index("--")
+pos, neg = args[:i], args[i + 1:]
+bad = [s for s in pos if not fulltest.line_proves_pass(s)] + [s for s in neg if fulltest.line_proves_pass(s)]
+if bad:
+    raise SystemExit("line_proves_pass 判错：%r" % bad)
+PY269F12
+t269f12_lp=$?
+python3 - "$H" <<'PY269F3'
+import pathlib, shutil, sys, tempfile
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+assert fulltest._classify_line_for_verdict('cli_exec：过，退出 0') == 'pass'
+assert fulltest._classify_line_for_verdict('cli_exec：失败提示未能生效') == 'fail'
+assert fulltest._classify_line_for_verdict('0 报错') == 'neutral'
+assert fulltest.line_is_explicit_fail('cli_exec：失败提示未能生效')
+d = pathlib.Path(tempfile.mkdtemp())
+try:
+    p1 = d / 'a.txt'; p1.write_text('cli_exec：过，退出 0\ncli_exec：失败提示未能生效\n', encoding='utf-8')
+    p2 = d / 'b.txt'; p2.write_text('cli_exec：失败提示未能生效\ncli_exec：过，退出 0\n', encoding='utf-8')
+    p3 = d / 'c.txt'; p3.write_text('$ pay-test\n0 报错\nrc=0 PASS\n', encoding='utf-8')
+    p4 = d / 'd.txt'; p4.write_text('cli_exec：过，退出 0\nrc=1 FAIL\n', encoding='utf-8')
+    p5 = d / 'e.txt'; p5.write_text('cli_exec：过，退出 0\n0 failed, 0 passed\n', encoding='utf-8')
+    assert not fulltest.evidence_file_proves(str(p1))
+    assert not fulltest.evidence_file_proves(str(p2))
+    assert fulltest.evidence_file_proves(str(p3))
+    assert not fulltest.evidence_file_proves(str(p4))
+    assert not fulltest.evidence_file_proves(str(p5))
+finally:
+    shutil.rmtree(d)
+assert not fulltest.assertion_in_verdict('cli_exec：过，退出 0\ncli_exec：失败提示未能生效\n', 'cli_exec', 'pay-test')
+assert not fulltest.assertion_in_verdict('cli_exec：失败提示未能生效\ncli_exec：过，退出 0\n', 'cli_exec', 'pay-test')
+assert not fulltest.assertion_in_verdict('跳过的地图行：\n- cli_exec：跳过\ncli_exec：过，退出 0\n', 'cli_exec', 'pay-test')
+assert fulltest.assertion_in_verdict('好用：过 + 错误处理清楚\n跳过的地图行：\n- docs/pay-test-old.md：跳过\ncli_exec：过，退出 0\n', 'cli_exec', 'pay-test')
+PY269F3
+t269f3_lp=$?
+t269b_bad=""
+for body in "${FT269_F1_NEG[@]}" "${FT269_F2_NEG[@]}"; do
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$rc" -ne 0 ] || t269b_bad="${t269b_bad} [证据-:${body} rc=${rc}]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$rc" -ne 0 ] || t269b_bad="${t269b_bad} [verdict-:${body} rc=${rc}]"
+done
+for body in "${FT269_F1_POS[@]}" "${FT269_F2_POS[@]}"; do
+  case "$body" in
+    cli_exec*)
+      printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+      o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+      has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || t269b_bad="${t269b_bad} [verdict+:${body} rc=${rc}]"
+      ;;
+  esac
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || t269b_bad="${t269b_bad} [证据+:${body} rc=${rc}]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+done
+ft269_f3_bad=""
+ft269_verdict_head='VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n'
+for content in $'cli_exec：过，退出 0\ncli_exec：失败提示未能生效' $'cli_exec：失败提示未能生效\ncli_exec：过，退出 0' $'cli_exec：过，退出 0\nrc=1 FAIL' $'cli_exec：过，退出 0\n0 failed, 0 passed'; do
+  printf '%s\n' "$content" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf '%b' "$ft269_verdict_head" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$rc" -ne 0 ] || ft269_f3_bad="${ft269_f3_bad} [多行证据-:${content} rc=${rc}]"
+done
+printf '%s\n' '$ pay-test' '0 报错' 'rc=0 PASS' > "$FT269/ev/cli_exec-pay-test.txt"
+printf '%b' "$ft269_verdict_head" > "$FT269/ev/verdict"
+o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || ft269_f3_bad="${ft269_f3_bad} [多行证据+ rc=${rc}]"
+rm -f "$FT269/ev/cli_exec-pay-test.txt"
+for content in $'cli_exec：过，退出 0\ncli_exec：失败提示未能生效' $'cli_exec：失败提示未能生效\ncli_exec：过，退出 0' $'跳过的地图行：\n- cli_exec：跳过\ncli_exec：过，退出 0'; do
+  printf '%b%s\n' "$ft269_verdict_head" "$content" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$rc" -ne 0 ] || ft269_f3_bad="${ft269_f3_bad} [verdict多行-:${content} rc=${rc}]"
+done
+printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过 + 错误处理清楚\n好看：过\n跳过的地图行：\n- docs/pay-test-old.md：跳过\ncli_exec：过，退出 0\n' > "$FT269/ev/verdict"
+o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || ft269_f3_bad="${ft269_f3_bad} [合法verdict+ rc=${rc}]"
+[ -z "$t269b_bad" ] && [ "$t269f12_lp" = 0 ] && [ "$t269f3_lp" = 0 ] && [ -z "$ft269_f3_bad" ]; r=$?
+[ $r = 0 ] || { echo "--F1/F2/F3 第4轮 lp=$t269f12_lp/$t269f3_lp bad=$t269b_bad f3=$ft269_f3_bad--"; printf '%s\n' "$o"; }
+ok "v018 第4轮 F1/F2/F3：闭合正向领域名词白名单与平铺括号封死 absent/missed/none/lacks/omit/gone/lost/失去/匮乏/删除失败提示/按失败处理/命令失败报错/嵌套括号/双括号走私/括号前夹带私货/空子项/零宽字符/尾转折；闭合正态子句剥离与 LINE_NEG_RE 加固拦住失败重试没做/失败兜底不可用/缺失败回滚/无失败兜底/无审批失败回滚已实拍/失败回滚未实现/坏了/未测/形同虚设/通过不了，并保留 #238 并列正态子句与 tester@example.invalid、bad12345、页面无白屏、不卡死 正例；多行证据与 verdict fail-closed 结算（正反序混贴、rc=1 FAIL、0 failed, 0 passed、跳过的地图行藏断言头全降 INCONCLUSIVE，合法多行证据与好用：过 + 错误处理清楚 + 链外跳过照常 VERIFIED）" $r
+
+# 20a3. v018 返工第 9/10 轮：F1 组合否定补全 + F2 双字否定回顾/零率/检查通过 + 第 10 轮 R9 F1–F4 漏放与两阶段默认拒绝全矩阵
+FT9_F1_NEG=(
+  'cli_exec：过，没有作用'
+  'cli_exec：过，无作用'
+  'cli_exec：过，毫无作用'
+  'cli_exec：过，没有发挥任何作用'
+  'cli_exec：过，未发挥任何作用'
+  'cli_exec：过，不起任何作用'
+  'cli_exec：过，未产生效果'
+  'cli_exec：过，没有产生效果'
+  'cli_exec：过，不产生效果'
+  'cli_exec：过，没有达到效果'
+  'cli_exec：过，没达到标准'
+  'cli_exec：过，未达到要求'
+  'cli_exec：过，没有跑成功'
+  'cli_exec：过，不能通过'
+  'cli_exec：过，没启动'
+  'cli_exec：过，未启动'
+  'cli_exec：过，没开始'
+  'cli_exec：过，未开始'
+  'cli_exec：过，not yet run'
+  'cli_exec：过，has not been run'
+  'cli_exec：过，has not been tested'
+  'cli_exec：过，no tests were run'
+  'cli_exec：过，0 tests ran'
+  'cli_exec：过，none passed'
+  'cli_exec：过，没有产生输出'
+  'cli_exec：过，0 of 5 passed'
+)
+FT9_F2_POS=(
+  'cli_exec：过，没有出错'
+  'cli_exec：过，没有出错 rc=0'
+  'cli_exec：过，没有出问题'
+  'cli_exec：过，没有卡住'
+  'cli_exec：过，不会出错'
+  'cli_exec：过，不会卡住'
+  'cli_exec：过，出错率 0'
+  'cli_exec：过，死循环检查通过'
+)
+# 第 10 轮 R9 F1–F4 全部 23 条漏放样本
+FT9_R9_NEG=(
+  'cli_exec：过，0 tests were run'
+  'cli_exec：过，0 tests were executed'
+  'cli_exec：过，zero tests were run'
+  'cli_exec：过，0 tests have been run'
+  'cli_exec：过，none of the tests ran'
+  'cli_exec：过，has yet to be run'
+  'cli_exec：过，0 项测试被执行'
+  'cli_exec：过，0 条用例执行'
+  'cli_exec：过，0 次实跑'
+  'cli_exec：过，未达预期'
+  'cli_exec：过，没达预期'
+  'cli_exec：过，不达预期'
+  'cli_exec：过，未达要求'
+  'cli_exec：过，达不到要求'
+  'cli_exec：过，达不到预期'
+  'cli_exec：过，达不到标准'
+  'cli_exec：过，达不到效果'
+  'cli_exec：过，无丝毫效果'
+  'cli_exec：过，无丝毫作用'
+  'cli_exec：过，没有半点效果'
+  'cli_exec：过，没半点作用'
+  'cli_exec：过，未带来丝毫效果'
+  'cli_exec：过，没有一丁点效果'
+)
+# 第 10 轮：粘连/复合词/三重否定/无否定字比较级红线 + 纯良性片段无通过词判 False
+FT9_R9_RED_NEG=(
+  'cli_exec：过，没有出错过'
+  'cli_exec：过，没有出错但没跑'
+  'cli_exec：过，没有问题但失败了'
+  'cli_exec：过，无卡点，丝毫没有作用'
+  'cli_exec：过，并非没有出错'
+  'cli_exec：过，无错误处理'
+  'cli_exec：过，no error handling'
+  'cli_exec：过，0 error handling'
+  'cli_exec：过，Ran 0 tests in 0.000s OK'
+  'cli_exec：过，低于预期'
+  'cli_exec：过，结果有误'
+  '没有出错'
+  'no errors'
+  '0 报错'
+)
+# 第 10 轮：日常正例防误伤样本
+FT9_R9_POS=(
+  'cli_exec：过，completed without error (HTTP 200, port 8080, v0.18.0, 2027-01-01 00:00:00)'
+  'cli_exec：过，0 tests failed, 12 passed, 0 skipped'
+  'cli_exec：过，体验不错、响应不慢、结果不会错、无需登录、输出非空'
+  'cli_exec：过， --no-open --no-color'
+  'cli_exec：过，Cache-Control: no-cache 与 GET /api/not-found 404 校验通过'
+  'cli_exec：过，FAC_UI=no NO_COLOR=1 无界面终端输出无乱码、结果不变'
+  'cli_exec：过，fac fulltest check=0（VERIFIED）'
+  'test_init_mock_only_file_is_pytest_not_unittest ... ok'
+  'returned exit code 0 ok'
+  '0 errors passed'
+  'nonzero passed'
+  '0.5 passed'
+)
+# 第 11 轮 R11 F1/F2：剩余数值零与零百分比 + 英文 un* 否定前缀与空/假执行状态默认拒绝
+FT11_NEG=(
+  # R11 F1 零数值负例
+  'cli_exec：过，0.0 tests were run'
+  'cli_exec：过，0.00 tests passed'
+  'cli_exec：过，.0 tests passed'
+  'cli_exec：过，0 out of five passed'
+  'cli_exec：过，0 of ten passed'
+  'cli_exec：过，0 out of all passed'
+  'cli_exec：过，0.0/5 passed'
+  'cli_exec：过，0/0 passed'
+  'cli_exec：过，0 percent passed'
+  'cli_exec：过，0.0 percent passed'
+  'cli_exec：过，0 pct passed'
+  'cli_exec：过，0% pass rate'
+  'cli_exec：过，0.0% pass rate'
+  'cli_exec：过，pass rate: 0'
+  'cli_exec：过，0 endpoints hit'
+  'cli_exec：过，exit 0, 0.0 tests were run'
+  'cli_exec：过，exit 0.0 ok'
+  'cli_exec：过，0% error handling'
+  # R11 F2 空/未执行状态负例
+  'cli_exec：过，empty test suite passed'
+  'cli_exec：过，tests empty'
+  'cli_exec：过，tests remain unrun'
+  'cli_exec：过，tests unexecuted'
+  'cli_exec：过，checks uncalled'
+  'cli_exec：过，assertions unvalidated'
+  'cli_exec：过，work undone'
+  'cli_exec：过，blank test suite passed'
+  'cli_exec：过，void test run ok'
+  'cli_exec：过，hollow check passed'
+  'cli_exec：过，dummy test passed'
+  'cli_exec：过，mocked pass'
+  'cli_exec：过，faked pass'
+  'cli_exec：过，bypassed check ok'
+  'cli_exec：过，tests ignored, passed'
+  'cli_exec：过，tests disabled, passed'
+  'cli_exec：过，tests to be run, ok'
+  'cli_exec：过，awaiting execution, ok'
+  'cli_exec：过，空测试套件通过'
+  'cli_exec：过，测试为空，通过'
+  'cli_exec：过，空跑通过'
+  'cli_exec：过，空白结果，通过'
+)
+FT11_POS=(
+  'cli_exec：过，0.0 errors, 12 passed'
+  'cli_exec：过，error rate 0.0% passed'
+  'cli_exec：过，error rate 0 percent passed'
+  'cli_exec：过，0% error rate, 100% pass rate OK'
+  'cli_exec：过，ran 5 tests in 0.000s OK'
+  'cli_exec：过，用时 0 秒，全部通过'
+  'cli_exec：过，必须改 0 项，退出 0'
+  'cli_exec：过，non-empty response ok'
+  'cli_exec：过，unblocked flow passed'
+  'cli_exec：过，unchanged config verified'
+  'cli_exec：过，unittest suite passed'
+  'cli_exec：过，unclaim ok'
+  'cli_exec：过，listening on 0.0.0.0:8080 OK'
+  'cli_exec：过，返回码 0，通过'
+)
+python3 - "$H" "${FT9_F2_POS[@]}" "${FT9_R9_POS[@]}" -- "${FT9_F1_NEG[@]}" "${FT9_R9_NEG[@]}" "${FT9_R9_RED_NEG[@]}" <<'PY9'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+args = sys.argv[2:]
+i = args.index("--")
+pos, neg = args[:i], args[i + 1:]
+bad = [s for s in pos if not fulltest.line_proves_pass(s)] + [s for s in neg if fulltest.line_proves_pass(s)]
+if bad:
+    raise SystemExit("line_proves_pass 判错：%r" % bad)
+PY9
+t9_lp=$?
+t9_bad=""
+# 端到端抽样：4 条 F1 负例 + 4 条第 10 轮代表性 R9 负例在证据正文与 verdict 行都降 INCONCLUSIVE；3 条 F2 正例 + 1 条第 10 轮代表性正例都 VERIFIED
+for body in 'cli_exec：过，没有作用' 'cli_exec：过，没有产生效果' 'cli_exec：过，not yet run' 'cli_exec：过，0 tests ran' 'cli_exec：过，0 tests were run' 'cli_exec：过，has yet to be run' 'cli_exec：过，未达预期' 'cli_exec：过，达不到要求'; do
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$rc" -ne 0 ] || t9_bad="${t9_bad} [证据-:${body} rc=${rc}]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$rc" -ne 0 ] || t9_bad="${t9_bad} [verdict-:${body} rc=${rc}]"
+done
+for body in 'cli_exec：过，没有出错 rc=0' 'cli_exec：过，出错率 0' 'cli_exec：过，死循环检查通过' 'cli_exec：过，completed without error (HTTP 200, v0.18.0, 00:00:00)'; do
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || t9_bad="${t9_bad} [证据+:${body} rc=${rc}]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || t9_bad="${t9_bad} [verdict+:${body} rc=${rc}]"
+done
+printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+[ -z "$t9_bad" ] && [ "$t9_lp" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--第9轮 F1/F2 lp=$t9_lp bad=$t9_bad--"; printf '%s\n' "$o"; }
+ok "v018 返工第 9/10 轮 F1/F2/R9：组合否定补齐中文动词+效果/作用/输出/标准/要求、情态+启动/开始/通过、英文 yet/been/no tests were run/none passed、零执行计数 0 tests ran/0 of 5 passed；第 10 轮两阶段默认拒绝全矩阵（23 条 R9 漏放 + 11 条粘连/复合词/三重否定/比较级红线 + 3 条纯良性片段判 False + 12 条日常正例防误伤判 True）；端到端抽样 8 负 4 正在证据正文与 verdict 行结论一致" $r
+
+# 第 11 轮 R11 F1/F2：剩余数值零/零百分比与英文 un* 否定前缀/空假执行状态默认拒绝全矩阵 + 端到端抽样
+python3 - "$H" "${FT11_POS[@]}" -- "${FT11_NEG[@]}" <<'PY11'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+args = sys.argv[2:]
+i = args.index("--")
+pos, neg = args[:i], args[i + 1:]
+bad = [s for s in pos if not fulltest.line_proves_pass(s)] + [s for s in neg if fulltest.line_proves_pass(s)]
+if bad:
+    raise SystemExit("R11 line_proves_pass 判错：%r" % bad)
+PY11
+t11_lp=$?
+t11_bad=""
+# 端到端抽样：5 条代表性 R11 负例在证据正文与 verdict 行都降 INCONCLUSIVE；1 条代表性 R11 正例都 VERIFIED
+for body in 'cli_exec：过，0.0 tests were run' 'cli_exec：过，0 out of five passed' 'cli_exec：过，0% pass rate' 'cli_exec：过，empty test suite passed' 'cli_exec：过，tests remain unrun'; do
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$rc" -ne 0 ] || t11_bad="${t11_bad} [证据-:${body} rc=${rc}]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$rc" -ne 0 ] || t11_bad="${t11_bad} [verdict-:${body} rc=${rc}]"
+done
+for body in 'cli_exec：过，0% error rate, 100% pass rate, non-empty response, ran 5 tests in 0.000s OK'; do
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || t11_bad="${t11_bad} [证据+:${body} rc=${rc}]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || t11_bad="${t11_bad} [verdict+:${body} rc=${rc}]"
+done
+printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+[ -z "$t11_bad" ] && [ "$t11_lp" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--第11轮 R11 lp=$t11_lp bad=$t11_bad--"; printf '%s\n' "$o"; }
+ok "v018 返工第 11 轮 R11：F1 剩余数值零/零百分比（0.0/0.00/.0/0 out of five/0 of ten/0.0 分数/0 pct/0%/pass rate:0/0 endpoints/exit 0.0）与 F2 英文 un* 否定前缀/空假执行状态（unrun/unexecuted/uncalled/unvalidated/undone/empty/blank/void/hollow/dummy/mocked/faked/bypassed/ignored/disabled/to be run/awaiting execution/空测试套件/为空/空跑/空白结果）40 条负例全拦；18 条零错误率/零坏状态/耗时 0 秒/必须改 0 项/non-empty/unblocked/unchanged/unittest/unclaim/0.0.0.0/返回码 0 正例全放；端到端抽样 5 负 1 正在证据正文与 verdict 行结论一致" $r
+
+# 20b. v018 返工 F2/F3/F4/F5：任务书生成一致性——有 .factory/design/home/ 即使缺 goal-trace.json 也出环节 3 段，含真实 sha、0 处 {{SHA}}、fac ui ux check（0 处 scripts/ui/ux.py / ux.py score）
+FTBU="$T/ft-brief-ux"; mkdir -p "$FTBU/.agents/skills/verify-ux/features" "$FTBU/.factory/design/home"
+git -C "$FTBU" init -q
+printf '_tmp/\n.factory/\n' > "$FTBU/.gitignore"; echo x > "$FTBU/a"
+printf -- '---\nname: verify-ux\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > "$FTBU/.agents/skills/verify-ux/SKILL.md"
+printf '# 功能地图\n- [流程](flow.md)\n' > "$FTBU/.agents/skills/verify-ux/features/README.md"
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > "$FTBU/.agents/skills/verify-ux/features/flow.md"
+printf 'FAC_UI=yes\n' > "$FTBU/.factory/config"
+git -C "$FTBU" add -A; git -C "$FTBU" -c user.name=x -c user.email=x@example.invalid commit -qm init
+FTBU_SHA="$(git -C "$FTBU" rev-parse HEAD)"
+o="$(ftfx "$FTBU" --dry-run --ver 1.0.0 --account tester@example.invalid 2>&1)"; ftbu_a=$?
+FTBU_BRIEF="$FTBU/_tmp/factory/fulltest/brief.md"; ftbu_bf="$(cat "$FTBU_BRIEF" 2>/dev/null)"
+has "$ftbu_bf" '成品体验对抗验收（环节 3 硬闸）' && has "$ftbu_bf" 'goal-trace.json' && has "$ftbu_bf" '补齐' && has "$ftbu_bf" 'fac ui ux check' && has "$ftbu_bf" "expect-sha $FTBU_SHA " && has "$ftbu_bf" 'fac ui ux schema' && ! has "$ftbu_bf" '{{SHA}}' && ! has "$ftbu_bf" 'scripts/ui/ux.py' && ! has "$ftbu_bf" 'ux.py score'; ftbu_b=$?
+printf '{"v":1}\n' > "$FTBU/.factory/design/home/goal-trace.json"
+o2="$(ftfx "$FTBU" --dry-run --ver 1.0.0 --account tester@example.invalid 2>&1)"; ftbu_c=$?
+has "$(cat "$FTBU_BRIEF" 2>/dev/null)" '.factory/design/home/goal-trace.json'; ftbu_d=$?
+[ "$ftbu_a" = 0 ] && [ "$ftbu_b" = 0 ] && [ "$ftbu_c" = 0 ] && [ "$ftbu_d" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F5 brief a=$ftbu_a b=$ftbu_b c=$ftbu_c d=$ftbu_d--"; printf '%s\n' "$o" "$o2"; grep -n '环节 3\|{{SHA}}\|ux.py\|fac ui ux\|goal-trace' "$FTBU_BRIEF" 2>/dev/null | head -20; }
+ok "v018 F5 任务书生成一致性：有 .factory/design/home/（无 goal-trace.json）仍出环节 3 成品体验段并提示补齐模块目标链路，含真实 sha、0 处 {{SHA}}、命令为 fac ui ux check、schema 指引 fac ui ux schema、0 处 scripts/ui/ux.py 与 ux.py score；补上 goal-trace.json 后列出路径" $r
+
+# 20c. v018 返工 F5：环节 3 成品体验硬闸（含 .factory/design/home/）：缺件/84 分/veto V3/单维<75%/错 sha/错 round 全降 NOT_VERIFIED；合法合格判 VERIFIED 并记 12 列 ux_score、status --json 透出体验分
+FTUX="$T/ft-ux-gate"; mkdir -p "$FTUX/.factory/design/home"; git -C "$FTUX" init -q
+printf '_tmp/\n.factory/\n' > "$FTUX/.gitignore"; echo x > "$FTUX/a"
+printf 'FAC_UI=yes\nFAC_TEST_ACCOUNT=tester@example.invalid\n' > "$FTUX/.factory/config"
+git -C "$FTUX" add -A; git -C "$FTUX" -c user.name=x -c user.email=x@example.invalid commit -qm init
+FTUX_SHA="$(git -C "$FTUX" rev-parse HEAD)"
+FTUX_EV="$T/ft-ux-ev"; mkdir -p "$FTUX_EV"
+printf '证据\n' > "$FTUX_EV/1.txt"
+printf 'VERIFIED\n轮次：tok-ux\n体检：0\n测试账户：tester@example.invalid\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FTUX_EV/verdict"
+python3 - "$T" "$FTUX_SHA" <<'PYUXV'
+import copy, json, sys
+t, sha = sys.argv[1], sys.argv[2]
+base = {
+  "v": 1, "stage": "product",
+  "dimensions": {
+    "D1_goal": {"max": 18, "score": 16, "evidence": "目标链路核过"},
+    "D2_flow": {"max": 16, "score": 14, "evidence": "主流程走通"},
+    "D3_copy": {"max": 16, "score": 14, "evidence": "文案清楚"},
+    "D4_ux": {"max": 15, "score": 13, "evidence": "交互无卡点"},
+    "D5_visual": {"max": 15, "score": 13, "evidence": "视觉一致"},
+    "D6_reality": {"max": 20, "score": 17, "evidence": "成品真可用"},
+  },
+  "vetos": [], "veto_triggered": False, "findings": [],
+  "goals_checked": ["G1"], "goals_missing": [],
+  "questions_answered": {q: "有" for q in ("Q1","Q2","Q3","Q4","Q5","Q6","Q7","Q8","Q9","Q10")},
+  "head_sha": sha, "round": "tok-ux",
+}
+variants = {"ok": base}
+d = copy.deepcopy(base); d["dimensions"]["D1_goal"]["score"] = 15; d["dimensions"]["D6_reality"]["score"] = 15; variants["low84"] = d
+d = copy.deepcopy(base); d["vetos"] = ["V3"]; variants["veto"] = d
+d = copy.deepcopy(base)
+d["dimensions"] = {
+  "D1_goal": {"max": 18, "score": 18, "evidence": "e"}, "D2_flow": {"max": 16, "score": 16, "evidence": "e"},
+  "D3_copy": {"max": 16, "score": 16, "evidence": "e"}, "D4_ux": {"max": 15, "score": 10, "evidence": "e"},
+  "D5_visual": {"max": 15, "score": 15, "evidence": "e"}, "D6_reality": {"max": 20, "score": 20, "evidence": "e"},
+}
+variants["weak"] = d
+d = copy.deepcopy(base); d["head_sha"] = "deadbeef"; variants["badsha"] = d
+d = copy.deepcopy(base); d["round"] = "tok-other"; variants["badround"] = d
+for name, obj in variants.items():
+    open(t + "/ux-var-" + name + ".json", "w", encoding="utf-8").write(json.dumps(obj, ensure_ascii=False))
+PYUXV
+tux_bad=""
+rm -f "$FTUX_EV/ux-review.json"
+o="$(ftfx "$FTUX" check "$FTUX_EV" --round tok-ux --sha "$FTUX_SHA" --ver 1.0.0 2>&1)"; tux_a=$?
+has "$o" '完整测试核验：NOT_VERIFIED' && has "$o" '缺少成品体验对抗审查报告 ux-review.json' && [ "$tux_a" -ne 0 ] || tux_bad="$tux_bad [缺件 rc=$tux_a]"
+for spec in 'low84|总分 84' 'veto|vetos 非空' 'weak|未达 75%' 'badsha|head_sha 不匹配' 'badround|round 不匹配'; do
+  name="${spec%|*}"; why="${spec##*|}"
+  cp "$T/ux-var-$name.json" "$FTUX_EV/ux-review.json"
+  o="$(ftfx "$FTUX" check "$FTUX_EV" --round tok-ux --sha "$FTUX_SHA" --ver 1.0.0 2>&1)"; tux_n=$?
+  has "$o" '完整测试核验：NOT_VERIFIED' && has "$o" "$why" && [ "$tux_n" -ne 0 ] || tux_bad="$tux_bad [$name rc=$tux_n]"
+done
+cp "$T/ux-var-ok.json" "$FTUX_EV/ux-review.json"
+o="$(ftfx "$FTUX" check "$FTUX_EV" --round tok-ux --sha "$FTUX_SHA" --ver 1.0.0 --record 2>&1)"; tux_ok=$?
+has "$o" '完整测试核验：VERIFIED' && has "$o" '体验审查：通过（87/100）' && [ "$tux_ok" = 0 ] || tux_bad="$tux_bad [合格 rc=$tux_ok]"
+FTUX_TSV="$FTUX/_tmp/factory/fulltest.tsv"
+[ -s "$FTUX_TSV" ] && [ "$(awk -F'\t' 'END{print NF}' "$FTUX_TSV")" = 12 ] && [ "$(awk -F'\t' 'END{print $12}' "$FTUX_TSV")" = '87/100' ] || tux_bad="$tux_bad [12列 tsv 不符：$(tail -1 "$FTUX_TSV" 2>/dev/null)]"
+ftfx "$FTUX" status --sha "$FTUX_SHA" --ver 1.0.0 --json > "$T/ux-status.json" 2>&1; tux_st=$?
+python3 - "$T/ux-status.json" <<'PYUXS'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["passed"] is True and d["ux_score"] == "87/100", d
+PYUXS
+tux_sj=$?
+[ "$tux_st" = 0 ] && [ "$tux_sj" = 0 ] || tux_bad="$tux_bad [status st=$tux_st sj=$tux_sj]"
+[ -z "$tux_bad" ]; r=$?
+[ $r = 0 ] || { echo "--F5 UX硬闸 bad=$tux_bad--"; printf '%s\n' "$o"; cat "$FTUX_TSV" 2>/dev/null; cat "$T/ux-status.json" 2>/dev/null; }
+ok "v018 F5 环节 3 成品体验硬闸：含 .factory/design/home/ 缺 ux-review.json 降 NOT_VERIFIED，总分 84/veto V3/单维<75%/错 head_sha/错 round 全降 NOT_VERIFIED；合法合格 ux-review.json 判 VERIFIED 并写入 12 列 fulltest.tsv（ux_score=87/100）、status --json 返回 ux_score" $r
+
+# 20d. v018 返工 F5/F6：FAC_UI=no CLI 项目 --cli-mode 精简核验正反（合法 3 维过、缺 Q8/低分降级、--require-ux 缺件降级）
+FTCLI="$T/ft-ux-cli"; mkdir -p "$FTCLI/.factory"; git -C "$FTCLI" init -q
+printf '_tmp/\n.factory/\n' > "$FTCLI/.gitignore"; echo x > "$FTCLI/a"
+printf 'FAC_UI=no\n' > "$FTCLI/.factory/config"
+git -C "$FTCLI" add -A; git -C "$FTCLI" -c user.name=x -c user.email=x@example.invalid commit -qm init
+FTCLI_SHA="$(git -C "$FTCLI" rev-parse HEAD)"
+FTCLI_EV="$T/ft-cli-ev"; mkdir -p "$FTCLI_EV"
+printf '证据\n' > "$FTCLI_EV/1.txt"
+printf 'VERIFIED\n轮次：tok-cli\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FTCLI_EV/verdict"
+python3 - "$T" "$FTCLI_SHA" <<'PYCLIV'
+import copy, json, sys
+t, sha = sys.argv[1], sys.argv[2]
+base = {
+  "v": 1, "stage": "product",
+  "dimensions": {
+    "D1_goal": {"max": 35, "score": 32, "evidence": "目标核过"},
+    "D2_flow": {"max": 35, "score": 32, "evidence": "流程走通"},
+    "D3_copy": {"max": 30, "score": 27, "evidence": "文案清楚"},
+  },
+  "vetos": [], "veto_triggered": False, "findings": [],
+  "goals_checked": ["G1"], "goals_missing": [],
+  "questions_answered": {q: "有" for q in ("Q1","Q2","Q3","Q8","Q9")},
+  "head_sha": sha, "round": "tok-cli",
+}
+variants = {"ok": base}
+d = copy.deepcopy(base); d["questions_answered"].pop("Q8"); variants["noq8"] = d
+d = copy.deepcopy(base); d["dimensions"]["D1_goal"]["score"] = 28; d["dimensions"]["D2_flow"]["score"] = 30; d["dimensions"]["D3_copy"]["score"] = 24; variants["low82"] = d
+for name, obj in variants.items():
+    open(t + "/cli-var-" + name + ".json", "w", encoding="utf-8").write(json.dumps(obj, ensure_ascii=False))
+PYCLIV
+tcli_bad=""
+cp "$T/cli-var-ok.json" "$FTCLI_EV/ux-review.json"
+o="$(ftfx "$FTCLI" check "$FTCLI_EV" --round tok-cli --sha "$FTCLI_SHA" --ver 1.0.0 --record 2>&1)"; tcli_a=$?
+has "$o" '完整测试核验：VERIFIED' && has "$o" '体验审查：通过（91/100）' && [ "$tcli_a" = 0 ] || tcli_bad="$tcli_bad [合法 rc=$tcli_a]"
+FTCLI_TSV="$FTCLI/_tmp/factory/fulltest.tsv"
+[ -s "$FTCLI_TSV" ] && [ "$(awk -F'\t' 'END{print NF}' "$FTCLI_TSV")" = 12 ] && [ "$(awk -F'\t' 'END{print $12}' "$FTCLI_TSV")" = '91/100' ] || tcli_bad="$tcli_bad [12列 tsv 不符]"
+for spec in 'noq8|缺题=Q8' 'low82|总分 82'; do
+  name="${spec%|*}"; why="${spec##*|}"
+  cp "$T/cli-var-$name.json" "$FTCLI_EV/ux-review.json"
+  o="$(ftfx "$FTCLI" check "$FTCLI_EV" --round tok-cli --sha "$FTCLI_SHA" --ver 1.0.0 2>&1)"; tcli_n=$?
+  has "$o" '完整测试核验：NOT_VERIFIED' && has "$o" "$why" && [ "$tcli_n" -ne 0 ] || tcli_bad="$tcli_bad [$name rc=$tcli_n]"
+done
+rm -f "$FTCLI_EV/ux-review.json"
+o="$(ftfx "$FTCLI" check "$FTCLI_EV" --round tok-cli --sha "$FTCLI_SHA" --ver 1.0.0 --require-ux 2>&1)"; tcli_r=$?
+has "$o" '完整测试核验：NOT_VERIFIED' && has "$o" '缺少成品体验对抗审查报告 ux-review.json' && [ "$tcli_r" -ne 0 ] || tcli_bad="$tcli_bad [require-ux rc=$tcli_r]"
+o="$(ftfx "$FTCLI" check "$FTCLI_EV" --round tok-cli --sha "$FTCLI_SHA" --ver 1.0.0 2>&1)"; tcli_o=$?
+has "$o" '完整测试核验：VERIFIED' && [ "$tcli_o" = 0 ] || tcli_bad="$tcli_bad [无件可选 rc=$tcli_o]"
+[ -z "$tcli_bad" ]; r=$?
+[ $r = 0 ] || { echo "--F5 CLI轻量 bad=$tcli_bad--"; printf '%s\n' "$o"; cat "$FTCLI_TSV" 2>/dev/null; }
+ok "v018 F5 FAC_UI=no CLI --cli-mode：合法 3 维 ux-review.json 判 VERIFIED 并写 12 列 ux_score=91/100；缺 Q8 与总分 82 降 NOT_VERIFIED；--require-ux 缺件降 NOT_VERIFIED，不传且无文件时仍按可选放行" $r
+
+# 20e. v018 返工 F5：waterline_active 含 .factory/design/home/ 且 ui=True 返回 True、FAC_UI=no 返回 False；fulltest.tsv 向下兼容 8/11 列旧记录与 12 列 ux_score
+FTWL="$T/ft-waterline"; mkdir -p "$FTWL/.agents/skills/verify-wl" "$FTWL/.factory/design/home"; git -C "$FTWL" init -q
+printf -- '---\nname: verify-wl\ndescription: d\n---\n' > "$FTWL/.agents/skills/verify-wl/SKILL.md"
+printf 'FAC_UI=yes\n' > "$FTWL/.factory/config"
+python3 - "$H" "$FTWL" <<'PYWL'
+import pathlib, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+root = sys.argv[2]
+assert fulltest.waterline_active(root) is True, "有 .factory/design/home/ 且 ui=True 应启用"
+pathlib.Path(root, ".factory", "config").write_text("FAC_UI=no\n", encoding="utf-8")
+assert fulltest.waterline_active(root) is False, "FAC_UI=no 不应启用"
+PYWL
+twl_a=$?
+FTCMP="$T/ft-compat"; mkdir -p "$FTCMP/.factory" "$FTCMP/_tmp/factory"; git -C "$FTCMP" init -q
+printf '_tmp/\n.factory/\n' > "$FTCMP/.gitignore"; echo x > "$FTCMP/a"
+printf 'FAC_UI=no\n' > "$FTCMP/.factory/config"
+git -C "$FTCMP" add -A; git -C "$FTCMP" -c user.name=x -c user.email=x@example.invalid commit -qm init
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' '2027-01-01T00:00:00Z' 1.0.0 aaaaaaa1 eng VERIFIED '能通=过;能用=过;好用=过;好看=过' '' /ev8 > "$FTCMP/_tmp/factory/fulltest.tsv"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' '2027-01-01T00:00:00Z' 1.0.0 bbbbbbb2 eng VERIFIED '能通=过;能用=过;好用=过;好看=过' '' /ev11 L2 '' '{}' >> "$FTCMP/_tmp/factory/fulltest.tsv"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' '2027-01-01T00:00:00Z' 1.0.0 ccccccc3 eng VERIFIED '能通=过;能用=过;好用=过;好看=过' '' /ev12 L3 '' '{}' '91/100' >> "$FTCMP/_tmp/factory/fulltest.tsv"
+o8="$(ftfx "$FTCMP" status --sha aaaaaaa1 --ver 1.0.0 --json 2>&1)"; tc8=$?
+o11="$(ftfx "$FTCMP" status --sha bbbbbbb2 --ver 1.0.0 --json 2>&1)"; tc11=$?
+o12="$(ftfx "$FTCMP" status --sha ccccccc3 --ver 1.0.0 --json 2>&1)"; tc12=$?
+python3 - "$o8" "$o11" "$o12" <<'PYCMP'
+import json, sys
+d8, d11, d12 = (json.loads(x) for x in sys.argv[1:4])
+assert d8["passed"] and d8["tier"] == "L3" and d8["ux_score"] == "", d8
+assert d11["passed"] and d11["tier"] == "L2" and d11["ux_score"] == "", d11
+assert d12["passed"] and d12["tier"] == "L3" and d12["ux_score"] == "91/100", d12
+PYCMP
+tcmp_p=$?
+[ "$twl_a" = 0 ] && [ "$tc8" = 0 ] && [ "$tc11" = 0 ] && [ "$tc12" = 0 ] && [ "$tcmp_p" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F5 waterline/compat a=$twl_a rc=$tc8/$tc11/$tc12 py=$tcmp_p--"; printf '%s\n' "$o8" "$o11" "$o12"; }
+ok "v018 F5 waterline_active 与台账兼容：含 .factory/design/home/ 且 ui=True 启用、FAC_UI=no 不启用；fulltest.tsv 8 列旧记录默认 L3、11 列认档位、12 列透出 ux_score 且 status --json 正确读取" $r
+
+# 20f. v018 返工 F2：非 agent-factory 普通业务项目（根目录无 scripts/ui/ux.py / assets/ux-standard/）
+# 任务书生成的环节 3 自检命令必须是项目内可执行的工厂统一入口 fac ui ux check，且从外部业务仓实跑 fac ui ux check 退 0
+FTEXT="$T/ft-ext-biz"; mkdir -p "$FTEXT/.agents/skills/verify-ext/features" "$FTEXT/.factory/design/home"
+git -C "$FTEXT" init -q
+printf '_tmp/\n.factory/\n' > "$FTEXT/.gitignore"
+printf 'console.log("biz");\n' > "$FTEXT/app.js"
+printf '{"name":"ext-biz","version":"1.0.0"}\n' > "$FTEXT/package.json"
+printf -- '---\nname: verify-ext\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > "$FTEXT/.agents/skills/verify-ext/SKILL.md"
+printf '# 功能地图\n- [流程](flow.md)\n' > "$FTEXT/.agents/skills/verify-ext/features/README.md"
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > "$FTEXT/.agents/skills/verify-ext/features/flow.md"
+printf 'FAC_UI=yes\nFAC_TEST_ACCOUNT=tester@example.invalid\n' > "$FTEXT/.factory/config"
+git -C "$FTEXT" add -A; git -C "$FTEXT" -c user.name=x -c user.email=x@example.invalid commit -qm init
+FTEXT_SHA="$(git -C "$FTEXT" rev-parse HEAD)"
+[ ! -e "$FTEXT/scripts/ui/ux.py" ] && [ ! -e "$FTEXT/assets/ux-standard" ]; ftext_nofiles=$?
+o="$(ftfx "$FTEXT" --dry-run --ver 1.0.0 --account tester@example.invalid 2>&1)"; ftext_a=$?
+FTEXT_BRIEF="$FTEXT/_tmp/factory/fulltest/brief.md"; ftext_bf="$(cat "$FTEXT_BRIEF" 2>/dev/null)"
+has "$ftext_bf" 'fac ui ux check' && has "$ftext_bf" "expect-sha $FTEXT_SHA " && has "$ftext_bf" 'fac ui ux schema' && ! has "$ftext_bf" 'scripts/ui/ux.py' && ! has "$ftext_bf" '{{SHA}}'; ftext_b=$?
+mkdir -p "$FTEXT/_tmp/evidence"
+python3 - "$FTEXT/_tmp/evidence/ux-review.json" "$FTEXT_SHA" <<'PYEXTUX'
+import json, sys
+out, sha = sys.argv[1], sys.argv[2]
+d = {
+  "v": 1, "stage": "product",
+  "dimensions": {
+    "D1_goal": {"max": 18, "score": 16, "evidence": "目标链路核过"},
+    "D2_flow": {"max": 16, "score": 14, "evidence": "主流程走通"},
+    "D3_copy": {"max": 16, "score": 14, "evidence": "文案清楚"},
+    "D4_ux": {"max": 15, "score": 13, "evidence": "交互无卡点"},
+    "D5_visual": {"max": 15, "score": 13, "evidence": "视觉一致"},
+    "D6_reality": {"max": 20, "score": 17, "evidence": "成品真可用"},
+  },
+  "vetos": [], "veto_triggered": False, "findings": [],
+  "goals_checked": ["G1"], "goals_missing": [],
+  "questions_answered": {q: "有" for q in ("Q1","Q2","Q3","Q4","Q5","Q6","Q7","Q8","Q9","Q10")},
+  "head_sha": sha, "round": "tok-ext",
+}
+json.dump(d, open(out, "w", encoding="utf-8"), ensure_ascii=False)
+PYEXTUX
+ftext_py=$?
+o="$( ( cd "$FTEXT" && env -u FAC_UI -u FAC_TEST_ACCOUNT -u FAC_UI_DESIGN bash "$F" ui ux check _tmp/evidence/ux-review.json --stage product --expect-sha "$FTEXT_SHA" --expect-round tok-ext ) 2>&1 )"; ftext_c=$?
+has "$o" 'ok=True'; ftext_d=$?
+o2="$( ( cd "$FTEXT" && env -u FAC_UI -u FAC_TEST_ACCOUNT -u FAC_UI_DESIGN bash "$F" ui ux schema --json ) 2>&1 )"; ftext_e=$?
+[ "$ftext_nofiles" = 0 ] && [ "$ftext_a" = 0 ] && [ "$ftext_b" = 0 ] && [ "$ftext_py" = 0 ] && [ "$ftext_c" = 0 ] && [ "$ftext_d" = 0 ] && [ "$ftext_e" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F5 外部业务仓 nofiles=$ftext_nofiles a=$ftext_a b=$ftext_b py=$ftext_py c=$ftext_c d=$ftext_d e=$ftext_e--"; printf '%s\n' "$o" "$o2"; grep -n 'fac ui ux\|scripts/ui/ux.py\|{{SHA}}' "$FTEXT_BRIEF" 2>/dev/null | head -20; }
+ok "v018 返工 F2 外部业务仓：非 agent-factory 普通业务项目（根目录无 scripts/ui/ux.py / assets/ux-standard/）跑 fac fulltest --dry-run，任务书含 fac ui ux check 与 fac ui ux schema、不含 scripts/ui/ux.py；从该外部仓实跑 fac ui ux check 与 fac ui ux schema 均退 0" $r
 
 # 20. 返工回归 F1：纯 CLI 项目（FAC_UI=no）不传 --account，生成任务书、check --record、status、fac ready 账户口径一致
 FTC="$T/ft-cli"; FTC0="$T/ft-cli.git"; git init -q --bare "$FTC0"; git clone -q "$FTC0" "$FTC" 2>/dev/null; cd "$FTC" || exit 2
