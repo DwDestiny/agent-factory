@@ -686,6 +686,7 @@ rm -f .factory/trial/9.9.md
 
 # 12. 返工回归：F1 完整测试任务书动态段写真实轮次令牌，端到端走通生成→派工→verdict→check VERIFIED→ready 放行
 cd "$FT" || exit 2
+FT_SHARED_EV_BEFORE="$(cat "$H/_tmp/evidence/verdict" 2>/dev/null || true)"
 echo e2e >> i.js; git add i.js; git commit -qm "完整测试端到端"
 H2="$(git rev-parse HEAD)"
 printf '提交号：%s\n资源：cpu=0.1 mem=0.1。\n' "$H2" > _tmp/factory/rel/brief.md
@@ -704,6 +705,10 @@ has "$o3" '完整测试核验：VERIFIED' && has "$o4" '放行：'; ft_g=$?
 [ $r = 0 ] || { echo "--F1 ft_a=$ft_a ft_b=$ft_b ft_c=$ft_c ft_d=$ft_d ft_e=$ft_e ft_f=$ft_f ft_g=$ft_g--"; printf '%s\n' "$o" "$o2" "$o3" "$o4"; [ -f _tmp/factory/fulltest/brief.run.md ] && grep -n '^轮次：' _tmp/factory/fulltest/brief.run.md; cat _tmp/evidence/verdict 2>/dev/null; }
 ok "完整测试 F1：fac fulltest 生成任务书→fac run 派工出的 brief.run.md 含真实轮次令牌→工人写 verdict→check --record 判 VERIFIED→fac ready 放行（${FTRT}）" $r
 rm -rf "$FT/_tmp/evidence"
+FT_SHARED_EV_AFTER="$(cat "$H/_tmp/evidence/verdict" 2>/dev/null || true)"
+[ ! -e "$FT/_tmp/evidence" ] && [ "$FT_SHARED_EV_BEFORE" = "$FT_SHARED_EV_AFTER" ]; ft_iso=$?
+[ "$ft_iso" = 0 ] || echo "--新123 隔离：夹具 evidence 残留=$(ls -A "$FT/_tmp/evidence" 2>/dev/null | tr '\n' ' ') 共享证据变化=${FT_SHARED_EV_BEFORE:+有}->${FT_SHARED_EV_AFTER:+有}--"
+ok "新123 隔离：F1 端到端派工写出的夹具 _tmp/evidence 已清理不残留，共享仓库 _tmp/evidence/verdict 不被自检夹具覆盖" $ft_iso
 
 
 # 13. 返工回归 F2：同一提交先记 VERIFIED、再记 NOT_VERIFIED，status 和 fac ready 都按最新一条拦下
@@ -987,6 +992,251 @@ tr18="$(cd "$H" && cat references/trial.md assets/templates/trial.md assets/temp
 [ $r = 0 ] || { echo "--F8 a=$ft_a b=$ft_b total=$tot18 skill=$(wc -c < "$SKF") trial=$tr18--"; }
 ok "完整测试 F8：SKILL.md 保留开工厂/用工厂推进/画业务图/值不值得做/完整测试触发词与同家验收、额度用完等不降级、合并前要用户原话、一个项目一个，主桶 ${tot18}≤38000、SKILL.md $(wc -c < "$SKF")≤9000、trial ${tr18}≤3200" $r
 
+
+ftfx() { local d="$1"; shift; ( cd "$d" && env -u FAC_UI -u FAC_TEST_ACCOUNT -u FAC_UI_DESIGN bash "$F" fulltest "$@" ); }
+# 20a. v018 返工 F1/F5：Issue #269 括号负例边界（F1 全部 6 条正反样本 + 真实失败状态词/括号内失败词边界，正反机核与端到端）
+FT269_POS=(
+  'cli_exec：过，实跑通过（含选址失败不兜底本机、提交失败保草稿、网络失败回退与失败提示、失败报错）'
+  'cli_exec：过（含失败提示、失败回退、失败保草稿、失败不兜底、失败报错、失败拦截、失败处理、失败告警）'
+  'cli_exec：过（含失败回滚、失败重试、失败兜底、失败降级、失败恢复、失败保护）'
+)
+FT269_NEG=(
+  'cli_exec：过，失败提示缺失'
+  'cli_exec：过，失败回退未生效'
+  'cli_exec：过，提交失败保草稿未生效'
+  'cli_exec：选址失败'
+  'cli_exec：过，rc=1 失败提示'
+  'cli_exec：过（含失败提示缺失）'
+  'cli_exec：过（含失败回退未生效）'
+  'cli_exec：过（含失败提示，未触发）'
+  'cli_exec：过（含失败提示，没出来）'
+  'cli_exec：过（含失败提示，没拦截）'
+  'cli_exec：过（含失败提示，未保住）'
+  'cli_exec：过（含失败提示，丢失）'
+  'cli_exec：过（含失败提示，不通过）'
+  'cli_exec：过（含失败提示，异常）'
+  'cli_exec：过（含失败提示，崩溃）'
+  'cli_exec：过（含失败提示，exit 2）'
+  'cli_exec：过（含失败提示，ERROR）'
+  'cli_exec：失败（含失败提示）'
+  'cli_exec：过，失败提示缺失（含失败回退）'
+  'cli_exec：过，失败回退未生效（含失败提示）'
+)
+python3 - "$H" "${FT269_POS[@]}" -- "${FT269_NEG[@]}" <<'PY269'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+args = sys.argv[2:]
+i = args.index("--")
+pos, neg = args[:i], args[i + 1:]
+bad = [s for s in pos if not fulltest.line_proves_pass(s)] + [s for s in neg if fulltest.line_proves_pass(s)]
+if bad:
+    raise SystemExit("line_proves_pass 判错：%r" % bad)
+PY269
+t269_lp=$?
+FT269="$T/ft269"; mkdir -p "$FT269/.factory" "$FT269/ev"; git -C "$FT269" init -q
+printf 'FAC_UI=no\n' > "$FT269/.factory/config"
+printf '证据\n' > "$FT269/ev/1.txt"
+t269_bad=""
+for body in "${FT269_NEG[@]}"; do
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; t269_a=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$t269_a" -ne 0 ] || t269_bad="$t269_bad [证据-:$body rc=$t269_a]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; t269_b=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$t269_b" -ne 0 ] || t269_bad="$t269_bad [verdict-:$body rc=$t269_b]"
+done
+for body in "${FT269_POS[@]}"; do
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; t269_c=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$t269_c" = 0 ] || t269_bad="$t269_bad [verdict+:$body rc=$t269_c]"
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; t269_d=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$t269_d" = 0 ] || t269_bad="$t269_bad [证据+:$body rc=$t269_d]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+done
+[ -z "$t269_bad" ] && [ "$t269_lp" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F5 #269 lp=$t269_lp bad=$t269_bad--"; printf '%s\n' "$o"; }
+ok "v018 F5 #269 括号负例边界：正向括号说明（失败不兜底/失败保草稿/失败回退/失败提示/失败报错/失败拦截/失败处理/失败告警）判 True，失败提示缺失/失败回退未生效/提交失败保草稿未生效/选址失败/rc=1 失败提示及括号内真实失败词全判 False；证据正文与 verdict 行端到端一致" $r
+
+# 20b. v018 返工 F2/F3/F4/F5：任务书生成一致性——有 .factory/design/home/ 即使缺 goal-trace.json 也出环节 3 段，含真实 sha、0 处 {{SHA}}、ux.py check（0 处 ux.py score）
+FTBU="$T/ft-brief-ux"; mkdir -p "$FTBU/.agents/skills/verify-ux/features" "$FTBU/.factory/design/home"
+git -C "$FTBU" init -q
+printf '_tmp/\n.factory/\n' > "$FTBU/.gitignore"; echo x > "$FTBU/a"
+printf -- '---\nname: verify-ux\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > "$FTBU/.agents/skills/verify-ux/SKILL.md"
+printf '# 功能地图\n- [流程](flow.md)\n' > "$FTBU/.agents/skills/verify-ux/features/README.md"
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > "$FTBU/.agents/skills/verify-ux/features/flow.md"
+printf 'FAC_UI=yes\n' > "$FTBU/.factory/config"
+git -C "$FTBU" add -A; git -C "$FTBU" -c user.name=x -c user.email=x@example.invalid commit -qm init
+FTBU_SHA="$(git -C "$FTBU" rev-parse HEAD)"
+o="$(ftfx "$FTBU" --dry-run --ver 1.0.0 --account tester@example.invalid 2>&1)"; ftbu_a=$?
+FTBU_BRIEF="$FTBU/_tmp/factory/fulltest/brief.md"; ftbu_bf="$(cat "$FTBU_BRIEF" 2>/dev/null)"
+has "$ftbu_bf" '成品体验对抗验收（环节 3 硬闸）' && has "$ftbu_bf" 'goal-trace.json' && has "$ftbu_bf" '补齐' && has "$ftbu_bf" "expect-sha $FTBU_SHA " && has "$ftbu_bf" 'ux.py check' && ! has "$ftbu_bf" '{{SHA}}' && ! has "$ftbu_bf" 'ux.py score'; ftbu_b=$?
+printf '{"v":1}\n' > "$FTBU/.factory/design/home/goal-trace.json"
+o2="$(ftfx "$FTBU" --dry-run --ver 1.0.0 --account tester@example.invalid 2>&1)"; ftbu_c=$?
+has "$(cat "$FTBU_BRIEF" 2>/dev/null)" '.factory/design/home/goal-trace.json'; ftbu_d=$?
+[ "$ftbu_a" = 0 ] && [ "$ftbu_b" = 0 ] && [ "$ftbu_c" = 0 ] && [ "$ftbu_d" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F5 brief a=$ftbu_a b=$ftbu_b c=$ftbu_c d=$ftbu_d--"; printf '%s\n' "$o" "$o2"; grep -n '环节 3\|{{SHA}}\|ux.py\|goal-trace' "$FTBU_BRIEF" 2>/dev/null | head -20; }
+ok "v018 F5 任务书生成一致性：有 .factory/design/home/（无 goal-trace.json）仍出环节 3 成品体验段并提示补齐模块目标链路，含真实 sha、0 处 {{SHA}}、命令为 ux.py check、0 处 ux.py score；补上 goal-trace.json 后列出路径" $r
+
+# 20c. v018 返工 F5：环节 3 成品体验硬闸（含 .factory/design/home/）：缺件/84 分/veto V3/单维<75%/错 sha/错 round 全降 NOT_VERIFIED；合法合格判 VERIFIED 并记 12 列 ux_score、status --json 透出体验分
+FTUX="$T/ft-ux-gate"; mkdir -p "$FTUX/.factory/design/home"; git -C "$FTUX" init -q
+printf '_tmp/\n.factory/\n' > "$FTUX/.gitignore"; echo x > "$FTUX/a"
+printf 'FAC_UI=yes\nFAC_TEST_ACCOUNT=tester@example.invalid\n' > "$FTUX/.factory/config"
+git -C "$FTUX" add -A; git -C "$FTUX" -c user.name=x -c user.email=x@example.invalid commit -qm init
+FTUX_SHA="$(git -C "$FTUX" rev-parse HEAD)"
+FTUX_EV="$T/ft-ux-ev"; mkdir -p "$FTUX_EV"
+printf '证据\n' > "$FTUX_EV/1.txt"
+printf 'VERIFIED\n轮次：tok-ux\n体检：0\n测试账户：tester@example.invalid\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FTUX_EV/verdict"
+python3 - "$T" "$FTUX_SHA" <<'PYUXV'
+import copy, json, sys
+t, sha = sys.argv[1], sys.argv[2]
+base = {
+  "v": 1, "stage": "product",
+  "dimensions": {
+    "D1_goal": {"max": 18, "score": 16, "evidence": "目标链路核过"},
+    "D2_flow": {"max": 16, "score": 14, "evidence": "主流程走通"},
+    "D3_copy": {"max": 16, "score": 14, "evidence": "文案清楚"},
+    "D4_ux": {"max": 15, "score": 13, "evidence": "交互无卡点"},
+    "D5_visual": {"max": 15, "score": 13, "evidence": "视觉一致"},
+    "D6_reality": {"max": 20, "score": 17, "evidence": "成品真可用"},
+  },
+  "vetos": [], "veto_triggered": False, "findings": [],
+  "goals_checked": ["G1"], "goals_missing": [],
+  "questions_answered": {q: "有" for q in ("Q1","Q2","Q3","Q4","Q5","Q6","Q7","Q8","Q9","Q10")},
+  "head_sha": sha, "round": "tok-ux",
+}
+variants = {"ok": base}
+d = copy.deepcopy(base); d["dimensions"]["D1_goal"]["score"] = 15; d["dimensions"]["D6_reality"]["score"] = 15; variants["low84"] = d
+d = copy.deepcopy(base); d["vetos"] = ["V3"]; variants["veto"] = d
+d = copy.deepcopy(base)
+d["dimensions"] = {
+  "D1_goal": {"max": 18, "score": 18, "evidence": "e"}, "D2_flow": {"max": 16, "score": 16, "evidence": "e"},
+  "D3_copy": {"max": 16, "score": 16, "evidence": "e"}, "D4_ux": {"max": 15, "score": 10, "evidence": "e"},
+  "D5_visual": {"max": 15, "score": 15, "evidence": "e"}, "D6_reality": {"max": 20, "score": 20, "evidence": "e"},
+}
+variants["weak"] = d
+d = copy.deepcopy(base); d["head_sha"] = "deadbeef"; variants["badsha"] = d
+d = copy.deepcopy(base); d["round"] = "tok-other"; variants["badround"] = d
+for name, obj in variants.items():
+    open(t + "/ux-var-" + name + ".json", "w", encoding="utf-8").write(json.dumps(obj, ensure_ascii=False))
+PYUXV
+tux_bad=""
+rm -f "$FTUX_EV/ux-review.json"
+o="$(ftfx "$FTUX" check "$FTUX_EV" --round tok-ux --sha "$FTUX_SHA" --ver 1.0.0 2>&1)"; tux_a=$?
+has "$o" '完整测试核验：NOT_VERIFIED' && has "$o" '缺少成品体验对抗审查报告 ux-review.json' && [ "$tux_a" -ne 0 ] || tux_bad="$tux_bad [缺件 rc=$tux_a]"
+for spec in 'low84|总分 84' 'veto|vetos 非空' 'weak|未达 75%' 'badsha|head_sha 不匹配' 'badround|round 不匹配'; do
+  name="${spec%|*}"; why="${spec##*|}"
+  cp "$T/ux-var-$name.json" "$FTUX_EV/ux-review.json"
+  o="$(ftfx "$FTUX" check "$FTUX_EV" --round tok-ux --sha "$FTUX_SHA" --ver 1.0.0 2>&1)"; tux_n=$?
+  has "$o" '完整测试核验：NOT_VERIFIED' && has "$o" "$why" && [ "$tux_n" -ne 0 ] || tux_bad="$tux_bad [$name rc=$tux_n]"
+done
+cp "$T/ux-var-ok.json" "$FTUX_EV/ux-review.json"
+o="$(ftfx "$FTUX" check "$FTUX_EV" --round tok-ux --sha "$FTUX_SHA" --ver 1.0.0 --record 2>&1)"; tux_ok=$?
+has "$o" '完整测试核验：VERIFIED' && has "$o" '体验审查：通过（87/100）' && [ "$tux_ok" = 0 ] || tux_bad="$tux_bad [合格 rc=$tux_ok]"
+FTUX_TSV="$FTUX/_tmp/factory/fulltest.tsv"
+[ -s "$FTUX_TSV" ] && [ "$(awk -F'\t' 'END{print NF}' "$FTUX_TSV")" = 12 ] && [ "$(awk -F'\t' 'END{print $12}' "$FTUX_TSV")" = '87/100' ] || tux_bad="$tux_bad [12列 tsv 不符：$(tail -1 "$FTUX_TSV" 2>/dev/null)]"
+ftfx "$FTUX" status --sha "$FTUX_SHA" --ver 1.0.0 --json > "$T/ux-status.json" 2>&1; tux_st=$?
+python3 - "$T/ux-status.json" <<'PYUXS'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d["passed"] is True and d["ux_score"] == "87/100", d
+PYUXS
+tux_sj=$?
+[ "$tux_st" = 0 ] && [ "$tux_sj" = 0 ] || tux_bad="$tux_bad [status st=$tux_st sj=$tux_sj]"
+[ -z "$tux_bad" ]; r=$?
+[ $r = 0 ] || { echo "--F5 UX硬闸 bad=$tux_bad--"; printf '%s\n' "$o"; cat "$FTUX_TSV" 2>/dev/null; cat "$T/ux-status.json" 2>/dev/null; }
+ok "v018 F5 环节 3 成品体验硬闸：含 .factory/design/home/ 缺 ux-review.json 降 NOT_VERIFIED，总分 84/veto V3/单维<75%/错 head_sha/错 round 全降 NOT_VERIFIED；合法合格 ux-review.json 判 VERIFIED 并写入 12 列 fulltest.tsv（ux_score=87/100）、status --json 返回 ux_score" $r
+
+# 20d. v018 返工 F5/F6：FAC_UI=no CLI 项目 --cli-mode 精简核验正反（合法 3 维过、缺 Q8/低分降级、--require-ux 缺件降级）
+FTCLI="$T/ft-ux-cli"; mkdir -p "$FTCLI/.factory"; git -C "$FTCLI" init -q
+printf '_tmp/\n.factory/\n' > "$FTCLI/.gitignore"; echo x > "$FTCLI/a"
+printf 'FAC_UI=no\n' > "$FTCLI/.factory/config"
+git -C "$FTCLI" add -A; git -C "$FTCLI" -c user.name=x -c user.email=x@example.invalid commit -qm init
+FTCLI_SHA="$(git -C "$FTCLI" rev-parse HEAD)"
+FTCLI_EV="$T/ft-cli-ev"; mkdir -p "$FTCLI_EV"
+printf '证据\n' > "$FTCLI_EV/1.txt"
+printf 'VERIFIED\n轮次：tok-cli\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FTCLI_EV/verdict"
+python3 - "$T" "$FTCLI_SHA" <<'PYCLIV'
+import copy, json, sys
+t, sha = sys.argv[1], sys.argv[2]
+base = {
+  "v": 1, "stage": "product",
+  "dimensions": {
+    "D1_goal": {"max": 35, "score": 32, "evidence": "目标核过"},
+    "D2_flow": {"max": 35, "score": 32, "evidence": "流程走通"},
+    "D3_copy": {"max": 30, "score": 27, "evidence": "文案清楚"},
+  },
+  "vetos": [], "veto_triggered": False, "findings": [],
+  "goals_checked": ["G1"], "goals_missing": [],
+  "questions_answered": {q: "有" for q in ("Q1","Q2","Q3","Q8","Q9")},
+  "head_sha": sha, "round": "tok-cli",
+}
+variants = {"ok": base}
+d = copy.deepcopy(base); d["questions_answered"].pop("Q8"); variants["noq8"] = d
+d = copy.deepcopy(base); d["dimensions"]["D1_goal"]["score"] = 28; d["dimensions"]["D2_flow"]["score"] = 30; d["dimensions"]["D3_copy"]["score"] = 24; variants["low82"] = d
+for name, obj in variants.items():
+    open(t + "/cli-var-" + name + ".json", "w", encoding="utf-8").write(json.dumps(obj, ensure_ascii=False))
+PYCLIV
+tcli_bad=""
+cp "$T/cli-var-ok.json" "$FTCLI_EV/ux-review.json"
+o="$(ftfx "$FTCLI" check "$FTCLI_EV" --round tok-cli --sha "$FTCLI_SHA" --ver 1.0.0 --record 2>&1)"; tcli_a=$?
+has "$o" '完整测试核验：VERIFIED' && has "$o" '体验审查：通过（91/100）' && [ "$tcli_a" = 0 ] || tcli_bad="$tcli_bad [合法 rc=$tcli_a]"
+FTCLI_TSV="$FTCLI/_tmp/factory/fulltest.tsv"
+[ -s "$FTCLI_TSV" ] && [ "$(awk -F'\t' 'END{print NF}' "$FTCLI_TSV")" = 12 ] && [ "$(awk -F'\t' 'END{print $12}' "$FTCLI_TSV")" = '91/100' ] || tcli_bad="$tcli_bad [12列 tsv 不符]"
+for spec in 'noq8|缺题=Q8' 'low82|总分 82'; do
+  name="${spec%|*}"; why="${spec##*|}"
+  cp "$T/cli-var-$name.json" "$FTCLI_EV/ux-review.json"
+  o="$(ftfx "$FTCLI" check "$FTCLI_EV" --round tok-cli --sha "$FTCLI_SHA" --ver 1.0.0 2>&1)"; tcli_n=$?
+  has "$o" '完整测试核验：NOT_VERIFIED' && has "$o" "$why" && [ "$tcli_n" -ne 0 ] || tcli_bad="$tcli_bad [$name rc=$tcli_n]"
+done
+rm -f "$FTCLI_EV/ux-review.json"
+o="$(ftfx "$FTCLI" check "$FTCLI_EV" --round tok-cli --sha "$FTCLI_SHA" --ver 1.0.0 --require-ux 2>&1)"; tcli_r=$?
+has "$o" '完整测试核验：NOT_VERIFIED' && has "$o" '缺少成品体验对抗审查报告 ux-review.json' && [ "$tcli_r" -ne 0 ] || tcli_bad="$tcli_bad [require-ux rc=$tcli_r]"
+o="$(ftfx "$FTCLI" check "$FTCLI_EV" --round tok-cli --sha "$FTCLI_SHA" --ver 1.0.0 2>&1)"; tcli_o=$?
+has "$o" '完整测试核验：VERIFIED' && [ "$tcli_o" = 0 ] || tcli_bad="$tcli_bad [无件可选 rc=$tcli_o]"
+[ -z "$tcli_bad" ]; r=$?
+[ $r = 0 ] || { echo "--F5 CLI轻量 bad=$tcli_bad--"; printf '%s\n' "$o"; cat "$FTCLI_TSV" 2>/dev/null; }
+ok "v018 F5 FAC_UI=no CLI --cli-mode：合法 3 维 ux-review.json 判 VERIFIED 并写 12 列 ux_score=91/100；缺 Q8 与总分 82 降 NOT_VERIFIED；--require-ux 缺件降 NOT_VERIFIED，不传且无文件时仍按可选放行" $r
+
+# 20e. v018 返工 F5：waterline_active 含 .factory/design/home/ 且 ui=True 返回 True、FAC_UI=no 返回 False；fulltest.tsv 向下兼容 8/11 列旧记录与 12 列 ux_score
+FTWL="$T/ft-waterline"; mkdir -p "$FTWL/.agents/skills/verify-wl" "$FTWL/.factory/design/home"; git -C "$FTWL" init -q
+printf -- '---\nname: verify-wl\ndescription: d\n---\n' > "$FTWL/.agents/skills/verify-wl/SKILL.md"
+printf 'FAC_UI=yes\n' > "$FTWL/.factory/config"
+python3 - "$H" "$FTWL" <<'PYWL'
+import pathlib, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+root = sys.argv[2]
+assert fulltest.waterline_active(root) is True, "有 .factory/design/home/ 且 ui=True 应启用"
+pathlib.Path(root, ".factory", "config").write_text("FAC_UI=no\n", encoding="utf-8")
+assert fulltest.waterline_active(root) is False, "FAC_UI=no 不应启用"
+PYWL
+twl_a=$?
+FTCMP="$T/ft-compat"; mkdir -p "$FTCMP/.factory" "$FTCMP/_tmp/factory"; git -C "$FTCMP" init -q
+printf '_tmp/\n.factory/\n' > "$FTCMP/.gitignore"; echo x > "$FTCMP/a"
+printf 'FAC_UI=no\n' > "$FTCMP/.factory/config"
+git -C "$FTCMP" add -A; git -C "$FTCMP" -c user.name=x -c user.email=x@example.invalid commit -qm init
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' '2027-01-01T00:00:00Z' 1.0.0 aaaaaaa1 eng VERIFIED '能通=过;能用=过;好用=过;好看=过' '' /ev8 > "$FTCMP/_tmp/factory/fulltest.tsv"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' '2027-01-01T00:00:00Z' 1.0.0 bbbbbbb2 eng VERIFIED '能通=过;能用=过;好用=过;好看=过' '' /ev11 L2 '' '{}' >> "$FTCMP/_tmp/factory/fulltest.tsv"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' '2027-01-01T00:00:00Z' 1.0.0 ccccccc3 eng VERIFIED '能通=过;能用=过;好用=过;好看=过' '' /ev12 L3 '' '{}' '91/100' >> "$FTCMP/_tmp/factory/fulltest.tsv"
+o8="$(ftfx "$FTCMP" status --sha aaaaaaa1 --ver 1.0.0 --json 2>&1)"; tc8=$?
+o11="$(ftfx "$FTCMP" status --sha bbbbbbb2 --ver 1.0.0 --json 2>&1)"; tc11=$?
+o12="$(ftfx "$FTCMP" status --sha ccccccc3 --ver 1.0.0 --json 2>&1)"; tc12=$?
+python3 - "$o8" "$o11" "$o12" <<'PYCMP'
+import json, sys
+d8, d11, d12 = (json.loads(x) for x in sys.argv[1:4])
+assert d8["passed"] and d8["tier"] == "L3" and d8["ux_score"] == "", d8
+assert d11["passed"] and d11["tier"] == "L2" and d11["ux_score"] == "", d11
+assert d12["passed"] and d12["tier"] == "L3" and d12["ux_score"] == "91/100", d12
+PYCMP
+tcmp_p=$?
+[ "$twl_a" = 0 ] && [ "$tc8" = 0 ] && [ "$tc11" = 0 ] && [ "$tc12" = 0 ] && [ "$tcmp_p" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F5 waterline/compat a=$twl_a rc=$tc8/$tc11/$tc12 py=$tcmp_p--"; printf '%s\n' "$o8" "$o11" "$o12"; }
+ok "v018 F5 waterline_active 与台账兼容：含 .factory/design/home/ 且 ui=True 启用、FAC_UI=no 不启用；fulltest.tsv 8 列旧记录默认 L3、11 列认档位、12 列透出 ux_score 且 status --json 正确读取" $r
 
 # 20. 返工回归 F1：纯 CLI 项目（FAC_UI=no）不传 --account，生成任务书、check --record、status、fac ready 账户口径一致
 FTC="$T/ft-cli"; FTC0="$T/ft-cli.git"; git init -q --bare "$FTC0"; git clone -q "$FTC0" "$FTC" 2>/dev/null; cd "$FTC" || exit 2
