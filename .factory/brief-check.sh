@@ -23,7 +23,7 @@ else
 fi
 
 python3 - "$brief" "$proj_root" <<'PY'
-import difflib, fnmatch, os, re, shlex, subprocess, sys
+import ast, difflib, fnmatch, os, re, shlex, subprocess, sys
 
 text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
 root = sys.argv[2]   # 项目根：判据里的路径/节名核验、发版活的提交祖先链核验、主桶余量统计都用它
@@ -154,6 +154,34 @@ for lineno, line in enumerate(lines, 1):
         errs.append("判据行写法不合规（须用「→」分隔；`->` 不算）：{}".format(s[:90]))
 close_section()
 crit_body = "\n".join(sections)
+
+def _territory_token_list():
+    out = []
+    for tok in re.split(r"\s+", territory.strip()):
+        tok = tok.strip("\"'`\u201c\u201d\u2018\u2019\uff08\uff09()[]<>\uff0c,\u3001;\uff1b")
+        if tok:
+            out.append(tok)
+    return out
+
+def _in_territory(path):
+    p = path
+    while p.startswith("./"):
+        p = p[2:]
+    for tok in _territory_token_list():
+        t = tok
+        while t.startswith("./"):
+            t = t[2:]
+        base = t.rstrip("/")
+        if base.endswith("/**"):
+            base = base[:-3].rstrip("/")
+        elif base.endswith("/*"):
+            base = base[:-2].rstrip("/")
+        if base and (p == base or p.startswith(base + "/")):
+            return True
+        if t and fnmatch.fnmatchcase(p, t.rstrip("/") or t):
+            return True
+    return False
+
 # 新56：判据里显式引用的本仓 scripts/、.agents/skills/、references/ 具体文件路径必须真实存在
 # （不限扩展名，无扩展名脚本也查；./ 前缀规范化后同查；目录、通配符/花括号路径跳过）；
 # 作者活本轮要新建的文件可以用 地盘： 声明豁免（支持目录前缀与 fnmatch 通配，含 /*、/**）。
@@ -168,20 +196,6 @@ def check_paths(body, path_re, lead):
         while p.startswith("./"):
             p = p[2:]
         return p
-    def in_territory(path):
-        path = _strip_dot_slash(path)
-        for tok in territory_tokens:
-            t = _strip_dot_slash(tok)
-            base = t.rstrip("/")
-            if base.endswith("/**"):
-                base = base[:-3].rstrip("/")
-            elif base.endswith("/*"):
-                base = base[:-2].rstrip("/")
-            if base and (path == base or path.startswith(base + "/")):
-                return True
-            if t and fnmatch.fnmatchcase(path, t.rstrip("/") or t):
-                return True
-        return False
     missing_paths = []
     seen_paths = set()
     for match in path_re.finditer(body):
@@ -198,7 +212,7 @@ def check_paths(body, path_re, lead):
             continue
         seen_paths.add(rel)
         full = os.path.join(root, *rel.split("/"))
-        if os.path.isdir(full) or os.path.isfile(full) or in_territory(rel):
+        if os.path.isdir(full) or os.path.isfile(full) or _in_territory(rel):
             continue
         missing_paths.append(rel)
     if missing_paths:
@@ -347,6 +361,25 @@ if crit_body:
                 msg = "判据点名的自检节 %s 分片表估时 %d 秒（>=240）：先单跑新用例，整节只跑 1 遍；仍超预算就考虑拆片" % (sec["name"], sec["est"])
                 if msg not in warns:
                     warns.append(msg)
+        # 新97 多节求和硬拦：单条判据串 >=3 节，或 >=2 节且估时和 >300s
+        for line in crit_body.split("\n"):
+            mc = CRITERION_RE.match(line)
+            if not mc:
+                continue
+            secs = []
+            for val in only_tokens(line):
+                tok = val.strip()
+                if not tok or re.search(r"[,，]", tok):
+                    continue
+                sec = only_section(tok)
+                if sec:
+                    secs.append(sec)
+            if len(secs) >= 3:
+                errs.append("单条判据点名了 %d 个自检节（%s）：总节数 %d >= 3，拆成独立判据，每条只跑 1 节且估时和 <= 300 秒" % (len(secs), "、".join(s["name"] for s in secs), len(secs)))
+            elif len(secs) >= 2:
+                total = sum(s["est"] for s in secs)
+                if total > 300:
+                    errs.append("单条判据点名了 %d 个自检节（%s），估时求和 %d 秒（>300）：拆成独立判据，每条只跑 1 节且估时和 <= 300 秒" % (len(secs), "、".join(s["name"] for s in secs), total))
     # 新56：判据里显式引用的本仓路径必须真实存在（check_paths 与下面发版活 新68 共用，定义在外层）
     check_paths(crit_body, path_re, "判据引用的仓库路径不存在")
     # 新26（plan 桶）：地盘动 plan 桶而 plan 桶余量不足 500 B：只提醒不拦。算法和 text.sh 同一份数据
@@ -603,7 +636,7 @@ if crit_body:
     N118_FAIL_WORDS = re.compile(r'''(?<![A-Za-z0-9_])(?:die|throw|assert)(?![A-Za-z0-9_])''')
     # 同行先存变量再断言：整段就是一条 VAR="$(...)" / VAR=$(...)（可带 local/export/declare/readonly）
     N118_VAR_ASSIGN = re.compile(r'''^(?:(?:local|export|declare|readonly)\s+)?([A-Za-z_][A-Za-z0-9_]*)=("[^"]*\$\([^\n]*\)[^"]*"|\$\([^\n]*\))$''')
-    N118_PY_GIT = re.compile(r'''([\[(])\s*\\?['"]git\\?['"]\s*,\s*\\?['"](status|diff)\\?['"]''')
+    N118_PY_GIT = re.compile(r'''([\[(])\s*\\?['"]?git\\?['"]?\s*,\s*\\?['"]?(status|diff)\\?['"]?''')
     N118_PY_LIST_SEP = re.compile(r'''[\\'",]+''')
     N118_PY_GIT_CLOSE = {"[": "]", "(": ")"}
     def n118_lead(s):
@@ -640,7 +673,7 @@ if crit_body:
         if not n118_has_real_assertion(seg):
             return False
         v = re.escape(var)
-        if re.search(r"\$(?:%s(?![A-Za-z0-9_])|\{(?:#|!)?%s(?:[:#%%/?^,\[\s}]|\}))" % (v, v), seg):
+        if re.search(r"\$(?:%s(?![A-Za-z0-9_])|\{(?:#|!)?%s(?:[:#%%/?^,\[\s}+=-]|\}))" % (v, v), seg):
             return True
         return bool(re.match(r"^(?:(?:if|elif)\s+)?(?:!\s+)?\(\(", n118_lead(seg))) and bool(re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % v, seg))
     def n118_assert_python(s):
@@ -717,6 +750,7 @@ if crit_body:
             start += len(st) + 1
         return start
     def n118_scan_segment(seg):
+        seg = n118_lex_normalize(seg)
         out = []
         last_at = n118_last_stage_start(seg)
         for m in N118_GIT.finditer(seg):
@@ -742,20 +776,157 @@ if crit_body:
                     if not N118_DIFF_QUIET.search(chunk):
                         n118_add(out, "git diff", seg)
         return out
-    def n118_find(expr, depth=0):
+    def n118_lex_normalize(s, varmap=None):
+        """shell 词法归一化：还原引号拆词/空引号/空命令替换/反斜杠转义/变量间接/echo|printf 命令替换/参数缺省展开。"""
+        if varmap is None:
+            varmap = {}
+        def _cmdsub_word(inner):
+            inner = inner.strip()
+            if not inner:
+                return ""
+            try:
+                toks = shlex.split(inner)
+            except ValueError:
+                return None
+            if not toks:
+                return ""
+            cmd = toks[0]
+            if cmd == "echo":
+                args = [t for t in toks[1:] if not re.fullmatch(r"-[neE]+", t)]
+                if len(args) == 1 and re.fullmatch(r"[A-Za-z0-9_./-]+", args[0]):
+                    return args[0]
+                return None
+            if cmd == "printf":
+                args = toks[1:]
+                if len(args) == 2 and re.fullmatch(r"%s(?:\\n)?", args[0]) and re.fullmatch(r"[A-Za-z0-9_./-]+", args[1]):
+                    return args[1]
+                return None
+            return None
+        def _sub(m):
+            w = _cmdsub_word(m.group(1))
+            return m.group(0) if w is None else w
+        # 命令替换展开：$(echo/printf X)、空 $()、反引号 echo/printf、空 ``；command -v git 保留给 N118_GIT
+        s = re.sub(r"\$\(([^)]*)\)", _sub, s)
+        s = re.sub(r"`([^`]*)`", _sub, s)
+        # 参数展开的缺省值：${GIT-git} / ${GIT:-git} / ${GIT:=git} / ${GIT=git}
+        s = re.sub(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=]([A-Za-z0-9_./-]+)\}", r"\1", s)
+        # 变量展开 $VAR / ${VAR} / ${VAR:-...} 等
+        if varmap:
+            for vname, vval in varmap.items():
+                s = re.sub(r"\$\{" + re.escape(vname) + r"(?:[^}]*)\}", vval, s)
+                s = re.sub(r"\$" + re.escape(vname) + r"(?![A-Za-z0-9_])", vval, s)
+        # 反斜杠转义还原（引号内不动，避免破坏 bash -c 转义引号）
+        buf = []
+        quote = ""
+        i = 0
+        n = len(s)
+        while i < n:
+            c = s[i]
+            if quote:
+                buf.append(c)
+                if c == "\\" and i + 1 < n:
+                    buf.append(s[i + 1]); i += 2; continue
+                if c == quote:
+                    quote = ""
+                i += 1
+                continue
+            if c in "\"'`“":
+                quote = c if c != "“" else "”"
+                buf.append(c); i += 1; continue
+            if c == "\\" and i + 1 < n:
+                buf.append(s[i + 1]); i += 2; continue
+            buf.append(c); i += 1
+        s = "".join(buf)
+        # 空引号拆词（g''it / g""it）与引号拆词还原：g"i"t 与 "git"/'git' 还原为 git；不动 shell -c 的分隔引号
+        s = re.sub(r"(?<=[A-Za-z0-9_])(?:''|\"\")(?=[A-Za-z0-9_])", "", s)
+        for _ in range(5):
+            old = s
+            s = re.sub(r'(\w)["\'](\w)', r'\1\2', s)
+            s = re.sub(r'(?<![A-Za-z0-9_])["\']([A-Za-z0-9_]+)["\'](?![A-Za-z0-9_])', r'\1', s)
+            if s == old:
+                break
+        return s
+
+    def n118_py_fold_str(node):
+        """静态折叠 Python 字符串常量拼接（"g" + "it" → "git"），认不出回 None。"""
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left = n118_py_fold_str(node.left)
+            right = n118_py_fold_str(node.right)
+            if left is not None and right is not None:
+                return left + right
+        return None
+
+    def n118_python_git_scan(raw):
+        """段首 python/python3 -c 载荷用 ast 折叠常量后识别无断言的 git status / 展示型 git diff。"""
+        out = []
+        if not re.match(r"^(?:python3?)(?=\s|$)", n118_lead(raw)):
+            return out
+        rx = re.compile(r"(?<![A-Za-z0-9_.-])(?:python3?)\s+(?:-[A-Za-z]+\s+)*-c\s+")
+        for m in rx.finditer(raw):
+            q = n118_read_quoted(raw, m.end())
+            if q is not None:
+                payload = q[0]
+            else:
+                j = m.end()
+                while j < len(raw) and not raw[j].isspace():
+                    j += 1
+                payload = raw[m.end():j]
+            if not payload.strip():
+                continue
+            # 载荷里有 assert/raise/sys.exit：放行（与 n118_assert_python 同口径）
+            if re.search(r"(?<![A-Za-z0-9_])(?:assert|raise)(?![A-Za-z0-9_])|sys\.exit", payload):
+                continue
+            try:
+                tree = ast.parse(payload)
+            except (SyntaxError, ValueError):
+                continue
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.List, ast.Tuple)):
+                    continue
+                vals = [n118_py_fold_str(e) for e in node.elts]
+                if len(vals) < 2 or vals[0] is None or vals[1] is None:
+                    continue
+                if vals[0].rsplit("/", 1)[-1] != "git":
+                    continue
+                if vals[1] == "status":
+                    out.append(("git status", payload))
+                elif vals[1] == "diff":
+                    if not any(v in ("--exit-code", "--quiet") for v in vals if v is not None):
+                        out.append(("git diff", payload))
+        return out
+
+    def n118_find(expr, depth=0, varmap=None):
+        if varmap is None:
+            varmap = {}
         if depth > 6:
-            return n118_scan_segment(expr)
+            return n118_scan_segment(n118_lex_normalize(expr, varmap))
         expr = n118_outer_strip(expr)
         segs = n118_split(expr)
         if not segs:
             return []
         out = []
+        local_varmap = dict(varmap)
         for idx, seg in enumerate(segs):
-            seg = n118_outer_strip(seg)
+            raw_seg = n118_outer_strip(seg)
+            if not raw_seg:
+                continue
+            if n118_has_real_assertion(raw_seg):
+                continue
+            # 段首 python/python3 -c 在词法归一化破坏引号前先做 ast 常量折叠识别
+            for bare, pseg in n118_python_git_scan(raw_seg):
+                n118_add(out, bare, pseg)
+            seg = n118_outer_strip(n118_lex_normalize(raw_seg, local_varmap))
             if not seg:
                 continue
-            if n118_has_real_assertion(seg):
-                continue
+            # 跟踪同段/前序简单变量赋值 VAR=val / VAR="val" / VAR='val'
+            massign = re.match(r"^(?:(?:local|export|declare|readonly)\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.+)$", seg.strip())
+            if massign:
+                vname = massign.group(1)
+                vval = massign.group(2).strip().strip("\"'")
+                if re.fullmatch(r"[A-Za-z0-9_./-]+", vval):
+                    local_varmap[vname] = vval
             # 同行先存变量再断言：VAR="$(git status …)" 自己恒退 0，但同一层后面有断言 $VAR 的段，退出码由那段决定
             var = n118_var_assign(seg)
             if var and any(n118_asserts_var(var, later) for later in segs[idx + 1:]):
@@ -774,7 +945,7 @@ if crit_body:
                     unclosed = True
                     break
                 payload, qs, qe = q
-                out.extend(n118_find(payload, depth + 1))
+                out.extend(n118_find(payload, depth + 1, local_varmap))
                 spans.append((qs, qe))
             if unclosed:
                 # 引号未闭合或没引号：不吞原段，回落整段扫描
@@ -954,6 +1125,96 @@ for line in lines:
             bad_limits.append(num)
 for num in bad_limits:
     warns.append("任务书把拆活硬闸上限写成 %d 行，但 scripts/flow.py 的 DEFAULT_SPLIT_MAX_LINES 是 %d：请对照真实常量改任务书（巡园新92）" % (num, split_max))
+# 新117：入队符号与缺省值核对（提醒不误杀）
+# 符号存在核对：scripts/<rel>.py::<标识符>（含 Class.method）真实存在
+sym_re = re.compile(r"scripts/([A-Za-z0-9_./-]+\.py)::([A-Za-z_][A-Za-z0-9_.]*)")
+for m in sym_re.finditer(text + "\n" + crit_body):
+    rel = "scripts/" + m.group(1)
+    ident = m.group(2)
+    full = os.path.join(root, *rel.split("/"))
+    if not os.path.isfile(full) or _in_territory(rel):
+        continue
+    try:
+        tree = ast.parse(open(full, encoding="utf-8", errors="replace").read())
+    except (OSError, SyntaxError):
+        continue
+    parts = ident.split(".")
+    found = False
+    if len(parts) == 1:
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == parts[0]:
+                found = True; break
+            if isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Name) and t.id == parts[0]:
+                        found = True; break
+            if found:
+                break
+    else:
+        clsname, meth = parts[0], parts[1]
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == clsname:
+                for sub in node.body:
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub.name == meth:
+                        found = True; break
+                    if isinstance(sub, ast.Assign):
+                        for t in sub.targets:
+                            if isinstance(t, ast.Name) and t.id == meth:
+                                found = True; break
+                break
+    if not found:
+        warns.append("任务书引用的符号 scripts/%s::%s 在该文件中不存在" % (m.group(1), ident))
+# 常量缺省值核对：同时认 默认/默认值/缺省/缺省值（可带 为/是/=/：），并按逗号/分号/句号/顿号/括号/换行拆子句，
+# 只在常量名之后到下一个常量名/子句边界之前找数字（含“默认 X <名>”反向写法也只在本子句内），绝不跨常量串配。
+const_specs = [
+    ("scripts/pump.py", "CI_WAIT_S", "FAC_CI_WAIT_S"),
+    ("scripts/pump_rework.py", "DEFAULT_AUTO_REWORK", "FAC_AUTO_REWORK"),
+    ("scripts/flow.py", "DEFAULT_SPLIT_MAX_LINES", "FAC_SPLIT_MAX_LINES"),
+    ("scripts/flow.py", "DEFAULT_SPLIT_MAX_SCOPES", "FAC_SPLIT_MAX_SCOPES"),
+]
+const_loaded = []   # (rel, cname, envname, real)
+for rel, cname, envname in const_specs:
+    full = os.path.join(root, *rel.split("/"))
+    try:
+        src = open(full, encoding="utf-8", errors="replace").read()
+    except OSError:
+        continue
+    mval = re.search(r"(?m)^" + re.escape(cname) + r"\s*=\s*(?:int\(.*?\))?\s*([0-9]+)", src)
+    if not mval:
+        mval = re.search(r"(?m)^" + re.escape(cname) + r"\s*=\s*([0-9]+)", src)
+    if not mval:
+        continue
+    const_loaded.append((rel, cname, envname, int(mval.group(1))))
+all_const_names = []
+for _rel, cname, envname, _real in const_loaded:
+    for nm in (cname, envname):
+        if nm not in all_const_names:
+            all_const_names.append(nm)
+const_name_re = re.compile(r"(?<![A-Za-z0-9_])(?:%s)(?![A-Za-z0-9_])" % "|".join(re.escape(n) for n in all_const_names)) if all_const_names else None
+const_val_re = re.compile(r"(?:默认|缺省)(?:值)?\s*(?:为|是|=|：|:)?\s*([0-9]+)")
+for rel, cname, envname, real in const_loaded:
+    for name in (cname, envname):
+        name_re = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])")
+        for line in text.splitlines():
+            for clause in re.split(r"[，,；;。、（）()]", line):
+                hits = list(name_re.finditer(clause))
+                if not hits:
+                    continue
+                # 本子句里其他常量名的位置：截断窗口，绝不跨到下一个常量（同一常量的源码名/环境变量名不算别的常量）
+                same_names = {cname, envname}
+                other_pos = sorted(m.start() for m in const_name_re.finditer(clause) if m.group(0) not in same_names) if const_name_re else []
+                for hm in hits:
+                    next_other = [p for p in other_pos if p >= hm.end()]
+                    seg_after = clause[hm.end(): next_other[0] if next_other else len(clause)]
+                    mm = const_val_re.search(seg_after)
+                    if mm and int(mm.group(1)) != real:
+                        warns.append("%s 默认值写成 %s，但源码实值为 %d" % (name, mm.group(1), real))
+                        continue
+                    prev_other = [p for p in other_pos if p <= hm.start()]
+                    seg_before = clause[prev_other[-1]: hm.start()] if prev_other else clause[:hm.start()]
+                    mms = list(const_val_re.finditer(seg_before))
+                    if mms and int(mms[-1].group(1)) != real:
+                        warns.append("%s 默认值写成 %s，但源码实值为 %d" % (name, mms[-1].group(1), real))
 for w in warns:
     print("brief-check 提醒：" + w, file=sys.stderr)
 if errs:

@@ -1286,7 +1286,7 @@ cat > "$T/n35/ui-cnok.md" <<'E'
 - A1 [测试] ./fac selfcheck --only 文字 → 退出 0
 E
 read -r slow_sec slow_est <<< "$(sc_slow_shard)"
-printf '角色：作者\n类型：返工\n资源：cpu=0.1 mem=0.1\n# 返工\n## 判据\n- A1 [测试] ./fac selfcheck --only uimeasure → 退出 0\n- A2 [测试] bash scripts/selfcheck.sh --only forms && ./fac selfcheck --only %s → 退出 0\n' "$slow_sec" > "$T/n35/ok.md"
+printf '角色：作者\n类型：返工\n资源：cpu=0.1 mem=0.1\n# 返工\n## 判据\n- A1 [测试] ./fac selfcheck --only uimeasure → 退出 0\n- A2 [测试] bash scripts/selfcheck.sh --only forms → 退出 0\n- A3 [测试] ./fac selfcheck --only %s → 退出 0\n' "$slow_sec" > "$T/n35/ok.md"
 cat > "$T/n35/comma.md" <<'E'
 角色：作者
 资源：cpu=0.1 mem=0.1
