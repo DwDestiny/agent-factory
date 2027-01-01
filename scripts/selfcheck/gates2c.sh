@@ -1045,6 +1045,13 @@ FT269_NEG=(
   'cli_exec：过，失败回退未生效（含失败提示）'
   'cli_exec：实跑（含失败提示）'
   'cli_exec：过（错误）'
+  # 返工第 3 轮 F1：能力名词前的否定/缺失/遗漏前缀与英文否定前缀一律不得被剥掉，端到端降级为 INCONCLUSIVE（绝非 VERIFIED）
+  'cli_exec：过（缺少失败提示）'
+  'cli_exec：过（无失败提示）'
+  'cli_exec：过（不支持失败提示）'
+  'cli_exec：过（忘了失败提示）'
+  'cli_exec：过（漏了失败提示）'
+  'cli_exec：过（no失败提示）'
 )
 python3 - "$H" "${FT269_POS[@]}" -- "${FT269_NEG[@]}" <<'PY269'
 import sys
@@ -1066,11 +1073,11 @@ for body in "${FT269_NEG[@]}"; do
   printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
   printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
   o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; t269_a=$?
-  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$t269_a" -ne 0 ] || t269_bad="$t269_bad [证据-:$body rc=$t269_a]"
+  has "$o" '完整测试核验：INCONCLUSIVE' && ! has "$o" '完整测试核验：VERIFIED' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$t269_a" -ne 0 ] || t269_bad="$t269_bad [证据-:$body rc=$t269_a]"
   rm -f "$FT269/ev/cli_exec-pay-test.txt"
   printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
   o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; t269_b=$?
-  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$t269_b" -ne 0 ] || t269_bad="$t269_bad [verdict-:$body rc=$t269_b]"
+  has "$o" '完整测试核验：INCONCLUSIVE' && ! has "$o" '完整测试核验：VERIFIED' && has "$o" '机械断言没有实跑记录' && [ "$t269_b" -ne 0 ] || t269_bad="$t269_bad [verdict-:$body rc=$t269_b]"
 done
 for body in "${FT269_POS[@]}"; do
   printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
@@ -1084,7 +1091,7 @@ for body in "${FT269_POS[@]}"; do
 done
 [ -z "$t269_bad" ] && [ "$t269_lp" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F5 #269 lp=$t269_lp bad=$t269_bad--"; printf '%s\n' "$o"; }
-ok "v018 F5 #269 括号负例边界（结构白名单）：括号内每个子项严格匹配白名单且无否定/失败残词才剥离，正向括号说明全判 True；未能生效/没有生效/不生效/未生效/没生效/失效/缺失/错误/异常/无效/多一个词等任一子项不合规整段不剥、全判 False；证据正文与 verdict 行端到端一致" $r
+ok "v018 F5 #269 括号负例边界（结构白名单）：括号内每个子项严格匹配白名单且无否定/失败残词才剥离，正向括号说明全判 True；未能生效/没有生效/不生效/未生效/没生效/失效/缺失/错误/异常/无效/多一个词等任一子项不合规整段不剥、全判 False；缺少/无/不支持/忘了/漏了/no 前缀与端到端证据正文均降级 INCONCLUSIVE（绝非 VERIFIED）" $r
 
 # 20b. v018 返工 F2/F3/F4/F5：任务书生成一致性——有 .factory/design/home/ 即使缺 goal-trace.json 也出环节 3 段，含真实 sha、0 处 {{SHA}}、fac ui ux check（0 处 scripts/ui/ux.py / ux.py score）
 FTBU="$T/ft-brief-ux"; mkdir -p "$FTBU/.agents/skills/verify-ux/features" "$FTBU/.factory/design/home"
