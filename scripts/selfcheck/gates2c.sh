@@ -1118,6 +1118,7 @@ FT269_F1_POS=(
   'cli_exec：过，实跑通过（含选址失败不兜底本机、提交失败保草稿、网络失败回退与失败提示、失败报错校验）'
   'cli_exec：过（覆盖接口失败重试、表单提交失败保草稿）'
 )
+ZWSP="$(python3 -c 'import sys; sys.stdout.write("\u200b")')"
 FT269_F1_NEG=(
   'cli_exec：过（absent失败提示）'
   'cli_exec：过（missed失败提示）'
@@ -1136,8 +1137,8 @@ FT269_F1_NEG=(
   'cli_exec：过，absent（含失败提示）'
   'cli_exec：过（、失败提示）'
   'cli_exec：过（失败提示、）'
-  $'cli_exec：过（\u200b失败提示）'
-  $'测试\u200b通过。'
+  "cli_exec：过（${ZWSP}失败提示）"
+  "测试${ZWSP}通过。"
   'cli_exec：过（含失败提示）gone'
   'cli_exec：过（含失败提示），但没上线'
   'cli_exec：过（）（含失败提示）'
