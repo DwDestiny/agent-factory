@@ -1055,3 +1055,170 @@ for nm in tz pipe py exitcode bracket human tick_testz bashc_testz tick_pipe ok_
 done
 [ "$n118_bad" = 0 ] || { echo "--n118--"; for nm in $n118_names; do echo "# $nm rc=$(cat "$T/n118/$nm.rc")"; cut -c1-240 "$T/n118/$nm.out"; done; }
 ok "入队硬检查·新118：[测试] 判据写无断言的裸 git status（含 git -C . status、与前半段 && 串写、反引号/单双引号/全角引号/圆括号/花括号整段包裹、bash/sh -c 内复合段、前后带散文、timeout/nice/绝对路径、echo/printf/cat 里的 \$( 非断言、管道末端 cat/awk 1/test 1 = 1/python3 -c import sys/jq -R ./perl -pe 1 等非断言、\$(command -v git) / \`command -v git\` / \${GIT:-git} / \$GIT 间接调用、python3 -c 列表调 git 无 assert）、或展示型 git diff --name-only/--stat/--raw（含反引号/整段引号/sh -c 内复合段、只写退出 0 或 限于 等任何期望文案）→ 退 2 并指路（test -z 包命令替换、python3 assert、能证明仅限的管道 grep）；test 与 [ -z ] 包命令替换、管道 grep、python3 -c assert、awk exit、jq -Re、--exit-code、人看验法都放行；第 4 轮 F1/F2/F3/F5：if [ … ]; then …; fi、! [ … ]、跑 test、先存变量再断言（S=\"\$(git status --short)\"; [ -z \"\$S\" ]、F=\"\$(git diff --name-only …)\" && [ \"\$F\" = … ]、printf \"\$S\" | grep）、| cmp - /dev/null、| awk 'END{exit(1)}'、| perl -ne 'END{exit 1 if \$. > 0}'、--exit-code 接真断言管道放行；变量后续只有 echo 或断言的是别的变量、接口验法的 git status 与 git diff、裸 git diff / --summary / --patch-with-stat / --patch-with-raw、--exit-code 后接管道、| awk 'END{exit}'、| perl -ne 'exit if 0' → 退 2；第 5 轮 F1/F2：bash -c / eval 转义引号载荷（\\\" 截断）、载荷外剩余正文、未闭合引号兜底与 (( ... )) 算术断言（(( \$(git status … | wc -l) == 0 ))、((! \$(…)))、先存变量 (( S == 0 ))）放行，((git status --short))、(( 1 )) && git status --short、\${S2:-} 仍拦；\${S:-}/\${#S} 参数展开放行" $n118_bad
+
+# 23. 新118 换层（返工第 1 轮）：引号/空引号/反斜杠/变量赋值/命令替换/参数缺省展开与 python3 -c 常量拼接折叠
+#     引号拆词（"git"、g''it、g""it）、反斜杠（g\it）、变量赋值（g=git; $g）、命令替换（$(echo git)、$(echo -n git)、
+#     $(printf %s git)、g$()it、g``it）、参数缺省展开（${GIT-git}、${GIT:-git}、${GIT:=git}、${GIT=git}）、
+#     bash -c 里带引号的 git、python3 -c 列表里 "g"+"it" 常量拼接的 status / 展示型 diff 一律退 2；
+#     ${S-} 先存变量再断言、test -z 包命令替换、git diff --exit-code、python3 -c assert 全放行退 0。
+#     （负向核对见 A1 撤修：去掉空引号/空命令替换/echo -n/printf %s/参数缺省归一化或 ast 常量折叠，对应 bad 用例退 0 红）
+mkdir -p "$T/n118r2"
+n118r2brief() { { printf '角色：作者\n地盘：scripts/forms.py\n预估：5 分 10 行\n\n# 任务\n\n改一行。\n\n## 判据\n'; cat; } > "$T/n118r2/$1.md"; }
+n118r2brief q_git <<'E'
+- A3 [测试] "git" status → 退出 0
+E
+n118r2brief empty_sq <<'E'
+- A3 [测试] g''it status → 退出 0
+E
+n118r2brief empty_dq <<'E'
+- A3 [测试] g""it status → 退出 0
+E
+n118r2brief backslash <<'E'
+- A3 [测试] g\it diff --stat → 退出 0
+E
+n118r2brief var_assign <<'E'
+- A3 [测试] g=git; $g status → 退出 0
+E
+n118r2brief cmdsub_echo <<'E'
+- A3 [测试] $(echo git) diff --name-only → 退出 0
+E
+n118r2brief cmdsub_echo_n <<'E'
+- A3 [测试] $(echo -n git) status → 退出 0
+E
+n118r2brief cmdsub_printf_s <<'E'
+- A3 [测试] $(printf %s git) status → 退出 0
+E
+n118r2brief empty_cmdsub <<'E'
+- A3 [测试] g$()it status → 退出 0
+E
+n118r2brief empty_bt <<'E'
+- A3 [测试] g``it status → 退出 0
+E
+n118r2brief param_dash <<'E'
+- A3 [测试] ${GIT-git} status → 退出 0
+E
+n118r2brief param_colon_dash <<'E'
+- A3 [测试] ${GIT:-git} status → 退出 0
+E
+n118r2brief param_assign_colon <<'E'
+- A3 [测试] ${GIT:=git} status → 退出 0
+E
+n118r2brief param_assign_eq <<'E'
+- A3 [测试] ${GIT=git} status → 退出 0
+E
+n118r2brief bashc_quoted_git <<'E'
+- A3 [测试] bash -c '"git" status' → 退出 0
+E
+n118r2brief py_concat_status <<'E'
+- A3 [测试] python3 -c 'import subprocess; subprocess.run(["g"+"it", "status"])' → 退出 0
+E
+n118r2brief py_concat_diff <<'E'
+- A3 [测试] python3 -c 'import subprocess; subprocess.run(("g"+"it", "diff", "--name-only"))' → 退出 0
+E
+n118r2brief ok_param_dash <<'E'
+- A3 [测试] S="$(git status --short)"; [ -z "${S-}" ] → 退出 0
+E
+n118r2brief ok_test_z <<'E'
+- A3 [测试] test -z "$(git status --short)" → 退出 0
+E
+n118r2brief ok_diff_exitcode <<'E'
+- A3 [测试] git diff --exit-code → 退出 0
+E
+n118r2brief ok_py_assert <<'E'
+- A3 [测试] python3 -c "import subprocess; subprocess.run(['git','status']); assert True" → 退出 0
+E
+n118r2brief ok_py_concat_exitcode <<'E'
+- A3 [测试] python3 -c 'import subprocess; subprocess.run(["g"+"it", "diff", "--exit-code"])' → 退出 0
+E
+n118r2_names="q_git empty_sq empty_dq backslash var_assign cmdsub_echo cmdsub_echo_n cmdsub_printf_s empty_cmdsub empty_bt param_dash param_colon_dash param_assign_colon param_assign_eq bashc_quoted_git py_concat_status py_concat_diff ok_param_dash ok_test_z ok_diff_exitcode ok_py_assert ok_py_concat_exitcode"
+for nm in $n118r2_names; do
+  (cd "$H" && bash .factory/brief-check.sh "$T/n118r2/$nm.md" testjob 作者) > "$T/n118r2/$nm.out" 2>&1; echo $? > "$T/n118r2/$nm.rc"
+done
+n118r2_bad=0
+for nm in q_git empty_sq empty_dq var_assign cmdsub_echo_n cmdsub_printf_s empty_cmdsub empty_bt param_dash param_colon_dash param_assign_colon param_assign_eq bashc_quoted_git py_concat_status; do
+  { [ "$(cat "$T/n118r2/$nm.rc")" = 2 ] && has "$(cat "$T/n118r2/$nm.out")" '无断言的 `git status`'; } || n118r2_bad=1
+done
+for nm in backslash cmdsub_echo py_concat_diff; do
+  { [ "$(cat "$T/n118r2/$nm.rc")" = 2 ] && has "$(cat "$T/n118r2/$nm.out")" '无断言的 `git diff --name-only`/`--stat`'; } || n118r2_bad=1
+done
+for nm in ok_param_dash ok_test_z ok_diff_exitcode ok_py_assert ok_py_concat_exitcode; do
+  { [ "$(cat "$T/n118r2/$nm.rc")" = 0 ] && [ ! -s "$T/n118r2/$nm.out" ]; } || n118r2_bad=1
+done
+[ "$n118r2_bad" = 0 ] || { echo "--n118-r2--"; for nm in $n118r2_names; do echo "# $nm rc=$(cat "$T/n118r2/$nm.rc")"; cut -c1-240 "$T/n118r2/$nm.out"; done; }
+ok "入队硬检查·新118 换层：引号拆词/空引号/反斜杠/变量赋值/命令替换（echo、echo -n、printf %s、空 $()、空反引号）/参数缺省展开（-、:-、:=、=）/bash -c 引号 git/python3 -c 常量拼接 status 与展示型 diff 一律退 2；\${S-} 断言、test -z、git diff --exit-code、python3 -c assert 放行退 0" $n118r2_bad
+
+# 24. 新97 多节求和硬拦（返工第 1 轮）：单条判据串 3 节必拦退 2；串 2 长节估时和 >300s 必拦退 2；
+#     拆成两条独立判据每条 1 节必绿退 0；单条单节 >=240s（pstep）只出提醒不拦（退 0）。
+#     （负向核对见 A1 撤修：去掉新97 多节求和段，three/long 退 0 红）
+mkdir -p "$T/n97r2"
+n97r2brief() { { printf '角色：作者\n地盘：scripts/forms.py\n预估：5 分 10 行\n\n# 任务\n\n改一行。\n\n## 判据\n'; cat; } > "$T/n97r2/$1.md"; }
+n97r2brief three <<'E'
+- A1 [测试] ./fac selfcheck --only metrics && ./fac selfcheck --only uipair && ./fac selfcheck --only uishots → 退出 0
+E
+n97r2brief long2 <<'E'
+- A1 [测试] ./fac selfcheck --only gates2a && ./fac selfcheck --only gates2b → 退出 0
+E
+n97r2brief split2 <<'E'
+- A1 [测试] ./fac selfcheck --only gates2a → 退出 0
+- A2 [测试] ./fac selfcheck --only gates2b → 退出 0
+E
+n97r2brief single_slow <<'E'
+- A1 [测试] ./fac selfcheck --only pstep → 退出 0
+E
+for nm in three long2 split2 single_slow; do
+  (cd "$H" && bash .factory/brief-check.sh "$T/n97r2/$nm.md" testjob 作者) > "$T/n97r2/$nm.out" 2> "$T/n97r2/$nm.err"; echo $? > "$T/n97r2/$nm.rc"
+done
+n97r2_bad=0
+{ [ "$(cat "$T/n97r2/three.rc")" = 2 ] && has "$(cat "$T/n97r2/three.out")" '单条判据点名了 3 个自检节' && has "$(cat "$T/n97r2/three.out")" '拆成独立判据'; } || n97r2_bad=1
+{ [ "$(cat "$T/n97r2/long2.rc")" = 2 ] && has "$(cat "$T/n97r2/long2.out")" '单条判据点名了 2 个自检节' && has "$(cat "$T/n97r2/long2.out")" '估时求和 343 秒（>300）' && has "$(cat "$T/n97r2/long2.out")" '拆成独立判据'; } || n97r2_bad=1
+{ [ "$(cat "$T/n97r2/split2.rc")" = 0 ] && [ ! -s "$T/n97r2/split2.out" ] && [ ! -s "$T/n97r2/split2.err" ]; } || n97r2_bad=1
+{ [ "$(cat "$T/n97r2/single_slow.rc")" = 0 ] && [ ! -s "$T/n97r2/single_slow.out" ] && has "$(cat "$T/n97r2/single_slow.err")" '分片表估时' && has "$(cat "$T/n97r2/single_slow.err")" '（>=240）'; } || n97r2_bad=1
+[ "$n97r2_bad" = 0 ] || { echo "--n97-r2--"; for nm in three long2 split2 single_slow; do echo "# $nm rc=$(cat "$T/n97r2/$nm.rc")"; cut -c1-260 "$T/n97r2/$nm.out" "$T/n97r2/$nm.err"; done; }
+ok "入队硬检查·新97 多节求和：单条判据串 3 节（metrics+uipair+uishots）与串 2 长节求和 >300s（gates2a+gates2b=343s）退 2 并提示拆成独立判据；拆成两条各 1 节退 0；单条单节 >=240s（pstep）退 0 只出提醒" $n97r2_bad
+
+# 25. 新117 符号与缺省值核对（返工第 1 轮）：不存在的符号出提醒、存在的符号零提醒；
+#     CI_WAIT_S/FAC_AUTO_REWORK 缺省值写错（缺省/默认值/默认 等写法）出提醒，正确默认值零提醒；
+#     同行多常量只报真正写错的那个常量，绝不跨常量串配误报。
+#     （负向核对见 A1 撤修：缺省值正则只认 默认、不按子句隔离跨常量，que/defval/ar_bad/multi_bad 红）
+mkdir -p "$T/n117r2"
+n117r2brief() { { printf '角色：作者\n地盘：scripts/flow.py\n预估：5 分 10 行\n\n# 任务\n\n'; cat; printf '\n\n## 判据\n- A1 [测试] echo ok → 退出 0\n'; } > "$T/n117r2/$1.md"; }
+n117r2brief sym_bad <<'E'
+核对 scripts/forms.py::no_such_func_xyz 的行为。
+E
+n117r2brief sym_ok <<'E'
+核对 scripts/forms.py::parse_criteria_text 的行为。
+E
+n117r2brief ci_que <<'E'
+CI_WAIT_S 缺省 2400 秒
+E
+n117r2brief ci_defval <<'E'
+CI_WAIT_S 默认值 2400 秒
+E
+n117r2brief ar_bad <<'E'
+FAC_AUTO_REWORK 默认 5
+E
+n117r2brief ok_defaults <<'E'
+CI_WAIT_S 默认 3600 秒，FAC_AUTO_REWORK 默认 2，DEFAULT_SPLIT_MAX_LINES 默认 600 行
+E
+n117r2brief multi_ok <<'E'
+CI_WAIT_S 默认 3600 秒，DEFAULT_SPLIT_MAX_LINES 默认 600 行
+E
+n117r2brief multi_bad <<'E'
+CI_WAIT_S 默认 2400 秒，DEFAULT_SPLIT_MAX_LINES 默认 600 行
+E
+for nm in sym_bad sym_ok ci_que ci_defval ar_bad ok_defaults multi_ok multi_bad; do
+  (cd "$H" && bash .factory/brief-check.sh "$T/n117r2/$nm.md" testjob 作者) > "$T/n117r2/$nm.out" 2> "$T/n117r2/$nm.err"; echo $? > "$T/n117r2/$nm.rc"
+done
+n117r2_bad=0
+{ [ "$(cat "$T/n117r2/sym_bad.rc")" = 0 ] && has "$(cat "$T/n117r2/sym_bad.err")" 'scripts/forms.py::no_such_func_xyz 在该文件中不存在'; } || n117r2_bad=1
+{ [ "$(cat "$T/n117r2/sym_ok.rc")" = 0 ] && ! has "$(cat "$T/n117r2/sym_ok.err")" '在该文件中不存在'; } || n117r2_bad=1
+{ [ "$(cat "$T/n117r2/ci_que.rc")" = 0 ] && has "$(cat "$T/n117r2/ci_que.err")" 'CI_WAIT_S 默认值写成 2400'; } || n117r2_bad=1
+{ [ "$(cat "$T/n117r2/ci_defval.rc")" = 0 ] && has "$(cat "$T/n117r2/ci_defval.err")" 'CI_WAIT_S 默认值写成 2400'; } || n117r2_bad=1
+{ [ "$(cat "$T/n117r2/ar_bad.rc")" = 0 ] && has "$(cat "$T/n117r2/ar_bad.err")" 'FAC_AUTO_REWORK 默认值写成 5'; } || n117r2_bad=1
+{ [ "$(cat "$T/n117r2/ok_defaults.rc")" = 0 ] && ! has "$(cat "$T/n117r2/ok_defaults.err")" '默认值写成'; } || n117r2_bad=1
+{ [ "$(cat "$T/n117r2/multi_ok.rc")" = 0 ] && ! has "$(cat "$T/n117r2/multi_ok.err")" '默认值写成'; } || n117r2_bad=1
+{ [ "$(cat "$T/n117r2/multi_bad.rc")" = 0 ] && has "$(cat "$T/n117r2/multi_bad.err")" 'CI_WAIT_S 默认值写成 2400' \
+  && ! has "$(cat "$T/n117r2/multi_bad.err")" 'DEFAULT_SPLIT_MAX_LINES 默认值写成' \
+  && [ "$(grep -c '默认值写成' "$T/n117r2/multi_bad.err")" = 1 ]; } || n117r2_bad=1
+[ "$n117r2_bad" = 0 ] || { echo "--n117-r2--"; for nm in sym_bad sym_ok ci_que ci_defval ar_bad ok_defaults multi_ok multi_bad; do echo "# $nm rc=$(cat "$T/n117r2/$nm.rc")"; cut -c1-260 "$T/n117r2/$nm.out" "$T/n117r2/$nm.err"; done; }
+ok "入队硬检查·新117：不存在符号 scripts/forms.py::no_such_func_xyz 出提醒、存在符号零提醒；缺省/默认值写错出提醒、正确默认值零提醒；同行多常量只报写错的那个、绝不跨常量误报" $n117r2_bad
