@@ -100,7 +100,7 @@ def w(root, rel, text):
     p = os.path.join(root, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "w", encoding="utf-8") as f: f.write(text)
 def git(cwd, *a):
-    p = subprocess.run(["git", "-C", cwd] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p = subprocess.run(["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-C", cwd] + list(a), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     assert p.returncode == 0, (a, p.stderr.decode("utf-8", "replace"))
     return p.stdout.decode("utf-8", "replace")
 def repo(name, files):
@@ -968,7 +968,7 @@ else: sys.exit(2)
         w(rh, "fac/tools/.ui-shots.sha", _ui_shots_hash() + "\n")
         os.makedirs(os.path.join(rh, "fac", "out", "cgj", "o"), exist_ok=True)
         bare = os.path.join(rh, "fac", "cgremote.git"); os.makedirs(os.path.dirname(bare), exist_ok=True)
-        shutil.copytree(tbare, bare)
+        shutil.copytree(tbare, bare, ignore=shutil.ignore_patterns("*.lock"))
         env = os.environ.copy()
         for k in list(env):
             if k.startswith(("FAC_CODEGRAPH", "FAC_SPANNERCG", "FAC_REMOTE_CODEGRAPH", "CG_FAKE")) or k == "FAC_EXTRA_PATH": env.pop(k, None)
@@ -1107,12 +1107,24 @@ def _laid(tag, kind):
     return r, o
 def _outside_state(o, kind):
     """仓外目录的样子：{相对路径: 文件字节或目录 None}。dotgit 档仓外就是整个 gitdir，git 自己会刷 index 等，只比 info/ 下的东西。"""
+    if kind == "dotgit":
+        snap = {}
+        info = os.path.join(o, "info")
+        if os.path.isdir(info):
+            for dp, dns, fns in os.walk(info):
+                for d in dns: snap[os.path.relpath(os.path.join(dp, d), o)] = None
+                for f in fns:
+                    try:
+                        with open(os.path.join(dp, f), "rb") as fh: snap[os.path.relpath(os.path.join(dp, f), o)] = fh.read()
+                    except FileNotFoundError:
+                        continue
+        return snap
     snap = {}
     for dp, dns, fns in os.walk(o):
         for d in dns: snap[os.path.relpath(os.path.join(dp, d), o)] = None
         for f in fns:
             with open(os.path.join(dp, f), "rb") as fh: snap[os.path.relpath(os.path.join(dp, f), o)] = fh.read()
-    return {k: v for k, v in snap.items() if k == "info" or k.startswith("info" + os.sep)} if kind == "dotgit" else snap
+    return snap
 
 def s_fac_init_exclude():
     # v0.17 返工 F1：fac init 不再裸写 >> .git/info/exclude，改经 codegraph.append_exclude（负向核对：退回裸写，三种软链布置都在仓外写出 _tmp/ 且退 0，红）
