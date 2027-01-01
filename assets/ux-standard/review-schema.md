@@ -1,5 +1,7 @@
 # 结构化回执契约
 
+> 工具入口：`scripts/ui/ux.py` 可用快捷命令 `fac ui ux <子命令>` 调用（等价 `python3 scripts/ui/ux.py <子命令>`）。
+
 ## 1. goal-trace.json v1
 
 顶层字段（对应 `scripts/ui/ux.py` 的 `validate_goal_trace`）：
@@ -54,14 +56,14 @@
 - `goals_checked`：非空目标 ID 字符串列表（如 `["G1"]`），对应 `goal-trace.json` 的 `goals[].id`；设计期须覆盖 `goal-trace.json` 中全部 `in_scope` 目标。
 - `goals_missing`：`[]`（本期目标须全覆盖）。
 - `questions_answered`：**JSON 对象**（键为 `Q1`–`Q10` 或 CLI 的 `Q1`/`Q2`/`Q3`/`Q8`/`Q9`，值为非空字符串或 `{"answer": "<非空串>"}`），或 `[{"id": "Q1", "answer": "<非空串>"}, ...]` 对象数组（**不能是纯字符串数组**）。
-- `stage == "design"`：必带 64 位十六进制 `target_digest`（`[0-9a-fA-F]{64}`，不区分大小写，如 `"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`）。
+- `stage == "design"`：必带 64 位十六进制 `target_digest`（`[0-9a-fA-F]{64}`，不区分大小写，如 `"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"`）。摘要口径对齐 `scripts/ui/ux.py` 实装：覆盖整模块目录普通文件与内部软链，仅排除顶层 `ux-review.json`、`.git`、`__pycache__`、`.DS_Store`（软链断链或指向模块外判失败）。
 - `stage == "product"`：必带 7–40 位十六进制 `head_sha` 与非空字符串 `round`（如 `"r1-a1b2c3d4"`，**必须是字符串，不能是数字**）。
 
 CLI 精简模式由命令行 `--cli-mode` 开关触发，而不是靠 JSON 内写 `mode`。
 
 ### UI 模式最小合法示例
 
-> 注意：下方 `target_digest` 的 `0123...cdef` 仅为 64 位十六进制格式占位符，不是真实摘要。实际核验前必须先跑 `python3 "$UX_PY" digest .factory/design/<模块名> --root . --json` 取真实 `digest` 填入，否则带 `--mod-dir` 实跑必报 `STALE_DIGEST`！
+> 注意：下方 `target_digest` 的 `0123...cdef` 仅为 64 位十六进制格式占位符，不是真实摘要。实际核验前必须先跑 `python3 "$UX_PY" digest .factory/design/<模块名> --root . --json`（或快捷命令 `fac ui ux digest .factory/design/<模块名> --root . --json`）取真实 `digest` 填入，否则带 `--mod-dir` 实跑必报 `STALE_DIGEST`！
 
 ```json
 {

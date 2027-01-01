@@ -13,7 +13,7 @@
 4. **走 3 到 5 套真实场景**：顺的、别的入口进的、出错退回的、没人理/中途放弃的、量大或最刁的。逐步行，每步问：谁在干、手里有什么、凭什么该他干。走不下去就是缺口：记下，回去补前三条，接着走。派另一家扮角色走，自己走自己流程总是通的。缺口补完**所有场景重走，无新缺口才停**；重走两遍还冒，多半目标/边界错了，改 `define.md`。
 
 ## 交什么
-`map.md`，也就是业务图：角色表、泳道图、各角色 SOP、流转表、场景和缺口。模板 `assets/templates/plan/map.md`，示例 `assets/examples/map.md`。
+`map.md`，也就是业务图：角色表、泳道图、各角色 SOP、流转表、场景和缺口。模板 `assets/templates/plan/map.md`，示例 `assets/examples/map.md`。业务图供后续设计期提炼 `goal-trace.json` 目标链路（`assets/ux-standard/goal-trace.md`）。
 
 ## 怎样算过
 - 人的角色都有 SOP，每次交接写交什么；除终点外每状态都有出路。
