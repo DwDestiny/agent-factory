@@ -1011,6 +1011,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - 3 份 0B CI 轮均为主动 `--drop` 停止，不算环境复发。
    - 既有 `新118` 换层、`新97` 判据求和硬拦与 `wakehook` 估时校准、`新117` 符号核、`新122` `ci_kit`/`evidence.sh` 治理、`新124`/`新125` 返工提交数与 finding 去向闸已由 `v0.18.0` Wave 0 并行消化中；`新123`（`gates2c.sh` 共享 verdict 隔离）排入 Wave 1 `W1-3`。
 
+## 第六十次巡园 2027-01-01（garden-sweep-0101-0851，pi-beam）
+
+窗口自 `2027-01-01 06:26:03` 起 `beta` 落 6 提交（`dd461499` 入账 + PR `#272` Wave 0 五件 `7a51c2dd`/`0bfc8dfa`/`1734a32a`/`f215b212`/`08eb15da`）；主桶 `36,797/38,000 B`（余 `1,203 B`）、`plan` 桶 `14,784/16,000 B`（余 `1,216 B`），保留占用 0；3 件 9 行过程打分全过（`v018-ux-standard-ssot-验收`、`v018-ux-stage2-dispatch-gate-验收`、`v015-plan-nav-验收`，0 差评，`fac swept` 入账）。
+
+1. **本窗无新类、无新增拦法失效、无新增地图漏项**：
+   - Wave 0 五件已全量落地 `beta`（体验标准单一真源 + `scripts/ui/ux.py` 内核、`新118`/`新97`/`新117`、`新122`、`新124`/`新125`）；`新123` 与 Issue `#269` 正在 Wave 1 `W1-3` 收口。
+   - 结合 Wave 1 质量复盘，Wave 2 将把 `scripts/ui/ux.py` 子命令实证硬拦与 `codegraph.sh` 瞬态 `maintenance.lock` 防抖升进 `.factory/brief-check.sh` 与自检。
+
+
 
 
 
