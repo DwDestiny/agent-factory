@@ -896,8 +896,8 @@ _EW = r"(?<![A-Za-z])"
 # 否定优先：带这些词的一行不算执行记录，同一行里另有「过」也不算
 LINE_NEG_RE = re.compile("|".join([
     r"跳过|未跑|没跑|尚未|待完成|计划|无法|失败|不过|报错|与否|不是执行记录|not an execution record",
-    # 真实失败状态词：不能被当功能名短语盲剔，出现在哪都算否定（未能/没有生效/不生效/未生效/缺失/未触发/未保住…）
-    r"未能|没有生效|不生效|未生效|没生效|失效|缺失|缺漏|没出来|未触发|没触发|未拦截|没拦截|未保住|丢失|无效|错误|异常|崩溃",
+    # 真实失败状态词：不能被当功能名短语盲剔，出现在哪都算否定（缺少/缺乏/不支持/未能/没有生效/不生效/未生效/没生效/失效/缺失/忘了/漏了/未触发/未保住…）
+    r"未能|没有生效|不生效|未生效|没生效|失效|缺失|缺漏|缺少|缺乏|不支持|忘了|漏了|没出来|未触发|没触发|未拦截|没拦截|未保住|丢失|无效|错误|异常|崩溃",
     r"(?:没|没有|未|不是|并非|绝非|不|非|零)\s*(?:核验|验证|检查)?\s*(?:执行|通过|成功|完成|实跑|跑通|过)",
     _EW + r"(?:FAIL(?:ED|URES?)?|ERRORS?|SKIP(?:PED)?|TIMEOUT|TIMED\s+OUT|PENDING)(?![A-Za-z])",
     _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*", _EW + r"exit(?:\s+|\s*[:=：]\s*)[\"']?[1-9]\d*", r"退出(?:\s*[\"']?[1-9]\d*|非\s*0)",
@@ -932,7 +932,8 @@ LINE_BENIGN_RES = [
 # Issue #269：负向用例功能描述短语（失败不兜底/失败保草稿/失败回退/失败提示/失败报错/失败拦截/失败处理/失败告警…）
 # 换层收口：严格结构白名单。仅当整行括号前已有明确正向通过结论（过/通过/全过/PASS/OK/VERIFIED），
 # 且括号内按分隔符拆出的每个子项都严格匹配结构白名单、整段不含任何否定/失败残词时，才允许剥离括号段里的负向能力名词；
-# 任何子项多出 1 个白名单外的词（未能生效/没有生效/不生效/错误/异常/无效/缺失…），整段括号一字不剥，交否定检测拦截。
+# 任何子项多出 1 个白名单外的词（未能生效/没有生效/不生效/错误/异常/无效/缺失…），整段括号一字不剥，交否定检测拦截；
+# 能力名词前的领域名词前缀不得含否定/缺失/遗漏字或英文否定前缀，剔掉白名单能力短语后的残词也不得出现否定/缺失/遗漏字。
 UX269_NEG_DESC_RE = re.compile(
     r"失败(?:不兜底(?:本机)?|保草稿|回退|回滚|重试|兜底|降级|恢复|保护|提示|报错|拦截|处理|告警)"
     r"|报错(?:提示|拦截|兜底|处理|校验)"
@@ -946,24 +947,33 @@ PAREN_POS_BEFORE_RE = re.compile(
 UX269_ITEM_SPLIT_RE = re.compile(r"[、，,；;/与和]")
 UX269_ITEM_WHITELIST_RE = re.compile(
     r"^(?:含|覆盖|包括|验证|实测|测试|测)?\s*"
-    r"(?:[\u4e00-\u9fffA-Za-z0-9_-]{0,8})?"
+    r"(?!(?:no|not|lack|miss(?:ing)?|without|skip(?:ped)?|fail(?:ed|ure)?|err(?:or)?s?)(?![A-Za-z]))"
+    r"(?:[^\s缺少无没未不非忘漏丢错坏否零跳拒禁()（）、，,；;/与和]{0,6})?"
     r"(?:失败(?:不兜底(?:本机)?|保草稿|回退|回滚|重试|兜底|降级|恢复|保护|提示|报错|拦截|处理|告警)"
     r"|报错(?:提示|拦截|兜底|处理|校验)"
     r"|错误(?:处理|提示|恢复|兜底|拦截|校验))"
-    r"(?:本机|校验|验证|测试|用例|路径|分支|逻辑|保护|机制|场景|功能|能力)?$")
+    r"(?:本机|校验|验证|测试|用例|路径|分支|逻辑|保护|机制|场景|功能|能力)?$",
+    re.IGNORECASE)
 PAREN_REAL_FAIL_RE = re.compile(
-    r"未能|没有|没|未|不生效|无效|失效|缺失|缺漏|失败$|报错$|错误$|异常|崩溃|不过|不通过|fail|error|rc=|exit",
+    r"不(?!兜底)|[缺少无没未非忘漏丢错坏否零]|跳过|忽略|取消|无效|失效|异常|崩溃|超时"
+    r"|失败$|报错$|错误$|不过|不通过|fail|error|rc=|exit",
+    re.IGNORECASE)
+UX269_EN_NEG_RE = re.compile(
+    r"(?<![A-Za-z])(?:no|not|lack|miss(?:ing)?|without|skip(?:ped)?|fail(?:ed|ure)?|err(?:or)?s?)(?![A-Za-z])",
     re.IGNORECASE)
 
 
 def _paren_all_whitelisted(content):
-    """括号内每个子项都必须严格匹配结构白名单，且整段不含否定/失败残词；空段不算。"""
-    if PAREN_REAL_FAIL_RE.search(content):
-        return False
+    """括号内每个子项都必须严格匹配结构白名单，且剔掉白名单能力短语后的残词不含否定/缺失/遗漏字或英文否定词；空段不算。"""
     items = [x.strip() for x in UX269_ITEM_SPLIT_RE.split(content) if x.strip()]
     if not items:
         return False
-    return all(UX269_ITEM_WHITELIST_RE.match(item) for item in items)
+    if not all(UX269_ITEM_WHITELIST_RE.match(item) for item in items):
+        return False
+    residue = UX269_NEG_DESC_RE.sub("", content)
+    if PAREN_REAL_FAIL_RE.search(residue) or UX269_EN_NEG_RE.search(residue):
+        return False
+    return True
 
 
 def _strip_issue269_paren_desc(line):
