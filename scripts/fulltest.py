@@ -893,31 +893,35 @@ _HAN = r"[\u4e00-\u9fff]"
 _WP = r"(?<![A-Za-z_])"
 _WN = r"(?![A-Za-z_])"
 _EW = r"(?<![A-Za-z])"
+# 返工第 9 轮 F2：固定宽否定回顾与零率/检测通过前瞻（没有出错/不会卡住/出错率 0/死循环检查通过 不误伤）
+_NEG_LB = r"(?<![无不没未零])(?<!没有)(?<!不会)(?<!并未)(?<!绝不)(?<!不再)(?<!从不)"
+_ZERO_OR_PASS_LA = r"(?!率\s*[=:：]?\s*0(?![\d.])|[检核测验]查?(?:通过|过|正常|无异常))"
 # 否定优先：带这些词的一行不算执行记录，同一行里另有「过」也不算
 LINE_NEG_RE = re.compile("|".join([
     r"跳过|未跑|没跑|尚未|待完成|计划|无法|失败|不过|报错|与否|不是执行记录|not an execution record",
     # 真实失败状态词：不能被当功能名短语盲剔，出现在哪都算否定（缺少/缺乏/不支持/未能/没有生效/不生效/未生效/没生效/失效/缺失/忘了/漏了/未触发/未保住…）
-    r"未能|没有生效|不生效|未生效|没生效|失效|缺失|缺漏|缺少|缺乏|不支持|忘了|漏了|没出来|未触发|没触发|未拦截|没拦截|未保住|丢失|无效|错误|(?<![无不没未零])异常|崩溃",
+    r"未能|没有生效|不生效|未生效|没生效|失效|缺失|缺漏|缺少|缺乏|不支持|忘了|漏了|没出来|未触发|没触发|未拦截|没拦截|未保住|丢失|无效|错误|(?<![无不没未零])(?<!没有)异常|崩溃",
     # F2 纵深加固：补齐失败/未做/未测/占位/损坏等真实否定状态；卡死/白屏/闪退 保留前导否定保护（页面无白屏、不卡死）
-    r"尚无|匮乏|欠缺|未支持|没支持|遗漏|漏掉|漏测|忘测|忘做|失去|没做|未做|没有做|没实现|未实现|没有实现"
-    r"|不可用|不能用|用不了|不工作|不起作用|没起作用|形同虚设|坏了|挂了|崩了|假的|假实现|假数据|伪造|空壳|桩代码"
-    r"|(?<![无不没未零])(?:卡死|白屏|闪退)"
-    r"|待补|待做|待修|待实现|待开发|待测|待测试|待验|待验证|待核验|待处理|待完善|待解决"
-    r"|没测|未测|没有测|未测试|没测试|未验|没验|没有验|未覆盖|没覆盖|没有覆盖",
+    (r"尚无|匮乏|欠缺|未支持|没支持|遗漏|漏掉|漏测|忘测|忘做|失去|没做|未做|没有做|没实现|未实现|没有实现"
+     r"|不可用|不能用|用不了|不工作|不起作用|没起作用|形同虚设|坏了|挂了|崩了|假的|假实现|假数据|伪造|空壳|桩代码"
+     + r"|" + _NEG_LB + r"(?:卡死|白屏|闪退)" + _ZERO_OR_PASS_LA
+     + r"|待补|待做|待修|待实现|待开发|待测|待测试|待验|待验证|待核验|待处理|待完善|待解决"
+     r"|没测|未测|没有测|未测试|没测试|未验|没验|没有验|未覆盖|没覆盖|没有覆盖"),
     # 返工第 6 轮 F1：待确认/未确认/仅部分生效等未收口状态一律算否定（不放裸「有问题」，免误伤「没有问题」）
     r"待确认|未确认|没确认|仅部分|部分生效|部分通过|还有问题|存在问题|仍有问题|待排查|待核实|待复验",
     r"(?:没|没有|未|不是|并非|绝非|不|非|零)\s*(?:核验|验证|检查)?\s*(?:执行|通过|成功|完成|实跑|跑通|过)",
     # 返工第 5 轮 F1：补「通过不了/跑不了…」与「没上线/未发布/未合入/未启用/未开启/未接入/未落盘」等未上线状态（不碰 bad/dead/invalid/none/false/disabled）
     r"(?:通过|跑|过|走|调|点|连|起|发|提交|保存|打开|加载|登录|执行|运行|工作|生效|进入|访问|响应|完成|验证|核验)不了"
     r"|没上线|未上线|尚未上线|没发布|未发布|未合入|没合入|未启用|没启用|未开启|没开启|未接入|没接入|未落盘|没落盘",
-    # 返工第 8 轮 F1：组合否定语法（带否定回顾保护 没出错/无异常/没有问题/页面无白屏、不卡死）
-    r"(?<![无不没未零])(?:出错|出问题|出故障|出异常|出\s*bug|有错|有\s*bug|有缺陷|有漏洞|卡住|死循环)",
-    r"(?:没|没有|未|尚未|无|毫无|不|难以|无法)\s*(?:任何|有)?(?:起|奏|见|生)?效(?:果|力)?(?![\u4e00-\u9fff]*通过)",
-    r"(?:没|没有|未|尚未|无|毫无|不|并非|绝非|无法|难以)\s*(?:任何)?(?:反应|响应|结果|输出|变化|证据|记录|信号|(?:起|发挥)作用)",
-    r"(?:没|没有|未|尚未|不|并非|绝非|零)\s*(?:核验|验证|检查|实际|真正|正常|完整)?\s*(?:执行|运行|跑过|跑完|跑通|实跑|测试|测过|实测|验证|验过|核验|核过|检查|校验|通过|过关|成功|完成|实现|达成|达标|满足|符合|生效|起效|见效|奏效|工作|正常|可用|有效|管用|成立|存在|上线|发布|合入|接入|启用|开启|落盘|触发|拦截|阻断|保住|保留|显示|展示|出现|弹出|提示|返回|输出|覆盖|确认|解决|修复|处理|支持|兼容|匹配|命中)",
+    # 返工第 9 轮 F1/F2：组合否定语法（固定宽否定回顾保护 没出错/无异常/没有问题/页面无白屏、不卡死；零率/检查通过前瞻防误伤）
+    _NEG_LB + r"(?:出错|出问题|出故障|出异常|出\s*bug|有错|有\s*bug|有缺陷|有漏洞|卡住|死循环)" + _ZERO_OR_PASS_LA,
+    # 返工第 9 轮 F1：中文否定 + 动词 + 任何 + 效果/作用/输出/标准/要求
+    r"(?:没|没有|未|尚未|无|毫无|不|并非|绝非|无法|难以)\s*(?:能|会)?(?:产生|带来|起到|发挥|达到|见|起|奏|生)?\s*(?:任何|一点|什么|有)?(?:效果|效力|作用|反应|响应|结果|输出|变化|证据|记录|信号|标准|要求|预期)(?![\u4e00-\u9fff]*通过)",
+    # 返工第 9 轮 F1：中文否定 + 情态/动作 + 启动/开始/通过/成功
+    r"(?:没|没有|未|尚未|不|并非|绝非|零)\s*(?:能|会|可|跑|核验|验证|检查|实际|真正|正常|完整)?\s*(?:启动|开始|执行|运行|跑过|跑完|跑通|实跑|测试|测过|实测|验证|验过|核验|核过|检查|校验|通过|过关|成功|完成|实现|达成|达标|满足|符合|生效|起效|见效|奏效|工作|正常|可用|有效|管用|成立|存在|上线|发布|合入|接入|启用|开启|落盘|触发|拦截|阻断|保住|保留|显示|展示|出现|弹出|提示|返回|输出|覆盖|确认|解决|修复|处理|支持|兼容|匹配|命中)",
     r"(?:通过|提交|保存|打开|加载|登录|执行|运行|工作|生效|进入|访问|响应|完成|验证|核验|打|进|接|看|写|读|存|取|关|停|启|装|改|删|建|查|找|收|登|拦|保|弹|显|用|使|跑|走|过|调|点|连|起|发)不(?:了|通|动|到|成|起|出|开|上|进|住|来|掉|去)",
-    _EW + r"(?:not|never|didn't|doesn't|isn't|wasn't|aren't|weren't|can't|cannot|won't|failed\s+to|unable\s+to)\s+(?:run|ran|running|execute[ds]?|executing|pass(?:ed|ing)?|verif(?:y|ied)|succee?d(?:ed|ing)?|ok|work(?:ed|ing|s)?|implement(?:ed)?|test(?:ed|ing)?|support(?:ed)?|available|effective|applied|active|enabled|ready|done|complete[d]?|finish(?:ed)?|found|present|trigger(?:ed)?|fire[d]?|match(?:ed)?|caught|handled|cover(?:ed)?|deploy(?:ed)?|live|shipped|valid|shown|displayed|rendered|saved|persisted|blocked|intercepted|checked|confirmed|resolved|fixed)(?![A-Za-z])",
-    _EW + r"(?:no\s+(?:effect|output|response|result|evidence|tests?\s+ran?)|nothing\s+(?:ran|executed|passed|worked))(?![A-Za-z])",
+    _EW + r"(?:not|never|didn't|doesn't|isn't|wasn't|aren't|weren't|can't|cannot|won't|hasn't|haven't|failed\s+to|unable\s+to)\s+(?:(?:yet|been|even|actually|really|properly)\s+){0,2}(?:run|ran|running|execute[ds]?|executing|pass(?:ed|ing)?|verif(?:y|ied)|succee?d(?:ed|ing)?|ok|work(?:ed|ing|s)?|implement(?:ed)?|test(?:ed|ing)?|support(?:ed)?|available|effective|applied|active|enabled|ready|done|complete[d]?|finish(?:ed)?|found|present|trigger(?:ed)?|fire[d]?|match(?:ed)?|caught|handled|cover(?:ed)?|deploy(?:ed)?|live|shipped|valid|shown|displayed|rendered|saved|persisted|blocked|intercepted|checked|confirmed|resolved|fixed)(?![A-Za-z])",
+    _EW + r"(?:no\s+(?:effect|output|response|result|evidence|tests?\s+(?:(?:were|was|are|is|have\s+been|has\s+been)\s+)?(?:ran|run|executed|passed|tested))|nothing\s+(?:ran|run|executed|passed|worked)|none\s+(?:ran|run|executed|passed|succeeded|verified|worked))(?![A-Za-z])",
     _EW + r"(?:FAIL(?:ED|URES?)?|ERRORS?|SKIP(?:PED)?|TIMEOUT|TIMED\s+OUT|PENDING)(?![A-Za-z])",
     _EW + r"(?:ABSENT|MISSING|MISSED|OMITTED|OMIT|LACKS?|LACKING|BROKEN|WRONG|UNTEST(?:ED)?|UNMADE|UNVERIFIED|UNIMPLEMENTED|INCOMPLETE|UNAVAILABLE|INEFFECTIVE|TODO|FIXME|WIP)(?![A-Za-z])",
     _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*", _EW + r"exit(?:\s+|\s*[:=：]\s*)[\"']?[1-9]\d*", r"退出(?:\s*[\"']?[1-9]\d*|非\s*0)",
@@ -1173,7 +1177,7 @@ ANSI_RE = re.compile(chr(27) + r"\[[0-9;?]*[ -/]*[@-~]")
 _ZERO_NUM = r"(?:(?<![\d.])0+|\bzero\b)"
 # #238 返工：零通过/零成功计数（0 passed、0 项通过、Tests: 0 failed, 0 passed）算否定；
 # 但紧跟在退出码前导（rc= / exit / 退出 / exit_code=）后的 0 是退出码（rc=0 PASS、exit 0 passed、退出 0 通过），不能当零通过计数
-_ZERO_PASS_RE = re.compile(_ZERO_NUM + r"\s*(?:个|条|处|项|次)?\s*(?:tests?\s+)?(?:passed|succeeded|verified|通过|跑通|成功)(?![A-Za-z_\u4e00-\u9fff])", re.IGNORECASE)
+_ZERO_PASS_RE = re.compile(_ZERO_NUM + r"\s*(?:个|条|处|项|次)?\s*(?:(?:(?:out\s+)?of\s+[1-9]\d*\s+)?(?:tests?\s+|cases?\s+)?(?:passed|succeeded|verified|通过|跑通|成功)|(?:tests?|cases?)\s+(?:ran|run|executed|tested))(?![A-Za-z_\u4e00-\u9fff])", re.IGNORECASE)
 _EXIT_ZERO_BEFORE_RE = re.compile(r"(?:rc\s*[=:：]?\s*|exit[\s:=：]*|退出[\s:=：]*|(?:exit|return)[_ ]?code[\"']?\s*[:=]\s*[\"']?)\s*$", re.IGNORECASE)
 # v0.16 发版前体验 T02：零分子分数（0/10 tests passed）和后置零计数（tests passed: 0、通过 0、成功 0）也算零通过；
 # 10 passed、passed: 10、rc=0 PASS、exit 0 passed、退出 0 通过 照常是退出码 0/正数，不算
