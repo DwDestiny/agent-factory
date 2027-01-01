@@ -893,44 +893,63 @@ _HAN = r"[\u4e00-\u9fff]"
 _WP = r"(?<![A-Za-z_])"
 _WN = r"(?![A-Za-z_])"
 _EW = r"(?<![A-Za-z])"
-# 返工第 9 轮 F2：固定宽否定回顾与零率/检测通过前瞻（没有出错/不会卡住/出错率 0/死循环检查通过 不误伤）
-_NEG_LB = r"(?<![无不没未零])(?<!没有)(?<!不会)(?<!并未)(?<!绝不)(?<!不再)(?<!从不)"
-_ZERO_OR_PASS_LA = r"(?!率\s*[=:：]?\s*0(?![\d.])|[检核测验]查?(?:通过|过|正常|无异常))"
-# 否定优先：带这些词的一行不算执行记录，同一行里另有「过」也不算
+# 第 10 轮换层：闭合坏状态名词表、闭合双否定良性短语、英文坏词后置能力名词保护
+_CN_BAD_NOUN = (
+    r"(?:卡点|卡顿|卡死|卡住|白屏|黑屏|花屏|闪屏|闪退|崩溃|死锁|死循环|假死|超时"
+    r"|异常|出异常|问题|出问题|故障|出故障|差错|失误|瑕疵|毛刺|破损|损坏|残缺"
+    r"|报错|错误|出错|有误|失败|告警|警告"
+    r"|阻塞|阻断|遗漏|漏项|缺漏|缺失|退化|劣化|回归"
+    r"|死链|断链|坏链|孤儿|残留|脏数据|冲突|泄露|泄漏|溢出|越界"
+    r"|乱码|截断|遮挡|重叠|错位|变形|抖动|闪烁|掉线"
+    r"|丢失|丢包|丢数据|误报|误拦|误判|误伤|误杀"
+    r"|副作用|污染|噪音|噪声|缺陷|漏洞|风险|隐患|违例|违规|票?否决|一票否决)"
+)
+_CN_DOUBLE_NEG_PHRASE = (
+    r"(?:(?:没有|没|无|零|未见|未发现|未出现|未发生|未|不会|不再|并未|绝不|从不|不|毫无)" + _CN_BAD_NOUN
+    + r"|无误|无损|不错|不慢|不会错|不崩)(?![\u4e00-\u9fff])"
+)
+_EN_CAP_AFTER_ERR = (
+    r"(?:handling|handler|handlers|message|messages|msg|prompt|prompts|toast|alert|alerts|"
+    r"fallback|recovery|retry|retries|check|checks|checking|validation|protection|interception|"
+    r"guard|boundary|code|codes|page|pages|state|states|branch|path|paths|case|cases|test|tests)"
+)
+# 第二阶段：默认拒绝任意剩余中英文否定词素与通用零执行/零结果计数（第一阶段已剥掉闭合良性短语）
 LINE_NEG_RE = re.compile("|".join([
-    r"跳过|未跑|没跑|尚未|待完成|计划|无法|失败|不过|报错|与否|不是执行记录|not an execution record",
-    # 真实失败状态词：不能被当功能名短语盲剔，出现在哪都算否定（缺少/缺乏/不支持/未能/没有生效/不生效/未生效/没生效/失效/缺失/忘了/漏了/未触发/未保住…）
-    r"未能|没有生效|不生效|未生效|没生效|失效|缺失|缺漏|缺少|缺乏|不支持|忘了|漏了|没出来|未触发|没触发|未拦截|没拦截|未保住|丢失|无效|错误|(?<![无不没未零])(?<!没有)异常|崩溃",
-    # F2 纵深加固：补齐失败/未做/未测/占位/损坏等真实否定状态；卡死/白屏/闪退 保留前导否定保护（页面无白屏、不卡死）
-    (r"尚无|匮乏|欠缺|未支持|没支持|遗漏|漏掉|漏测|忘测|忘做|失去|没做|未做|没有做|没实现|未实现|没有实现"
-     r"|不可用|不能用|用不了|不工作|不起作用|没起作用|形同虚设|坏了|挂了|崩了|假的|假实现|假数据|伪造|空壳|桩代码"
-     + r"|" + _NEG_LB + r"(?:卡死|白屏|闪退)" + _ZERO_OR_PASS_LA
-     + r"|待补|待做|待修|待实现|待开发|待测|待测试|待验|待验证|待核验|待处理|待完善|待解决"
-     r"|没测|未测|没有测|未测试|没测试|未验|没验|没有验|未覆盖|没覆盖|没有覆盖"),
-    # 返工第 6 轮 F1：待确认/未确认/仅部分生效等未收口状态一律算否定（不放裸「有问题」，免误伤「没有问题」）
-    r"待确认|未确认|没确认|仅部分|部分生效|部分通过|还有问题|存在问题|仍有问题|待排查|待核实|待复验",
-    r"(?:没|没有|未|不是|并非|绝非|不|非|零)\s*(?:核验|验证|检查)?\s*(?:执行|通过|成功|完成|实跑|跑通|过)",
-    # 返工第 5 轮 F1：补「通过不了/跑不了…」与「没上线/未发布/未合入/未启用/未开启/未接入/未落盘」等未上线状态（不碰 bad/dead/invalid/none/false/disabled）
-    r"(?:通过|跑|过|走|调|点|连|起|发|提交|保存|打开|加载|登录|执行|运行|工作|生效|进入|访问|响应|完成|验证|核验)不了"
-    r"|没上线|未上线|尚未上线|没发布|未发布|未合入|没合入|未启用|没启用|未开启|没开启|未接入|没接入|未落盘|没落盘",
-    # 返工第 9 轮 F1/F2：组合否定语法（固定宽否定回顾保护 没出错/无异常/没有问题/页面无白屏、不卡死；零率/检查通过前瞻防误伤）
-    _NEG_LB + r"(?:出错|出问题|出故障|出异常|出\s*bug|有错|有\s*bug|有缺陷|有漏洞|卡住|死循环)" + _ZERO_OR_PASS_LA,
-    # 返工第 9 轮 F1：中文否定 + 动词 + 任何 + 效果/作用/输出/标准/要求
-    r"(?:没|没有|未|尚未|无|毫无|不|并非|绝非|无法|难以)\s*(?:能|会)?(?:产生|带来|起到|发挥|达到|见|起|奏|生)?\s*(?:任何|一点|什么|有)?(?:效果|效力|作用|反应|响应|结果|输出|变化|证据|记录|信号|标准|要求|预期)(?![\u4e00-\u9fff]*通过)",
-    # 返工第 9 轮 F1：中文否定 + 情态/动作 + 启动/开始/通过/成功
-    r"(?:没|没有|未|尚未|不|并非|绝非|零)\s*(?:能|会|可|跑|核验|验证|检查|实际|真正|正常|完整)?\s*(?:启动|开始|执行|运行|跑过|跑完|跑通|实跑|测试|测过|实测|验证|验过|核验|核过|检查|校验|通过|过关|成功|完成|实现|达成|达标|满足|符合|生效|起效|见效|奏效|工作|正常|可用|有效|管用|成立|存在|上线|发布|合入|接入|启用|开启|落盘|触发|拦截|阻断|保住|保留|显示|展示|出现|弹出|提示|返回|输出|覆盖|确认|解决|修复|处理|支持|兼容|匹配|命中)",
-    r"(?:通过|提交|保存|打开|加载|登录|执行|运行|工作|生效|进入|访问|响应|完成|验证|核验|打|进|接|看|写|读|存|取|关|停|启|装|改|删|建|查|找|收|登|拦|保|弹|显|用|使|跑|走|过|调|点|连|起|发)不(?:了|通|动|到|成|起|出|开|上|进|住|来|掉|去)",
-    _EW + r"(?:not|never|didn't|doesn't|isn't|wasn't|aren't|weren't|can't|cannot|won't|hasn't|haven't|failed\s+to|unable\s+to)\s+(?:(?:yet|been|even|actually|really|properly)\s+){0,2}(?:run|ran|running|execute[ds]?|executing|pass(?:ed|ing)?|verif(?:y|ied)|succee?d(?:ed|ing)?|ok|work(?:ed|ing|s)?|implement(?:ed)?|test(?:ed|ing)?|support(?:ed)?|available|effective|applied|active|enabled|ready|done|complete[d]?|finish(?:ed)?|found|present|trigger(?:ed)?|fire[d]?|match(?:ed)?|caught|handled|cover(?:ed)?|deploy(?:ed)?|live|shipped|valid|shown|displayed|rendered|saved|persisted|blocked|intercepted|checked|confirmed|resolved|fixed)(?![A-Za-z])",
-    _EW + r"(?:no\s+(?:effect|output|response|result|evidence|tests?\s+(?:(?:were|was|are|is|have\s+been|has\s+been)\s+)?(?:ran|run|executed|passed|tested))|nothing\s+(?:ran|run|executed|passed|worked)|none\s+(?:ran|run|executed|passed|succeeded|verified|worked))(?![A-Za-z])",
-    _EW + r"(?:FAIL(?:ED|URES?)?|ERRORS?|SKIP(?:PED)?|TIMEOUT|TIMED\s+OUT|PENDING)(?![A-Za-z])",
-    _EW + r"(?:ABSENT|MISSING|MISSED|OMITTED|OMIT|LACKS?|LACKING|BROKEN|WRONG|UNTEST(?:ED)?|UNMADE|UNVERIFIED|UNIMPLEMENTED|INCOMPLETE|UNAVAILABLE|INEFFECTIVE|TODO|FIXME|WIP)(?![A-Za-z])",
-    _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*", _EW + r"exit(?:\s+|\s*[:=：]\s*)[\"']?[1-9]\d*", r"退出(?:\s*[\"']?[1-9]\d*|非\s*0)",
-    # exit code 1 / returned exit code 1 / return code 2：冒号、等号、空格都认
+    # 1. 中文默认拒绝否定词素：第一阶段剥离闭合良性双否定后，任何残留否定/缺失/待定字一律判 fail
+    r"[不没未无非欠缺漏忘丢待否零勿毋甭]",
+    # 2. 不含上述 16 字的显式失败/未跑/劣质/假实现/比较级未达标词
+    (r"跳过|略过|忽略|取消|中止|中断|搁置|推迟|延后|暂缓|暂略|尚需|还需|仍需|亟需|计划"
+     r"|失败|失效|失去|失灵|报错|错误|出错|有错|有误|失误|错了|写错|算错|判错|搞错|弄错|配错|选错|走错|错位|错乱|差错"
+     r"|异常|故障|残缺|损坏|受损|有缺陷|有漏洞|有问题|出问题|还有问题|存在问题|仍有问题|出\s*bug|有\s*bug"
+     r"|崩溃|崩了|坏了|挂了|炸了|废了|瘫痪|作废|报废|卡死|卡住|卡顿|死循环|死锁|假死|白屏|黑屏|花屏|闪退|超时|乱码|受阻|被阻塞"
+     r"|难以|难说|成疑|存疑|可疑|徒劳|走过场|形同虚设|落空|泡汤|告吹|白搭|白费|白跑|空转|走样|跑偏|翻车"
+     r"|假的|假实现|假数据|假通过|假跑|伪造|伪实现|空壳|桩代码|仅占位"
+     r"|仅部分|部分生效|部分通过|半成品"
+     r"|(?:低|弱|劣|差|少)于(?:预期|要求|标准|阈值|基线|目标|及格线)"
+     r"|差一点|还差|差远|很差|太差|极差|较差|差劲"),
+    # 3. 英文默认拒绝否定词素与准否定/未执行短语（整词 _WP/_WN 保护 test_*_not_* 蛇形用例名；另拦 not_*/no_* 开头标识符与 non-* 否定前缀）
+    _WP + r"(?:not|no|never|none|nothing|neither|nor|without|zero|nil"
+    r"|(?:did|does|is|was|are|were|can|won|has|have|had|could|would|should|must)n['\u2019]t|cannot"
+    r"|yet\s+to|(?:remains|still)\s+to\s+be|short\s+of|far\s+from|devoid\s+of|instead\s+of"
+    r"|below\s+(?:expectation|requirement|standard|threshold|target)s?"
+    r"|unable|incapable|impossible|hardly|scarcely|barely|seldom|noop|vacuous|bogus|phony|sham)" + _WN,
+    r"(?<![A-Za-z0-9_])(?:not|no|none|zero|never)_(?!color\b|open\b|cache\b|fix\b|pager\b|tty\b|wrap\b)[A-Za-z0-9_]+",
+    _EW + r"non-(?!zero\b|empty\b|null\b|blocking\b|interactive\b|tty\b)[A-Za-z]+",
+    # 4. 英文显式失败/错误/未完成状态词（不碰 bad/dead/invalid 与 unblocked）
+    _EW + r"(?:FAIL(?:ED|URES?|ING|S)?|ERRORS?|ERR|SKIP(?:PED|PING|S)?|TIMEOUT|TIMED\s+OUT"
+    r"|PENDING|DEFERRED|POSTPONED|CANCELL?ED|ABORT(?:ED)?|CRASH(?:ED|ES)?|PANIC(?:KED)?|HUNG|STUCK|FROZEN"
+    r"|ABSENT|MISSING|MISSED|OMITTED|OMIT|LACKS?|LACKING|LACKED|GONE|LOST|BROKEN|WRONG"
+    r"|FAKE|STUB|PLACEHOLDER|PARTIAL(?:LY)?|SUBSTANDARD|UNSATISFACTORY|UNDERPERFORM(?:ED|ING|S)?"
+    r"|UNTEST(?:ED)?|UNMADE|UNVERIFIED|UNIMPLEMENTED|UNFINISHED|UNDONE|UNRESOLVED|UNFIXED|UNHANDLED|UNCAUGHT"
+    r"|UNSUPPORTED|UNAVAILABLE|UNREACHABLE|UNUSABLE|UNMET|UNSATISFIED|UNCONFIRMED|UNCHECKED|UNCOVERED"
+    r"|INCOMPLETE|INEFFECTIVE|INCONCLUSIVE|INACTIVE|INOPERATIVE|INSUFFICIENT|INADEQUATE|DEFECTIVE"
+    r"|NOT_VERIFIED|BLOCKED|REJECTED|DENIED|REFUSED"
+    r"|TODO|FIXME|WIP|TBD)(?![A-Za-z])",
+    # 5. 非 0 退出码与显式 false 键值
+    _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*",
+    _EW + r"exit(?:\s+|\s*[:=：]\s*)[\"']?[1-9]\d*",
+    r"退出\s*[\"']?[1-9]\d*",
     _EW + r"(?:exit|return)[_ ]?code[\"']?\s*(?:[:=]\s*|\s+)[\"']?[1-9]\d*",
-    # 同行混着 PASS/exit 0 的终结否定词：exit 0; NOT_VERIFIED、PASS INCONCLUSIVE、BLOCKED exit 0、exit 0 判不了
-    _EW + r"(?:NOT_VERIFIED|INCONCLUSIVE|BLOCKED)(?![A-Za-z])", r"判不了",
-    # 英文否定：not passed、tests not passed、not verified、not implemented/tested/supported/working/available
-    _EW + r"not\s+(?:passed|verified|succeeded|ok|implemented|tested|supported|working|available)(?![A-Za-z])",
     _WP + r"[\"']?(?:ok|passed|success)[\"']?\s*[:=]\s*[\"']?false" + _WN,
 ]), re.IGNORECASE)
 # 正向只认两种：机器记录（退出码 0、ok/passed/success 为 true、整词的 PASS/OK/VERIFIED），
@@ -944,13 +963,41 @@ LINE_POS_RE = re.compile("|".join([
     r"(?:核验通过|验证通过|检查通过)(?!%s)" % _HAN,
     r"(?<!%s)(?:过|全过|已过|都过|均过|通过|已通过|全部通过|已跑|已实跑|实跑|完成|已完成|成功|跑通)(?:了)?(?!%s)" % (_HAN, _HAN),
 ]), re.IGNORECASE)
-# #238：明确无错/非结论片段先从待判副本里剔除，再走否定/正向判定；不改动原行，也不给纯片段凭空加分
-LINE_BENIGN_RES = [
-    # JSON/键值空错误字段：error/err/errors/failure/failures 为 null/none/false/""/''/{}/[]/0（"error": "boom"、"error": 1 不剔）
-    re.compile(r"[\"']?(?:error|err|errors|failure|failures)[\"']?\s*[:=]\s*(?:(?:null|none|false)(?![A-Za-z0-9_])|\"\"|''|\{\}|\[\]|0(?![\d.]))", re.IGNORECASE),
-    # 明确零计数表达：0 报错/0 错误/0 失败/0 failed/0 errors/0 failures（10 failed、1.0 errors 这类前面的数字挡住了）
-    re.compile(r"(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:报错|错误|失败|failed|failures?|errors?)(?![A-Za-z])", re.IGNORECASE),
+# 第一阶段：闭合正向双否定/零错/技术良性短语替换（中文替中性汉字「良」防粘连，英文/技术标志替单空格）
+LINE_BENIGN_SUBS = [
+    # 1. JSON/键值空错误/空告警字段
+    (re.compile(r"[\"']?(?:error|err|errors|failure|failures|warning|warnings)[\"']?\s*[:=]\s*(?:(?:null|none|false)(?![A-Za-z0-9_])|\"\"|''|\{\}|\[\]|0(?![\d.]))", re.IGNORECASE), " "),
+    # 2. 良性技术 CLI 选项、HTTP 头、路径与环境配置词（不放行 no-op / status=not-found / command not found）
+    (re.compile(r"(?:^|(?<=\s))--no-(?:open|color|colour|cache|pager|fix|browser|tty|ansi|banner|header|input|interactive|progress|daemon|wrap)(?![A-Za-z0-9_-])", re.IGNORECASE), " "),
+    (re.compile(r"(?<![A-Za-z0-9_-])no-(?:cache|store|transform|referrer|wrap)(?![A-Za-z0-9_-])", re.IGNORECASE), " "),
+    (re.compile(r"(?:(?<=/)(?:not-found|no-cache)(?=[/.\s,;:)\]}]|$)|(?<![A-Za-z0-9_-])not-found(?=(?:\.[A-Za-z0-9]+|\s*(?:页|页面|路由|组件|分支|场景|用例|状态))))", re.IGNORECASE), " "),
+    (re.compile(r"(?<![A-Za-z0-9_])(?:FAC_UI=no|NO_COLOR(?:=[01A-Za-z]+)?)(?![A-Za-z0-9_])"), " "),
+    # 3. 英文零错误率与零/无坏状态计数（防 0/no/without error handling 复合能力名词被误剥）
+    (re.compile(r"(?<![A-Za-z_])(?:error|failure|crash|drop|loss)\s+rate\s*[:=]?\s*0+(?:\.0+)?%?(?![0-9A-Za-z_])", re.IGNORECASE), " "),
+    (re.compile(r"(?<![0-9A-Za-z_.])(?:0+|zero)\s*(?:(?:tests?|cases?)\s+)?(?:failed|errored|skipped|ignored|blocked|failures?|errors?|warnings?|issues?|blockers?|regressions?|crashes?|bugs?|defects?|leaks?|conflicts?|timeouts?|exceptions?|panics?)(?!\s+" + _EN_CAP_AFTER_ERR + r"\b)(?![A-Za-z_])", re.IGNORECASE), " "),
+    (re.compile(r"(?<![A-Za-z_])(?:no|without)\s+(?:failed\s+tests?|failures|errors|warnings|issues|blockers|regressions|crashes|bugs|defects|leaks|conflicts|timeouts|exceptions|panics)(?![A-Za-z_])", re.IGNORECASE), " "),
+    (re.compile(r"(?<![A-Za-z_])(?:no|without)\s+(?:any\s+)?(?:error|failure|warning|issue|blocker|regression|crash|bug|defect|leak|conflict|timeout|exception)(?:\s+(?:occurred|found|detected|reported|seen|observed|logged|thrown|raised))?(?=$|[ \t]*[,.;:()\[\]{}!，。；：、（）/—\-]|(?=[ \t]+(?:rc\b|exit\b|in\b|on\b|at\b|after\b|during\b|and\b|with\b)))", re.IGNORECASE), " "),
+    # 4. 死循环检查/核验/验证通过：只剥前缀「死循环」，保留「检查通过」正向信号
+    (re.compile(r"死循环(?=(?:检查|核验|验证)通过)"), "良"),
+    # 5. 中文零缺陷率（出错率 0 / 错误率 0% / 丢包率=0）
+    (re.compile(r"(?:出错|报错|错误|失败|异常|故障|崩溃|闪退|白屏|卡死|卡顿|超时|丢包|丢失|误报|误拦|误判|冲突|泄露|泄漏)率\s*(?:为\s*|[=:：]\s*)?0+(?:\.0+)?%?(?![\d.])"), "良"),
+    # 6. 中文数值 0 + 缺陷名词（0 报错 / 0 错误 / 0 失败 / 0 卡点 / 0 异常）
+    (re.compile(r"(?<![0-9A-Za-z_.])0+\s*(?:个|条|处|项|次|份|例|票)?\s*" + _CN_BAD_NOUN + r"(?![\u4e00-\u9fff])"), "良"),
+    # 7. 中文闭合正向双否定短语（没有出错 / 不会卡住 / 无卡点 / 无白屏 / 不卡死 / 未见异常 / 无误 / 不错 / 不慢 / 不会错）
+    (re.compile(_CN_DOUBLE_NEG_PHRASE), "良"),
+    # 8. 中文闭合技术与不变量修饰词（无界面 / 无需登录 / 非空 / 非阻塞 / 非 TTY / 不碰真服务 / 不影响主流程 / 状态不变）
+    (re.compile(
+        r"(?:无界面|无状态|无头|无障碍|无钥匙|无\s*ESC(?:\s*色码|\s*乱码)?|无\s*U\+FFFD"
+        r"|无需(?:登录|鉴权|认证|授权|配置|重启|手动|人工|额外|联网|网络|密钥|账号|账户|依赖|安装)"
+        r"|非空|非阻塞|非\s*TTY|缺省(?:值|配置|参数|模式|档位|行为)"
+        r"|非常(?:清楚|清晰|顺手|流畅|稳定|准确|完整|友好|合理|正常|快|好)"
+        r"|不碰(?:真服务|真机|生产|线上|外网|真\s*HOME)"
+        r"|不依赖(?:外网|远程|联网|真服务|在远程写台账)"
+        r"|互不影响|不影响(?:主流程|主路径|既有|现有|其他|其它|别的|正常|使用|功能|性能|结果|退出码)"
+        r"|(?:保持|结果|状态|顺序|配置|契约|解析|行为|输出|行数|字段)不变(?![\u4e00-\u9fff]))"
+    ), "良"),
 ]
+LINE_BENIGN_RES = [pat for pat, _ in LINE_BENIGN_SUBS]
 # Issue #269：负向用例功能描述短语（失败不兜底/失败保草稿/失败回退/失败提示/失败报错/失败拦截/失败处理/失败告警…）
 # 换层收口：严格结构白名单。仅当整行括号前已有明确正向通过结论（过/通过/全过/PASS/OK/VERIFIED），
 # 且括号内按分隔符拆出的每个子项都严格匹配结构白名单、整段不含任何否定/失败残词时，才允许剥离括号段里的负向能力名词；
@@ -1055,7 +1102,8 @@ PAREN_POS_TAIL_ITEM = (
     + r"|" + _WP + r"exit(?:\s+|\s*[:=：]\s*)0(?!\d)"
     + r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN
     + r"|(?:单测|测试|实测|实跑|验证|核验|检查)?(?:通过|全过|均过|已实拍|已截图|已留证|已验证|已核验|已通过|截图留证|主流程走完)"
-    + r"|(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:报错|错误|失败|卡点)(?![A-Za-z])"
+    + r"|(?<![\d.])0\s*(?:个|条|处|项|次)?\s*" + _CN_BAD_NOUN + r"(?![\u4e00-\u9fff])"
+    + r"|" + _CN_DOUBLE_NEG_PHRASE
     + r")"
 )
 PAREN_POS_TAIL_RE = re.compile(
@@ -1166,30 +1214,42 @@ def _clean_line_for_verdict(line):
     line = _strip_issue269_paren_desc(line)
     line = _strip_unparen_benign_cap(line)
     line = ZERO_WIDTH_RE.sub("", line)
-    for pat in LINE_BENIGN_RES:
-        line = pat.sub("", line)
+    for pat, repl in LINE_BENIGN_SUBS:
+        line = pat.sub(repl, line)
     return line
 
 
 # 终端颜色/光标转义：ESC [ 参数(数字;) 中间字节 终结字节；ESC 用 chr(27) 拼，不在源码里写转义序列
 ANSI_RE = re.compile(chr(27) + r"\[[0-9;?]*[ -/]*[@-~]")
-# 零的写法：按数值零认——前导零 00/000 也是零（0.5、10、1.0、005 不是），英文整词 zero 不分大小写（nonzero 不算）
-_ZERO_NUM = r"(?:(?<![\d.])0+|\bzero\b)"
-# #238 返工：零通过/零成功计数（0 passed、0 项通过、Tests: 0 failed, 0 passed）算否定；
-# 但紧跟在退出码前导（rc= / exit / 退出 / exit_code=）后的 0 是退出码（rc=0 PASS、exit 0 passed、退出 0 通过），不能当零通过计数
-_ZERO_PASS_RE = re.compile(_ZERO_NUM + r"\s*(?:个|条|处|项|次)?\s*(?:(?:(?:out\s+)?of\s+[1-9]\d*\s+)?(?:tests?\s+|cases?\s+)?(?:passed|succeeded|verified|通过|跑通|成功)|(?:tests?|cases?)\s+(?:ran|run|executed|tested))(?![A-Za-z_\u4e00-\u9fff])", re.IGNORECASE)
-_EXIT_ZERO_BEFORE_RE = re.compile(r"(?:rc\s*[=:：]?\s*|exit[\s:=：]*|退出[\s:=：]*|(?:exit|return)[_ ]?code[\"']?\s*[:=]\s*[\"']?)\s*$", re.IGNORECASE)
-# v0.16 发版前体验 T02：零分子分数（0/10 tests passed）和后置零计数（tests passed: 0、通过 0、成功 0）也算零通过；
-# 10 passed、passed: 10、rc=0 PASS、exit 0 passed、退出 0 通过 照常是退出码 0/正数，不算
-_ZERO_FRAC_RE = re.compile(_ZERO_NUM + r"\s*/\s*[1-9]\d*(?!\d)", re.IGNORECASE)
-_ZERO_POST_RE = re.compile(r"(?:tests?\s+)?(?:passed|succeeded|verified|通过|跑通|成功)\s*[:=：]?\s*" + _ZERO_NUM + r"(?![\d.])", re.IGNORECASE)
+_NUM_ZERO = r"(?<![0-9A-Za-z_.:])0+(?![0-9A-Za-z_.:])"
+_ZERO_PCT = r"(?<![0-9A-Za-z_.:])0+(?:\.0+)?%(?![0-9A-Za-z_])"
+_EXIT_ZERO_BEFORE_RE = re.compile(
+    r"(?:rc\s*[=:：]?\s*|exit[\s:=：]*|退出[\s:=：]*|退[\s:=：]+|(?:exit|return)[_ ]?code[\"']?\s*(?:[:=：]\s*|\s+)[\"']?)\s*$",
+    re.IGNORECASE)
+_ZERO_FRAC_RE = re.compile(_NUM_ZERO + r"\s*(?:/|(?:out\s+)?of\s+)\s*[1-9]\d*(?!\d)", re.IGNORECASE)
+_ZERO_PRE_RE = re.compile(
+    r"(?:" + _ZERO_PCT + r"|" + _NUM_ZERO + r")\s*(?:"
+    r"(?:个|条|处|项|次|份|组|批|轮|步|页|行|例|道)?\s*"
+    r"(?:测试|单测|用例|断言|检查|核验|验证|校验|实测|实跑|执行|运行|跑通|跑完|跑过|通过|成功|完成|生效|起效|见效|奏效|达标|达成|满足|命中|匹配|触发|覆盖|输出|结果|响应|记录|证据)"
+    r"|(?:(?:out\s+)?of\s+[1-9]\d*\s+)?"
+    r"(?:tests?|cases?|specs?|suites?|assertions?|checks?|items?|commands?|scenarios?|flows?|runs?|executions?|coverage"
+    r"|passed|succeeded|verified|ran|run|executed|tested|completed|ok|matched|triggered|covered)(?![A-Za-z_])"
+    r")",
+    re.IGNORECASE)
+_ZERO_POST_RE = re.compile(
+    r"(?:"
+    r"(?:tests?|cases?|specs?|suites?|assertions?|checks|items)(?:\s+(?:passed|succeeded|verified|ran|run|executed|tested|completed))?"
+    r"|(?<![A-Za-z_])(?:passed|succeeded|verified|executed|ran|completed|collected)"
+    r"|(?<![A-Za-z_])(?:pass|success|coverage|execution|hit|completion)\s+rate"
+    r"|(?:通过|跑通|成功|实跑|测试数|用例数|执行数|执行次数|运行次数|通过数|通过率|成功率|覆盖率|达标率|命中率|执行率|命中数)"
+    r")\s*[:=：]?\s*(?:" + _ZERO_PCT + r"|" + _NUM_ZERO + r")",
+    re.IGNORECASE)
 
 
 def _zero_pass_count(line):
-    """行里有没有不是退出码的零通过/零成功计数（0 passed、0 项通过、0/10 passed、passed: 0；00 passed、zero passed、passed: 00 同算）。"""
     if _ZERO_FRAC_RE.search(line) or _ZERO_POST_RE.search(line):
         return True
-    for m in _ZERO_PASS_RE.finditer(line):
+    for m in _ZERO_PRE_RE.finditer(line):
         if not _EXIT_ZERO_BEFORE_RE.search(line[:m.start()]):
             return True
     return False
@@ -1212,11 +1272,10 @@ def line_is_explicit_fail(line):
 
 def line_proves_pass(line):
     """一行算不算「这条断言真跑过、且过了」的记录。verdict 里的断言行和证据文件的正文行都只走这一个判法。
-    否定优先：带 跳过/未跑/失败/非 0 退出码/"ok": false 这类词的，同一行里写了「过」也不算；
-    先剔掉明确无错/非结论片段（"error": null、0 报错、0 failed、失败回滚 等功能名），再判否定与正向；
-    零通过/零成功计数（0 passed、0 项通过、0/10 passed、passed: 0；前导零 00 passed、passed: 00 和英文 zero passed、passed: zero 同算）也算否定，
-    但退出码 0 紧跟正向词（rc=0 PASS、exit 0 passed、退出 0 通过）不算；
-    同行混着 PASS/exit 0 的终结否定词（NOT_VERIFIED、INCONCLUSIVE、BLOCKED、判不了、not passed、exit code 1）照样不算，终端颜色转义先剥掉再判；
+    两阶段：先剥 ANSI/BOM、#269 括号与 #238 并列正态子句，再按 LINE_BENIGN_SUBS 闭合替换良性双否定/零错/技术短语
+    （中文替中性汉字「良」防粘连，英文/技术标志替单空格）；随后默认拒绝任意剩余中英文否定词素
+    （[不没未无非欠缺漏忘丢待否零勿毋甭] 与独立英文否定词）、显式失败/未执行状态词、非 0 退出码与通用数值 0/0% 零执行/零结果计数
+    （退出码 0 紧跟 rc=/exit/退出 前导豁免）；最后才认正向。
     正向只认机器记录（rc=0、exit 0/EXIT:0/exit=0、退出 0、"ok": true、整词的 PASS/VERIFIED），
     或前后都不贴汉字的中文状态词（cli_exec：过，退出 0 的「过」前面是冒号、后面是逗号；视觉证据核验通过：…）。
     状态词嵌在词里的不算：测试过程、经过、四维全过、测试通过。、完成情况、通过邮件、计划实跑。"""
