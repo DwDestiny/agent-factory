@@ -1226,24 +1226,34 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
     brief_maps = payload["maps"]
     maps_text = "\n".join("- " + m for m in brief_maps) if brief_maps else "- 无（L1 局部范围；以 must-walk.json 为准）"
     import glob as _glob
+    _design_on = bool(ui) and _has_design_modules(root)
     _design_traces = []
-    for _p in sorted(_glob.glob(os.path.join(root, ".factory", "design", "*", "goal-trace.json"))):
-        if os.path.basename(os.path.dirname(_p)).startswith("."):
-            continue
-        _design_traces.append(_p)
-    if _design_traces:
+    if _design_on:
+        for _p in sorted(_glob.glob(os.path.join(root, ".factory", "design", "*", "goal-trace.json"))):
+            if os.path.basename(os.path.dirname(_p)).startswith("."):
+                continue
+            _design_traces.append(_p)
+    _ux_cmd = ("python3 scripts/ui/ux.py check _tmp/evidence/ux-review.json --stage product "
+               "--expect-sha %s --expect-round <令牌>" % sha)
+    if _design_on:
         _rels = [os.path.relpath(x, root).replace(os.sep, "/") for x in _design_traces]
+        if _rels:
+            _trace_note = "各模块 goal-trace：\n" + "\n".join("- " + r for r in _rels) + "\n"
+        else:
+            _trace_note = ("模块目标链路：`.factory/design/` 下未找到 `goal-trace.json`，交付前请补齐/核对各模块目标链路"
+                           "（见 `assets/ux-standard/` 与 `python3 scripts/ui/ux.py init-trace`）。\n")
         ux_acceptance_note = (
             "成品体验对抗验收（环节 3 硬闸）：本项目启用 `.factory/design/`，交付前必须提交 `_tmp/evidence/ux-review.json`，"
-            "`stage=\"product\"`，绑定当前 `head_sha`（{{SHA}}）与 `round` 令牌，总分 ≥ 85、6 维均 ≥ 75%、0 票否决、0 阻断/中 finding、Q1–Q10 全答。\n"
+            "`stage=\"product\"`，绑定当前 `head_sha`（" + sha + "）与 `round` 令牌，总分 ≥ 85、6 维均 ≥ 75%、0 票否决、0 阻断/中 finding、Q1–Q10 全答。\n"
             "体验标准入口：`assets/ux-standard/{README,adversarial,review-schema}.md`。\n"
-            "各模块 goal-trace：\n" + "\n".join("- " + r for r in _rels) + "\n"
-            "自检命令：`python3 scripts/ui/ux.py score _tmp/evidence/ux-review.json --stage product --expect-sha {{SHA}} --expect-round <令牌>`"
+            + _trace_note +
+            "自检命令：`" + _ux_cmd + "`"
         )
     elif not ui:
         ux_acceptance_note = (
             "成品体验对抗验收（环节 3，CLI 轻量口径）：纯命令行项目（FAC_UI=no）可按 `--cli-mode` 3 维轻量口径"
-            "（D1_goal:35 / D2_flow:35 / D3_copy:30 + Q1/Q2/Q3/Q8/Q9 + V1–V10）自查，并可选落盘 `_tmp/evidence/ux-review.json`（`--cli-mode`）。"
+            "（D1_goal:35 / D2_flow:35 / D3_copy:30 + Q1/Q2/Q3/Q8/Q9 + V1–V10）自查，并可选落盘 `_tmp/evidence/ux-review.json`（`--cli-mode`）。\n"
+            "自检命令：`" + _ux_cmd + " --cli-mode`"
         )
     else:
         ux_acceptance_note = ""
