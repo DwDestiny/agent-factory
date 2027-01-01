@@ -1155,6 +1155,21 @@ def _zero_pass_count(line):
     return False
 
 
+def _classify_line_for_verdict(line):
+    """单行三态：fail（明确否定/失败/零通过）、pass（真跑过且过了）、neutral（其余）。
+    verdict 断言行、证据文件正文行与多行 fail-closed 结算共用这一套判法。"""
+    cleaned = _clean_line_for_verdict(line)
+    if _zero_pass_count(cleaned) or LINE_NEG_RE.search(cleaned):
+        return "fail"
+    if LINE_POS_RE.search(cleaned):
+        return "pass"
+    return "neutral"
+
+
+def line_is_explicit_fail(line):
+    return _classify_line_for_verdict(line) == "fail"
+
+
 def line_proves_pass(line):
     """一行算不算「这条断言真跑过、且过了」的记录。verdict 里的断言行和证据文件的正文行都只走这一个判法。
     否定优先：带 跳过/未跑/失败/非 0 退出码/"ok": false 这类词的，同一行里写了「过」也不算；
@@ -1165,10 +1180,7 @@ def line_proves_pass(line):
     正向只认机器记录（rc=0、exit 0/EXIT:0/exit=0、退出 0、"ok": true、整词的 PASS/VERIFIED），
     或前后都不贴汉字的中文状态词（cli_exec：过，退出 0 的「过」前面是冒号、后面是逗号；视觉证据核验通过：…）。
     状态词嵌在词里的不算：测试过程、经过、四维全过、测试通过。、完成情况、通过邮件、计划实跑。"""
-    line = _clean_line_for_verdict(line)
-    if _zero_pass_count(line) or LINE_NEG_RE.search(line):
-        return False
-    return bool(LINE_POS_RE.search(line))
+    return _classify_line_for_verdict(line) == "pass"
 
 
 # 截图、录屏：扩展名在册的，文件头得是真文件的魔数；只改扩展名的纯文本伪造品不算
@@ -1176,23 +1188,62 @@ MEDIA_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".mp4", ".mov", 
 MEDIA_MAGICS = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF8", b"BM", b"\x1a\x45\xdf\xa3")   # PNG/JPEG/GIF/BMP/WebM(MKV)；WEBP 看 RIFF…WEBP，MP4/MOV 看 …ftyp
 
 
+_ASSERTION_SKIP_FIELD_RE = re.compile(r"^(?:轮次|体检|测试账户|能通|能用|好用|好看)\s*[：:]")
+_SKIP_SECTION_RE = re.compile(r"^(?:跳过的地图行|跳过)\s*[：:]\s*(.*)$")
+
+
+def _is_assertion_head(s, key, detail):
+    for head in (key, detail):
+        if head and re.match(r"^" + re.escape(head) + r"(?:\s*[：:]|\s|$)", s, re.IGNORECASE):
+            return True
+    return False
+
+
 def assertion_in_verdict(text, key, detail):
+    """verdict 里的断言记录：跳过固定头/四维字段行与链外地图跳过条目（伪装成断言头的绝不跳过），
+    对其余命中断言的行按 fail-closed 结算：任一行 fail 立即 False，否则至少一行 pass 才 True。"""
     kt = assertion_token(key)
     dt = assertion_token(detail)
-    for line in (text or "").splitlines():
-        lt = assertion_token(line)
+    seen_pass = False
+    skip_active = False
+    for raw in (text or "").splitlines():
+        s = strip_field_prefix(raw).strip()
+        if _ASSERTION_SKIP_FIELD_RE.match(s):
+            continue
+        m = _SKIP_SECTION_RE.match(s)
+        if m:
+            skip_active = True
+            rest = m.group(1).strip()
+            if not rest or not _is_assertion_head(rest, key, detail):
+                continue
+            # 段头条目本身以断言头开头：绝不跳过，按断言行继续结算
+        elif skip_active:
+            if not s:
+                skip_active = False
+                continue
+            lstripped = raw.lstrip()
+            indented = raw[:1].isspace() or lstripped.startswith(("-", "*", "+", "•"))
+            if indented:
+                if not _is_assertion_head(s, key, detail):
+                    continue
+            else:
+                skip_active = False
+        lt = assertion_token(raw)
         hit = bool(kt and kt in lt)
         if not hit and dt and len(dt) >= 4 and dt in lt:
             hit = True
-        if not hit and key and key.lower() in line.lower():
+        if not hit and key and key.lower() in raw.lower():
             hit = True
-        if not hit and detail and detail in line:
+        if not hit and detail and detail in raw:
             hit = True
         if not hit:
             continue
-        if line_proves_pass(line):
-            return True
-    return False
+        state = _classify_line_for_verdict(raw)
+        if state == "fail":
+            return False
+        if state == "pass":
+            seen_pass = True
+    return seen_pass
 
 
 def assertion_file_named(files, key, detail):
@@ -1209,7 +1260,8 @@ def assertion_file_named(files, key, detail):
 
 def evidence_file_proves(path):
     """证据文件算不算真跑过的记录。查不出、读不到都算拦。
-    截图、录屏（MEDIA_EXTS）：文件头是在册的魔数才算；文本：得有一行是实跑/通过的记录（判法同 verdict 的断言行，见 line_proves_pass），纯空白不算；
+    截图、录屏（MEDIA_EXTS）：文件头是在册的魔数才算；文本：逐行三态分类，任一行 fail 立即 False，
+    否则至少有一行 pass 才 True（多行 fail-closed，判法同 verdict 的断言行，见 _classify_line_for_verdict），纯空白不算；
     既不是在册媒体、开头又带 NUL 的二进制不算（看不出内容）。"""
     try:
         with open(path, "rb") as f:
@@ -1220,10 +1272,14 @@ def evidence_file_proves(path):
         return head.startswith(MEDIA_MAGICS) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP") or head[4:8] == b"ftyp"
     if b"\x00" in head:
         return False
+    seen_pass = False
     for line in read_text(path).splitlines():
-        if line_proves_pass(line):
-            return True
-    return False
+        state = _classify_line_for_verdict(line)
+        if state == "fail":
+            return False
+        if state == "pass":
+            seen_pass = True
+    return seen_pass
 
 
 def assertion_evidence_file(files, key, detail):

@@ -1093,6 +1093,151 @@ done
 [ $r = 0 ] || { echo "--F5 #269 lp=$t269_lp bad=$t269_bad--"; printf '%s\n' "$o"; }
 ok "v018 F5 #269 括号负例边界（结构白名单）：括号内每个子项严格匹配白名单且无否定/失败残词才剥离，正向括号说明全判 True；未能生效/没有生效/不生效/未生效/没生效/失效/缺失/错误/异常/无效/多一个词等任一子项不合规整段不剥、全判 False；缺少/无/不支持/忘了/漏了/no 前缀与端到端证据正文均降级 INCONCLUSIVE（绝非 VERIFIED）" $r
 
+# 20a2. v018 返工第 4 轮：F1 闭合正向领域名词白名单/平铺括号、F2 闭合正态子句与否定词加固、F3 多行 fail-closed 结算回归
+FT269_F1_POS=(
+  'cli_exec：过，实跑通过（含选址失败不兜底本机、提交失败保草稿、网络失败回退与失败提示、失败报错校验）'
+  'cli_exec：过（覆盖接口失败重试、表单提交失败保草稿）'
+)
+FT269_F1_NEG=(
+  'cli_exec：过（absent失败提示）'
+  'cli_exec：过（missed失败提示）'
+  'cli_exec：过（none失败提示）'
+  'cli_exec：过（lacks失败提示）'
+  'cli_exec：过（omit失败提示）'
+  'cli_exec：过（gone失败提示）'
+  'cli_exec：过（lost失败提示）'
+  'cli_exec：过（失去失败提示）'
+  'cli_exec：过（匮乏失败提示）'
+  'cli_exec：过（删除失败提示）'
+  'cli_exec：过（按失败处理）'
+  'cli_exec：过（命令失败报错）'
+  'cli_exec：过（absent（含失败提示））'
+  'cli_exec：过（含失败提示）（absent）'
+  'cli_exec：过，absent（含失败提示）'
+  'cli_exec：过（、失败提示）'
+  'cli_exec：过（失败提示、）'
+  $'cli_exec：过（\u200b失败提示）'
+  $'测试\u200b通过。'
+  'cli_exec：过（含失败提示）gone'
+  'cli_exec：过（含失败提示），但没上线'
+  'cli_exec：过（）（含失败提示）'
+  'cli_exec：过（含失败提示)'
+  'cli_exec：过(含失败提示）'
+)
+FT269_F2_POS=(
+  'ui_hard：过 + 审批失败回滚已实拍'
+  'restart_persist：过 + 开关失败回滚单测通过'
+  'cli_exec：过 + 审批失败回滚已实拍'
+  'cli_exec：过 + 开关失败回滚单测通过'
+  'cli_exec：过，account=tester@example.invalid rc=0'
+  'cli_exec：过，commit bad12345 deadbeef rc=0'
+  'ui_hard：过，页面无白屏、无闪退、不卡死'
+  'cli_exec：过，页面无白屏、无闪退、不卡死'
+  'cli_exec：过 + 审批失败回滚已实拍 + 开关失败重试单测通过'
+  'cli_exec：过，失败回滚已实拍'
+)
+FT269_F2_NEG=(
+  'cli_exec：过，失败重试没做'
+  'cli_exec：过，失败兜底不可用'
+  'cli_exec：过，缺失败回滚'
+  'cli_exec：过，无失败兜底'
+  'cli_exec：过 + 无审批失败回滚已实拍'
+  'cli_exec：过，失败回滚未实现'
+  'cli_exec：过，坏了'
+  'cli_exec：过，未测'
+  'cli_exec：过，失败重试形同虚设'
+  'cli_exec：过 + 审批失败回滚通过不了'
+)
+python3 - "$H" "${FT269_F1_POS[@]}" "${FT269_F2_POS[@]}" -- "${FT269_F1_NEG[@]}" "${FT269_F2_NEG[@]}" <<'PY269F12'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+args = sys.argv[2:]
+i = args.index("--")
+pos, neg = args[:i], args[i + 1:]
+bad = [s for s in pos if not fulltest.line_proves_pass(s)] + [s for s in neg if fulltest.line_proves_pass(s)]
+if bad:
+    raise SystemExit("line_proves_pass 判错：%r" % bad)
+PY269F12
+t269f12_lp=$?
+python3 - "$H" <<'PY269F3'
+import pathlib, shutil, sys, tempfile
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+assert fulltest._classify_line_for_verdict('cli_exec：过，退出 0') == 'pass'
+assert fulltest._classify_line_for_verdict('cli_exec：失败提示未能生效') == 'fail'
+assert fulltest._classify_line_for_verdict('0 报错') == 'neutral'
+assert fulltest.line_is_explicit_fail('cli_exec：失败提示未能生效')
+d = pathlib.Path(tempfile.mkdtemp())
+try:
+    p1 = d / 'a.txt'; p1.write_text('cli_exec：过，退出 0\ncli_exec：失败提示未能生效\n', encoding='utf-8')
+    p2 = d / 'b.txt'; p2.write_text('cli_exec：失败提示未能生效\ncli_exec：过，退出 0\n', encoding='utf-8')
+    p3 = d / 'c.txt'; p3.write_text('$ pay-test\n0 报错\nrc=0 PASS\n', encoding='utf-8')
+    p4 = d / 'd.txt'; p4.write_text('cli_exec：过，退出 0\nrc=1 FAIL\n', encoding='utf-8')
+    p5 = d / 'e.txt'; p5.write_text('cli_exec：过，退出 0\n0 failed, 0 passed\n', encoding='utf-8')
+    assert not fulltest.evidence_file_proves(str(p1))
+    assert not fulltest.evidence_file_proves(str(p2))
+    assert fulltest.evidence_file_proves(str(p3))
+    assert not fulltest.evidence_file_proves(str(p4))
+    assert not fulltest.evidence_file_proves(str(p5))
+finally:
+    shutil.rmtree(d)
+assert not fulltest.assertion_in_verdict('cli_exec：过，退出 0\ncli_exec：失败提示未能生效\n', 'cli_exec', 'pay-test')
+assert not fulltest.assertion_in_verdict('cli_exec：失败提示未能生效\ncli_exec：过，退出 0\n', 'cli_exec', 'pay-test')
+assert not fulltest.assertion_in_verdict('跳过的地图行：\n- cli_exec：跳过\ncli_exec：过，退出 0\n', 'cli_exec', 'pay-test')
+assert fulltest.assertion_in_verdict('好用：过 + 错误处理清楚\n跳过的地图行：\n- docs/pay-test-old.md：跳过\ncli_exec：过，退出 0\n', 'cli_exec', 'pay-test')
+PY269F3
+t269f3_lp=$?
+t269b_bad=""
+for body in "${FT269_F1_NEG[@]}" "${FT269_F2_NEG[@]}"; do
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$rc" -ne 0 ] || t269b_bad="${t269b_bad} [证据-:${body} rc=${rc}]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$rc" -ne 0 ] || t269b_bad="${t269b_bad} [verdict-:${body} rc=${rc}]"
+done
+for body in "${FT269_F1_POS[@]}" "${FT269_F2_POS[@]}"; do
+  case "$body" in
+    cli_exec*)
+      printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+      o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+      has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || t269b_bad="${t269b_bad} [verdict+:${body} rc=${rc}]"
+      ;;
+  esac
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || t269b_bad="${t269b_bad} [证据+:${body} rc=${rc}]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+done
+ft269_f3_bad=""
+ft269_verdict_head='VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n'
+for content in $'cli_exec：过，退出 0\ncli_exec：失败提示未能生效' $'cli_exec：失败提示未能生效\ncli_exec：过，退出 0' $'cli_exec：过，退出 0\nrc=1 FAIL' $'cli_exec：过，退出 0\n0 failed, 0 passed'; do
+  printf '%s\n' "$content" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf '%b' "$ft269_verdict_head" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$rc" -ne 0 ] || ft269_f3_bad="${ft269_f3_bad} [多行证据-:${content} rc=${rc}]"
+done
+printf '%s\n' '$ pay-test' '0 报错' 'rc=0 PASS' > "$FT269/ev/cli_exec-pay-test.txt"
+printf '%b' "$ft269_verdict_head" > "$FT269/ev/verdict"
+o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || ft269_f3_bad="${ft269_f3_bad} [多行证据+ rc=${rc}]"
+rm -f "$FT269/ev/cli_exec-pay-test.txt"
+for content in $'cli_exec：过，退出 0\ncli_exec：失败提示未能生效' $'cli_exec：失败提示未能生效\ncli_exec：过，退出 0' $'跳过的地图行：\n- cli_exec：跳过\ncli_exec：过，退出 0'; do
+  printf '%b%s\n' "$ft269_verdict_head" "$content" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$rc" -ne 0 ] || ft269_f3_bad="${ft269_f3_bad} [verdict多行-:${content} rc=${rc}]"
+done
+printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过 + 错误处理清楚\n好看：过\n跳过的地图行：\n- docs/pay-test-old.md：跳过\ncli_exec：过，退出 0\n' > "$FT269/ev/verdict"
+o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || ft269_f3_bad="${ft269_f3_bad} [合法verdict+ rc=${rc}]"
+[ -z "$t269b_bad" ] && [ "$t269f12_lp" = 0 ] && [ "$t269f3_lp" = 0 ] && [ -z "$ft269_f3_bad" ]; r=$?
+[ $r = 0 ] || { echo "--F1/F2/F3 第4轮 lp=$t269f12_lp/$t269f3_lp bad=$t269b_bad f3=$ft269_f3_bad--"; printf '%s\n' "$o"; }
+ok "v018 第4轮 F1/F2/F3：闭合正向领域名词白名单与平铺括号封死 absent/missed/none/lacks/omit/gone/lost/失去/匮乏/删除失败提示/按失败处理/命令失败报错/嵌套括号/双括号走私/括号前夹带私货/空子项/零宽字符/尾转折；闭合正态子句剥离与 LINE_NEG_RE 加固拦住失败重试没做/失败兜底不可用/缺失败回滚/无失败兜底/无审批失败回滚已实拍/失败回滚未实现/坏了/未测/形同虚设/通过不了，并保留 #238 并列正态子句与 tester@example.invalid、bad12345、页面无白屏、不卡死 正例；多行证据与 verdict fail-closed 结算（正反序混贴、rc=1 FAIL、0 failed, 0 passed、跳过的地图行藏断言头全降 INCONCLUSIVE，合法多行证据与好用：过 + 错误处理清楚 + 链外跳过照常 VERIFIED）" $r
+
 # 20b. v018 返工 F2/F3/F4/F5：任务书生成一致性——有 .factory/design/home/ 即使缺 goal-trace.json 也出环节 3 段，含真实 sha、0 处 {{SHA}}、fac ui ux check（0 处 scripts/ui/ux.py / ux.py score）
 FTBU="$T/ft-brief-ux"; mkdir -p "$FTBU/.agents/skills/verify-ux/features" "$FTBU/.factory/design/home"
 git -C "$FTBU" init -q
