@@ -896,6 +896,8 @@ _EW = r"(?<![A-Za-z])"
 # 否定优先：带这些词的一行不算执行记录，同一行里另有「过」也不算
 LINE_NEG_RE = re.compile("|".join([
     r"跳过|未跑|没跑|尚未|待完成|计划|无法|失败|不过|报错|与否|不是执行记录|not an execution record",
+    # 真实失败状态词：不能被当功能名短语盲剔，出现在哪都算否定（未生效/缺失/未触发/未保住…）
+    r"未生效|没生效|失效|缺失|缺漏|没出来|未触发|没触发|未拦截|没拦截|未保住|丢失",
     r"(?:没|没有|未|不是|并非|绝非|不|非|零)\s*(?:核验|验证|检查)?\s*(?:执行|通过|成功|完成|实跑|跑通|过)",
     _EW + r"(?:FAIL(?:ED|URES?)?|ERRORS?|SKIP(?:PED)?|TIMEOUT|TIMED\s+OUT|PENDING)(?![A-Za-z])",
     _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*", _EW + r"exit(?:\s+|\s*[:=：]\s*)[\"']?[1-9]\d*", r"退出(?:\s*[\"']?[1-9]\d*|非\s*0)",
@@ -925,14 +927,35 @@ LINE_BENIGN_RES = [
     # 明确零计数表达：0 报错/0 错误/0 失败/0 failed/0 errors/0 failures（10 failed、1.0 errors 这类前面的数字挡住了）
     re.compile(r"(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:报错|错误|失败|failed|failures?|errors?)(?![A-Za-z])", re.IGNORECASE),
     # 常见异常恢复/提示能力名短语：只剔复合功能名词本身，行里另有 失败/跳过/未通过 等照样判 False
-    re.compile(r"(?:失败(?:不兜底|保草稿|回退|回滚|重试|兜底|降级|恢复|保护|提示|报错|拦截|处理|告警)|报错(?:提示|拦截|兜底|处理|校验)|错误(?:处理|提示|恢复|兜底|拦截|校验))")
+    re.compile(r"(?:失败(?:回滚|重试|兜底|降级|恢复|保护)|报错(?:提示|拦截|兜底)|错误(?:处理|提示|恢复|兜底))")
 ]
+# Issue #269：负向用例功能描述短语（失败不兜底/失败保草稿/失败回退/失败提示/失败报错/失败拦截/失败处理/失败告警）
+# 只在明确正向结论之后的括号说明段（…）/(…) 里剥离，且括号段内不得含任何真实失败状态词；绝不整行盲剔。
+UX269_NEG_DESC_RE = re.compile(r"失败(?:不兜底|保草稿|回退|提示|报错|拦截|处理|告警)")
+PAREN_GROUP_RE = re.compile(r"（[^（）]*）|\([^()]*\)")
+PAREN_REAL_FAIL_RE = re.compile(
+    r"未生效|没生效|失效|缺失|缺漏|没出来|未触发|没触发|不过|不通过|未通过|没通过|异常|崩溃"
+    r"|rc\s*[=:：]\s*[1-9]|exit\s+[1-9]|FAIL|ERROR", re.IGNORECASE)
+
+
+def _strip_issue269_paren_desc(line):
+    """仅在明确正向结论之后的括号说明段里剥掉 Issue #269 负向用例功能描述短语；
+    括号段里出现真实失败状态词（未生效/缺失/未通过/rc=1/FAIL…）或前面没有正向结论时，原样保留，交否定检测拦截。"""
+    def repl(m):
+        content = m.group(0)
+        if PAREN_REAL_FAIL_RE.search(content):
+            return content
+        if not LINE_POS_RE.search(line[:m.start()]):
+            return content
+        return UX269_NEG_DESC_RE.sub("", content)
+    return PAREN_GROUP_RE.sub(repl, line)
 
 
 def _clean_line_for_verdict(line):
     """line_proves_pass 的待判副本：先剥掉终端颜色转义（绿色 rc=0 这类被 ESC 序列包着的记录，不剥会把 rc=0 拆散），
-    再剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
+    再按 Issue #269 规则剥括号里的负向用例功能描述短语，最后剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
     line = ANSI_RE.sub("", line)
+    line = _strip_issue269_paren_desc(line)
     for pat in LINE_BENIGN_RES:
         line = pat.sub("", line)
     return line
