@@ -1340,3 +1340,212 @@ echo "$fCG5out" | tail -8
 has "$fCG5out" "ALL_OK" && fCG5ok=0 || fCG5ok=1
 [ "$fCG5ok" = 0 ]; ok "fCG5 回归·真实 pump.queue_add × 真实 flow.symbol_coupling_warnings：假 codegraph CLI 给跨地盘边，job->peer 与 peer->job 双向均打印【符号耦合提醒】且退 0，FAC_CODEGRAPH=off 零提醒" $fCG5ok
 rm -rf "$fCR2" .factory/queue/job .factory/queue/peer _tmp/factory/job _tmp/factory/peer _tmp/factory/cg-cache
+
+# fUX1. is_ui_territory 正反用例（与 fac:uigate_changed / pump.ui_files_changed 口径对齐，目录/通配展开与 fail-closed）
+fUX1out="$(python3 - "$H" <<'PY' 2>&1
+import sys, tempfile, pathlib, shutil
+sys.path.insert(0, sys.argv[1]+"/scripts")
+import flow
+trues = ["src/pages/Home.tsx", "a.css", "pages/a.ts", "board_ui.py", "x.tsx", "foo.test.tsx",
+         "src/App.test.tsx", "src/**", "src/", "frontend/**", "web/**", "site/**", "app/**", "**/*"]
+falses = ["scripts/flow.py", "scripts/ui/ux.py", "server/api.ts", "README.md",
+          "src/utils/format.ts", "src/types/api.ts", "test/foo.ts", "scripts/**", "tests/**", "docs/**", "src/**/*.py"]
+bad = False
+for t in trues:
+    if not flow.is_ui_territory(t):
+        bad = True; print("FALSE_BUT_TRUE:", t)
+for f in falses:
+    if flow.is_ui_territory(f):
+        bad = True; print("TRUE_BUT_FALSE:", f)
+r = pathlib.Path(tempfile.mkdtemp())
+(r/"src"/"utils").mkdir(parents=True)
+(r/"src"/"utils"/"format.ts").write_text("", encoding="utf-8")
+if flow.is_ui_territory("src/**", root=str(r)):
+    bad = True; print("ROOT_MATCH_NON_UI_SHOULD_FALSE")
+(r/"src"/"pages").mkdir(parents=True)
+(r/"src"/"pages"/"Home.tsx").write_text("", encoding="utf-8")
+if not flow.is_ui_territory("src/**", root=str(r)):
+    bad = True; print("ROOT_MATCH_UI_SHOULD_TRUE")
+empty = pathlib.Path(tempfile.mkdtemp())
+if not flow.is_ui_territory("src/**", root=str(empty)):
+    bad = True; print("ROOT_NO_MATCH_SHOULD_FAIL_CLOSED")
+shutil.rmtree(r); shutil.rmtree(empty)
+print("ALL_OK" if not bad else "FAIL")
+PY
+)"
+echo "$fUX1out" | tail -3
+has "$fUX1out" "ALL_OK"; ok "fUX1 is_ui_territory 正反用例（含 tsx 测试文件、宽目录/通配 fail-closed、root 展开）" $?
+
+# fUX2. check_ux_design_ready 与 brief_context.goal_trace_summary 基础回归
+fUX2out="$(python3 - "$H" <<'PY' 2>&1
+import sys, tempfile, pathlib, shutil, json, os
+sys.path.insert(0, sys.argv[1]+"/scripts")
+import flow, brief_context
+# check_ux_design_ready bypass
+d = pathlib.Path(tempfile.mkdtemp())
+(d/".factory"/"design"/"home").mkdir(parents=True)
+spec = {"role":"作者","type":"主活","territory":["src/pages/Home.tsx"],"territory_written":True,"estimate_lines":120,"need":"","text":""}
+r = flow.check_ux_design_ready(root=str(d), spec=spec, env={})
+r_be = flow.check_ux_design_ready(root=str(d), spec=dict(spec, territory=["server/app.py"]), env={})
+r_cli = flow.check_ux_design_ready(root=str(d), spec=spec, env={"FAC_UI":"no"})
+assert (not r["ok"]) and r["errors"], r
+assert r_be["ok"], r_be
+assert r_cli["ok"], r_cli
+# role design / need no ui / urgent
+assert flow.check_ux_design_ready(root=str(d), spec=dict(spec, role="设计"), env={})["ok"]
+assert flow.check_ux_design_ready(root=str(d), spec=dict(spec, urgent=True), env={})["ok"]
+# no design dir
+d2 = pathlib.Path(tempfile.mkdtemp())
+assert flow.check_ux_design_ready(root=str(d2), spec=spec, env={})["ok"]
+# goal_trace_summary
+root = pathlib.Path(tempfile.mkdtemp())
+mod = root/".factory"/"design"/"home"
+mod.mkdir(parents=True)
+trace = {"v":1,"module":"home","source":"map.md","goals":[{"id":"g1","system":"sys","role":"r","action":"act","handoff":"hf","in_scope":True,"entry_pages":["p"],"feature_maps":["f"]}],"glossary":{"词":"义"}}
+(mod/"goal-trace.json").write_text(json.dumps(trace, ensure_ascii=False), encoding="utf-8")
+s = brief_context.goal_trace_summary(root=str(root), max_bytes=2000)
+assert "home" in s and "g1" in s and "词=义" in s, s
+# empty
+assert brief_context.goal_trace_summary(root=str(tempfile.mkdtemp())) == ""
+# corrupt
+root2 = pathlib.Path(tempfile.mkdtemp())
+mod2 = root2/".factory"/"design"/"x"
+mod2.mkdir(parents=True)
+(mod2/"goal-trace.json").write_text("{bad", encoding="utf-8")
+assert brief_context.goal_trace_summary(root=str(root2)) == ""
+# redact
+trace2 = dict(trace); trace2["glossary"] = {"token":"sk-abcdefghijklmnopqrstuvwxyz"}
+(mod/"goal-trace.json").write_text(json.dumps(trace2, ensure_ascii=False), encoding="utf-8")
+s2 = brief_context.goal_trace_summary(root=str(root))
+assert "sk-abcdefghijklmnopqrstuvwxyz" not in s2, s2
+# max_bytes utf8 safe
+s3 = brief_context.goal_trace_summary(root=str(root), max_bytes=20)
+assert len(s3.encode("utf-8")) <= 20
+shutil.rmtree(d); shutil.rmtree(d2); shutil.rmtree(root); shutil.rmtree(root2)
+print("ALL_OK")
+PY
+)"
+echo "$fUX2out" | tail -5
+has "$fUX2out" "ALL_OK"; ok "fUX2 check_ux_design_ready/brief_context 基础回归" $?
+
+# fUX3. split_gate_result 真实接线正反核对：缺设计审查的界面地盘（含 src/** 宽通配）报错；
+#       非界面地盘放行；正文转述/界面验收+无界面仍拦，仅行首“需要： 无界面”放行
+fUX3out="$(python3 - "$H" <<'PY' 2>&1
+import sys, tempfile, pathlib, shutil
+sys.path.insert(0, sys.argv[1]+"/scripts")
+import flow
+d = pathlib.Path(tempfile.mkdtemp())
+(d/".factory"/"design"/"home").mkdir(parents=True)
+sp = lambda terr, txt="": {"role":"作者","type":"主活","territory":terr,"territory_written":True,"estimate_lines":120,"text":txt}
+checks = [
+    ("src/** 宽通配缺审查必拦", bool(flow.split_gate_result(str(d), "j1", sp(["src/**"]), env={})["errors"]), True),
+    ("src/pages/Home.tsx 缺审查必拦", bool(flow.split_gate_result(str(d), "j2", sp(["src/pages/Home.tsx"]), env={})["errors"]), True),
+    ("正文转述 需要：无界面 必拦", bool(flow.split_gate_result(str(d), "j3", sp(["src/pages/Home.tsx"], "正文提到 需要：无界面 不算"), env={})["errors"]), True),
+    ("界面验收+无界面 必拦", bool(flow.split_gate_result(str(d), "j4", sp(["src/pages/Home.tsx"], "需要：界面验收\n需要：无界面\n"), env={})["errors"]), True),
+    ("无界面+界面验收 必拦", bool(flow.split_gate_result(str(d), "j5", sp(["src/pages/Home.tsx"], "需要：无界面 界面验收\n"), env={})["errors"]), True),
+    ("行首 需要： 无界面 放行", bool(flow.split_gate_result(str(d), "j6", sp(["src/pages/Home.tsx"], "需要： 无界面\n"), env={})["errors"]), False),
+    ("src/utils/format.ts 放行", bool(flow.split_gate_result(str(d), "j7", sp(["src/utils/format.ts"]), env={})["errors"]), False),
+    ("src/types/api.ts 放行", bool(flow.split_gate_result(str(d), "j8", sp(["src/types/api.ts"]), env={})["errors"]), False),
+    ("test/foo.ts 放行", bool(flow.split_gate_result(str(d), "j9", sp(["test/foo.ts"]), env={})["errors"]), False),
+    ("foo.test.tsx 必拦", bool(flow.split_gate_result(str(d), "j10", sp(["foo.test.tsx"]), env={})["errors"]), True),
+    ("src/App.test.tsx 必拦", bool(flow.split_gate_result(str(d), "j11", sp(["src/App.test.tsx"]), env={})["errors"]), True),
+]
+bad = False
+for name, got, want in checks:
+    if got != want:
+        bad = True; print("MISMATCH:", name, got, want)
+shutil.rmtree(d)
+print("ALL_OK" if not bad else "FAIL")
+PY
+)"
+echo "$fUX3out" | tail -5
+has "$fUX3out" "ALL_OK"; ok "fUX3 split_gate_result 接线：宽通配/界面地盘缺审查拦，非界面放行，need_line 行首口径正反" $?
+
+# fUX4. 端到端 fac add × 真实设计闸：缺审查的界面地盘（含 src/** 宽通配）退 2 且 split_gate_result 报错；
+#       正文转述/界面验收+无界面仍退 2，仅行首 需要： 无界面 退 0；非界面地盘放行、foo.test.tsx 照拦；
+#       补齐合法 goal-trace.json + 新鲜 ux-review.json 后退 0
+fux4_add() { local job="$1" terr="$2" txt="${3:-}"
+  { printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：%s\n预估：25 分 200 行\n\n# %s\n' "$terr" "$job"; [ -z "$txt" ] || printf '%s\n' "$txt"; } | e1b "$job"
+  bash "$F" add "$job" > "$T/fux4-$job.out" 2>&1
+  printf '%s' "$?" > "$T/fux4-$job.rc"
+}
+orig_cfg_ux="$(cat .factory/config)"
+printf 'FAC_UI=yes\n' > .factory/config
+rm -rf .factory/design .factory/queue/fux* _tmp/factory/fux*
+mkdir -p .factory/design/home
+printf ':root{--x:1}\n' > .factory/design/home/tokens.css
+commit_factory
+fux4_add fux1 "src/pages/Home.tsx"
+fux4_add fux2 "src/**"
+fUX4sg="$(python3 - "$H" <<'PY' 2>&1
+import os, sys
+sys.path.insert(0, sys.argv[1]+"/scripts")
+import flow
+sp = lambda terr: {"role":"作者","type":"主活","territory":terr,"territory_written":True,"estimate_lines":120,"text":""}
+assert flow.split_gate_result(os.getcwd(), "fux1", sp(["src/pages/Home.tsx"]), env={})["errors"], "Home.tsx errors empty"
+assert flow.split_gate_result(os.getcwd(), "fux2", sp(["src/**"]), env={})["errors"], "src/** errors empty"
+print("SG_OK")
+PY
+)"
+if [ "$(cat "$T/fux4-fux1.rc")" = 2 ] && has "$(cat "$T/fux4-fux1.out")" '没过拆活硬闸' && has "$(cat "$T/fux4-fux1.out")" 'goal-trace.json' && [ ! -e .factory/queue/fux1 ] \
+  && [ "$(cat "$T/fux4-fux2.rc")" = 2 ] && has "$(cat "$T/fux4-fux2.out")" '没过拆活硬闸' && has "$(cat "$T/fux4-fux2.out")" 'goal-trace.json' && [ ! -e .factory/queue/fux2 ] \
+  && has "$fUX4sg" 'SG_OK'; then fUX4a=0; else fUX4a=1; fi
+fux4_add fux3 "src/pages/Home.tsx" "正文提到 需要：无界面 不算"
+fux4_add fux4 "src/pages/Home.tsx" $'需要：界面验收\n需要：无界面'
+fux4_add fux5 "src/pages/Home.tsx" "需要：无界面 界面验收"
+fux4_add fux6 "src/pages/Home.tsx" "需要： 无界面"
+if [ "$(cat "$T/fux4-fux3.rc")" = 2 ] && [ ! -e .factory/queue/fux3 ] \
+  && [ "$(cat "$T/fux4-fux4.rc")" = 2 ] && [ ! -e .factory/queue/fux4 ] \
+  && [ "$(cat "$T/fux4-fux5.rc")" = 2 ] && [ ! -e .factory/queue/fux5 ] \
+  && [ "$(cat "$T/fux4-fux6.rc")" = 0 ] && [ -f .factory/queue/fux6/brief.md ]; then fUX4b=0; else fUX4b=1; fi
+rm -rf .factory/queue/fux6
+fux4_add fux7 "src/utils/format.ts"
+fux4_add fux8 "src/types/api.ts"
+fux4_add fux9 "test/foo.ts"
+fux4_add fux10 "foo.test.tsx"
+if [ "$(cat "$T/fux4-fux7.rc")" = 0 ] && [ -f .factory/queue/fux7/brief.md ] \
+  && [ "$(cat "$T/fux4-fux8.rc")" = 0 ] && [ -f .factory/queue/fux8/brief.md ] \
+  && [ "$(cat "$T/fux4-fux9.rc")" = 0 ] && [ -f .factory/queue/fux9/brief.md ] \
+  && [ "$(cat "$T/fux4-fux10.rc")" = 2 ] && has "$(cat "$T/fux4-fux10.out")" '没过拆活硬闸' && [ ! -e .factory/queue/fux10 ]; then fUX4c=0; else fUX4c=1; fi
+rm -rf .factory/queue/fux*
+python3 - "$H" <<'PY'
+import json, sys
+from pathlib import Path
+H = sys.argv[1]
+mod = Path(".factory/design/home")
+trace = {"v":1,"module":"home","source":"map.md","goals":[{"id":"G1","system":"s","role":"r","action":"a","handoff":"h","in_scope":True,"entry_pages":["p"],"feature_maps":["f"]}],"glossary":{}}
+(mod/"goal-trace.json").write_text(json.dumps(trace, ensure_ascii=False), encoding="utf-8")
+sys.path.insert(0, str(Path(H)/"scripts"/"ui"))
+import ux
+dig = ux.compute_design_digest(mod_dir=mod)["digest"]
+review = {
+ "v":1,"stage":"design",
+ "dimensions":{
+  "D1_goal":{"max":18,"score":17,"evidence":"e"},
+  "D2_flow":{"max":16,"score":15,"evidence":"e"},
+  "D3_copy":{"max":16,"score":15,"evidence":"e"},
+  "D4_ux":{"max":15,"score":14,"evidence":"e"},
+  "D5_visual":{"max":15,"score":14,"evidence":"e"},
+  "D6_reality":{"max":20,"score":17,"evidence":"e"}
+ },
+ "total_score":92,"pass":True,"verdict":"pass",
+ "vetos":[],"veto_triggered":False,
+ "findings":[],
+ "goals_checked":["G1"],"goals_missing":[],
+ "questions_answered":{q:{"answer":"a"} for q in ("Q1","Q2","Q3","Q4","Q5","Q6","Q7","Q8","Q9","Q10")},
+ "target_digest":dig
+}
+(mod/"ux-review.json").write_text(json.dumps(review, ensure_ascii=False), encoding="utf-8")
+PY
+commit_factory
+fux4_add fux11 "src/pages/Home.tsx"
+rm -rf .factory/queue/fux11
+fux4_add fux12 "src/**"
+if [ "$(cat "$T/fux4-fux11.rc")" = 0 ] && [ -f .factory/queue/fux12/brief.md ] && [ "$(cat "$T/fux4-fux12.rc")" = 0 ]; then fUX4d=0; else fUX4d=1; fi
+rm -rf .factory/queue/fux* _tmp/factory/fux*
+printf '%s\n' "$orig_cfg_ux" > .factory/config
+rm -rf .factory/design
+commit_factory
+[ "$fUX4a$fUX4b$fUX4c$fUX4d" = 0000 ]; fUX4r=$?
+[ "$fUX4r" = 0 ] || { echo "--fUX4 a=$fUX4a b=$fUX4b c=$fUX4c d=$fUX4d--"; for f in fux1 fux2 fux3 fux4 fux5 fux6 fux7 fux8 fux9 fux10 fux11 fux12; do echo "[$f] rc=$(cat "$T/fux4-$f.rc" 2>/dev/null) out=$(head -c 240 "$T/fux4-$f.out" 2>/dev/null)"; done; echo "sg=$fUX4sg"; }
+ok "fUX4 端到端 fac add×设计闸：缺审查的 src/pages/Home.tsx 与 src/** 退 2 且 split_gate_result 报错；正文转述/界面验收+无界面仍拦，行首 需要： 无界面 放行；utils/types/test ts 放行、foo.test.tsx 照拦；补齐 goal-trace+新鲜 ux-review 后退 0" $fUX4r

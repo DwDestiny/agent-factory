@@ -455,6 +455,283 @@ def _self_jobs():
     return _SELF_JOBS_FALLBACK
 
 
+def _flow_config_value(root, key):
+    """读 root/.factory/config 里的一个键（只按文本读）。"""
+    if not root:
+        return ""
+    try:
+        with open(os.path.join(os.fspath(root), ".factory", "config"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, _, v = s.partition("=")
+                if k.strip() == key:
+                    return v.strip().strip(chr(34) + chr(39))
+    except OSError:
+        pass
+    return ""
+
+
+_UI_EXTS = (".html", ".htm", ".css", ".scss", ".less", ".jsx", ".tsx", ".vue", ".svelte")
+_UI_DIR_SEGS = ("ui", "pages", "views", "components", "templates", "static", "styles")
+_UI_TS_SKIP_DIRS = ("__tests__", "tests", "test", "lib", "ipc", "bridge", "server", "backend", "api",
+                    "scripts", "types", "utils", "hooks", "store", "services", "generated", "conn")
+_UI_PURE_BACKEND_EXTS = (".py", ".sh", ".md", ".go", ".rs", ".sql", ".toml", ".yaml", ".yml", ".json")
+_UI_BACKEND_PREFIXES = ("scripts", "server", "backend", "api", "tests", "docs")
+
+
+def _ui_file_hit(path):
+    """单个仓库相对路径是否算界面文件（与 scripts/fac:uigate_changed / pump.ui_files_changed 同口径）。"""
+    p = "/" + str(path).replace("\\", "/").lstrip("/").lower()
+    base = p.rsplit("/", 1)[-1]
+    if base == "board_ui.py" or base.endswith(_UI_EXTS):
+        return True
+    if "/scripts/ui/" in p:
+        return False
+    segs = [s for s in p.strip("/").split("/") if s]
+    if any(seg in _UI_DIR_SEGS for seg in segs[:-1]) or "/site/js/" in p:
+        return True
+    if base.endswith((".ts", ".js", ".mjs", ".cjs")):
+        if ".test." in base or ".spec." in base or base.endswith(".d.ts"):
+            return False
+        if any(seg in _UI_TS_SKIP_DIRS for seg in segs[:-1]):
+            return False
+        return True
+    return False
+
+
+def _ui_broad_scope(raw):
+    """宽目录/通配没匹配到文件（或没给 root）时的 fail-closed 判定：
+    明确纯后端后缀或纯后端前缀目录不算界面；其余宽目录/通配按界面算，杜绝宽通配绕闸。"""
+    p = re.sub(r"/+", "/", str(raw or "").replace("\\", "/").strip().lstrip("./").lower())
+    if not p:
+        return False
+    base = p.rstrip("/").rsplit("/", 1)[-1]
+    if any(base.endswith(ext) for ext in _UI_PURE_BACKEND_EXTS):
+        return False
+    first = p.rstrip("/").split("/", 1)[0]
+    if first in _UI_BACKEND_PREFIXES:
+        return False
+    return True
+
+
+def _ui_expand_scope(root, raw):
+    """在 root 下展开目录/通配地盘，返回 (是否目录或通配, 匹配文件相对路径列表)。
+    越界/读不到按目录通配空结果返回，让上层 fail-closed；普通文件不算目录通配。"""
+    if root is None or root == "":
+        return False, []
+    try:
+        real_root = os.path.realpath(os.fspath(root))
+    except (TypeError, ValueError, OSError):
+        return False, []
+    if not os.path.isdir(real_root):
+        return False, []
+    p_raw = str(raw or "").strip().replace("\\", "/")
+    if not p_raw:
+        return False, []
+    is_glob = _has_glob(p_raw)
+    is_dir_slash = p_raw.endswith("/")
+    rel_in = _norm(p_raw)
+    if not rel_in:
+        return is_glob or is_dir_slash, []
+    if os.path.isabs(p_raw) or p_raw.startswith("/") or any(s == ".." for s in p_raw.split("/") if s):
+        return True, []
+    full = os.path.join(real_root, rel_in)
+    if _safe_under_root(real_root, full) is None:
+        return True, []
+    is_dir = os.path.isdir(full)
+    is_file = os.path.isfile(full)
+    if not (is_glob or is_dir_slash or is_dir):
+        return False, [rel_in] if is_file else []
+    out = []
+    if is_glob:
+        rx = _glob_to_regex(rel_in)
+        static = _static(rel_in)
+        if static.endswith("/"):
+            start_rel = static.rstrip("/")
+        elif "/" in static:
+            start_rel = static.rsplit("/", 1)[0]
+        else:
+            start_rel = ""
+        start_dir = os.path.join(real_root, start_rel) if start_rel else real_root
+        if not os.path.isdir(start_dir) or _safe_under_root(real_root, start_dir) is None:
+            return True, []
+        for dp, dns, fns in os.walk(start_dir, followlinks=False):
+            dns[:] = [d for d in sorted(dns) if d not in _SCOPE_SKIP_DIRS]
+            for fn in sorted(fns):
+                rel = _safe_under_root(real_root, os.path.join(dp, fn))
+                if rel and rx.match(rel):
+                    out.append(rel)
+        return True, out
+    if is_dir:
+        for dp, dns, fns in os.walk(full, followlinks=False):
+            dns[:] = [d for d in sorted(dns) if d not in _SCOPE_SKIP_DIRS]
+            for fn in sorted(fns):
+                rel = _safe_under_root(real_root, os.path.join(dp, fn))
+                if rel:
+                    out.append(rel)
+    return True, out
+
+
+def is_ui_territory(territory, root=None):
+    """地盘条目是否命中前端/界面路径（与 fac:uigate_changed / pump.ui_files_changed 同口径）。
+    目录与通配在 root 下展开：匹配到文件就按命中任一界面文件算；匹配不到（或没给 root）按宽地盘 fail-closed。"""
+    if territory is None:
+        return False
+    if isinstance(territory, (list, tuple, set)):
+        return any(is_ui_territory(x, root=root) for x in territory)
+    raw = str(territory).strip()
+    if not raw:
+        return False
+    is_scope, files = _ui_expand_scope(root, raw)
+    if is_scope:
+        if files:
+            return any(_ui_file_hit(f) for f in files)
+        return _ui_broad_scope(raw)
+    if files:
+        return any(_ui_file_hit(f) for f in files)
+    p = raw.replace("\\", "/")
+    base = p.rstrip("/").rsplit("/", 1)[-1]
+    if _has_glob(p) or p.endswith("/") or "." not in base:
+        return _ui_broad_scope(raw)
+    return _ui_file_hit(raw)
+
+
+def _ux_need_words_from_text(text, placing):
+    """按 placing.need_line 同一口径从任务书正文取“需要：”词（placing.need_line 收文件路径，这里喂临时文件）。"""
+    path = ""
+    try:
+        import tempfile
+        fd, path = tempfile.mkstemp(prefix="fac-need-", suffix=".md")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(str(text or ""))
+        return list(placing.need_line(path) or [])
+    except Exception:
+        return None
+    finally:
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def check_ux_design_ready(*, root, spec, env=None):
+    """前端派工设计闸：设计未过对抗审查，不许派前端作者开工。"""
+    env = os.environ if env is None else env
+    spec = spec or {}
+    res = {"ok": True, "bypass": "", "checked_modules": [], "errors": []}
+    role = (spec.get("role") or "").strip()
+    # 1. 非作者角色
+    if role != "作者":
+        res["bypass"] = "非作者角色"
+        return res
+    # 2. FAC_UI / FAC_UI_DESIGN 关闭
+    def _flag_off(key, off_values):
+        if env is not None:
+            v = (env.get(key) or "").strip().lower()
+            if v in off_values:
+                return True
+        v = _flow_config_value(root, key).strip().lower()
+        if v in off_values:
+            return True
+        return False
+    if _flag_off("FAC_UI", {"no", "off", "false", "0"}) or _flag_off("FAC_UI_DESIGN", {"off", "no", "false", "0"}):
+        res["bypass"] = "FAC_UI/FAC_UI_DESIGN 关闭"
+        return res
+    # 3. 需要：无界面（只认行首“需要：”行，复用 placing.need_line，与 fac:uibrief_no_ui / pump.brief_needs_no_ui 同源）
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import placing as _placing
+    except Exception:
+        _placing = None
+    if _placing is not None:
+        words = _ux_need_words_from_text(spec.get("text") or "", _placing)
+        if words and _placing.UI_OFF in words and _placing.UI_LABEL not in words:
+            res["bypass"] = "需要：无界面"
+            return res
+    # 4. 急修/返工
+    if spec.get("urgent") or (spec.get("type") or "") in ("急修", "返工") or (spec.get("type_raw") or "") in ("急修", "返工"):
+        res["bypass"] = "急修/返工"
+        return res
+    # 5. 无 .factory/design 或无非隐藏子目录
+    design_dir = os.path.join(os.fspath(root), ".factory", "design") if root else ""
+    if not design_dir or not os.path.isdir(design_dir):
+        res["bypass"] = "无 .factory/design"
+        return res
+    try:
+        mods_all = sorted(d for d in os.listdir(design_dir)
+                          if not d.startswith(".") and os.path.isdir(os.path.join(design_dir, d)))
+    except OSError:
+        mods_all = []
+    if not mods_all:
+        res["bypass"] = "无设计模块"
+        return res
+    # 6. territory 非空且非 UI 地盘
+    terr = spec.get("territory")
+    if terr:
+        if not is_ui_territory(terr, root=root):
+            res["bypass"] = "非前端地盘"
+            return res
+    # 目标模块
+    import re as _re
+    named = set()
+    search_text = " ".join([str(spec.get("text") or ""), str(spec.get("territory_raw") or ""),
+                            " ".join(str(x) for x in (spec.get("territory") or []))])
+    for m in _re.finditer(r"\.factory/design/([A-Za-z0-9_.-]+)", search_text):
+        mod = m.group(1)
+        if mod not in mods_all or mod.startswith("."):
+            continue
+        named.add(mod)
+    if named:
+        mods = sorted(named)
+    else:
+        mods = mods_all
+    # 按需导入 ux
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        ui_dir = os.path.join(here, "ui")
+        for d in (here, ui_dir):
+            if d not in sys.path:
+                sys.path.insert(0, d)
+        import ux as _ux
+    except Exception as exc:
+        res["ok"] = False
+        res["errors"].append("无法导入 ux：%s" % type(exc).__name__)
+        return res
+    for mod in mods:
+        res["checked_modules"].append(mod)
+        mod_dir = os.path.join(design_dir, mod)
+        mod_path = __import__("pathlib").Path(mod_dir)
+        trace_path = mod_path / "goal-trace.json"
+        review_path = mod_path / "ux-review.json"
+        mod_errors = []
+        if not trace_path.is_file():
+            mod_errors.append("缺 goal-trace.json")
+        else:
+            tr = _ux.validate_goal_trace(trace_path=trace_path)
+            if not tr.get("ok"):
+                mod_errors.append("goal-trace 不合法：" + "；".join(tr.get("errors") or []))
+        if not review_path.is_file():
+            mod_errors.append("缺 ux-review.json")
+        else:
+            tp = trace_path if trace_path.is_file() else None
+            rev = _ux.evaluate_review(review_path=review_path, root=root, stage="design", mod_dir=mod_path,
+                                      trace_path=tp, respect_bypass=False)
+            if not rev.get("ok"):
+                summary = "总分 %s/%s" % (rev.get("total_score"), rev.get("min_score"))
+                rreasons = rev.get("reasons") or []
+                detail = "；".join(rreasons) if rreasons else summary
+                mod_errors.append("%s：%s" % (mod, detail))
+        if mod_errors:
+            for e in mod_errors:
+                res["errors"].append(e + "；补救：先完成设计期对抗体验审查并过 fac ui gate freeze %s，再入队前端开发任务" % mod)
+    res["ok"] = (len(res["errors"]) == 0)
+    return res
+
 def split_exempt_reason(root, job, spec, sets=(), env=None):
     """作者/设计任务书拆活硬闸的豁免原因；空串表示不豁免。"""
     env = os.environ if env is None else env
@@ -530,6 +807,10 @@ def split_gate_result(root, job, spec, sets=(), env=None):
     low_warn = _low_estimate_warning(terr, lines, root=root)
     if low_warn:
         res["warnings"].append(low_warn)
+    ux_res = check_ux_design_ready(root=root, spec=spec, env=env)
+    if ux_res.get("errors"):
+        errs = errs + list(ux_res["errors"])
+    res["ux_design"] = ux_res
     res["errors"] = errs
     return res
 
