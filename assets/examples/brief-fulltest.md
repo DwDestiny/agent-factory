@@ -66,6 +66,7 @@ restart_persist：过 + 前后对照
 确实没走到的地图行写在 `跳过的地图行：` 后面，一行一条；但 `{{MUST_WALK_PATH}}` 里的必走地图一写跳过就降级。缺兄弟仓本地目录时，把要真机/对应仓复验的事项逐行写进 `_tmp/evidence/must-real.txt`，不得静默漏验。
 
 ## 成品体验对抗验收（环节 3）
+体验标准与 JSON schema 用 `fac ui ux schema` 查（任意业务项目可直接运行）。
 {{UX_ACCEPTANCE_NOTE}}
 
 ## 证据和落盘分工（远程执行也不丢记录）

@@ -1086,7 +1086,7 @@ done
 [ $r = 0 ] || { echo "--F5 #269 lp=$t269_lp bad=$t269_bad--"; printf '%s\n' "$o"; }
 ok "v018 F5 #269 括号负例边界（结构白名单）：括号内每个子项严格匹配白名单且无否定/失败残词才剥离，正向括号说明全判 True；未能生效/没有生效/不生效/未生效/没生效/失效/缺失/错误/异常/无效/多一个词等任一子项不合规整段不剥、全判 False；证据正文与 verdict 行端到端一致" $r
 
-# 20b. v018 返工 F2/F3/F4/F5：任务书生成一致性——有 .factory/design/home/ 即使缺 goal-trace.json 也出环节 3 段，含真实 sha、0 处 {{SHA}}、ux.py check（0 处 ux.py score）
+# 20b. v018 返工 F2/F3/F4/F5：任务书生成一致性——有 .factory/design/home/ 即使缺 goal-trace.json 也出环节 3 段，含真实 sha、0 处 {{SHA}}、fac ui ux check（0 处 scripts/ui/ux.py / ux.py score）
 FTBU="$T/ft-brief-ux"; mkdir -p "$FTBU/.agents/skills/verify-ux/features" "$FTBU/.factory/design/home"
 git -C "$FTBU" init -q
 printf '_tmp/\n.factory/\n' > "$FTBU/.gitignore"; echo x > "$FTBU/a"
@@ -1098,13 +1098,13 @@ git -C "$FTBU" add -A; git -C "$FTBU" -c user.name=x -c user.email=x@example.inv
 FTBU_SHA="$(git -C "$FTBU" rev-parse HEAD)"
 o="$(ftfx "$FTBU" --dry-run --ver 1.0.0 --account tester@example.invalid 2>&1)"; ftbu_a=$?
 FTBU_BRIEF="$FTBU/_tmp/factory/fulltest/brief.md"; ftbu_bf="$(cat "$FTBU_BRIEF" 2>/dev/null)"
-has "$ftbu_bf" '成品体验对抗验收（环节 3 硬闸）' && has "$ftbu_bf" 'goal-trace.json' && has "$ftbu_bf" '补齐' && has "$ftbu_bf" "expect-sha $FTBU_SHA " && has "$ftbu_bf" 'ux.py check' && ! has "$ftbu_bf" '{{SHA}}' && ! has "$ftbu_bf" 'ux.py score'; ftbu_b=$?
+has "$ftbu_bf" '成品体验对抗验收（环节 3 硬闸）' && has "$ftbu_bf" 'goal-trace.json' && has "$ftbu_bf" '补齐' && has "$ftbu_bf" 'fac ui ux check' && has "$ftbu_bf" "expect-sha $FTBU_SHA " && has "$ftbu_bf" 'fac ui ux schema' && ! has "$ftbu_bf" '{{SHA}}' && ! has "$ftbu_bf" 'scripts/ui/ux.py' && ! has "$ftbu_bf" 'ux.py score'; ftbu_b=$?
 printf '{"v":1}\n' > "$FTBU/.factory/design/home/goal-trace.json"
 o2="$(ftfx "$FTBU" --dry-run --ver 1.0.0 --account tester@example.invalid 2>&1)"; ftbu_c=$?
 has "$(cat "$FTBU_BRIEF" 2>/dev/null)" '.factory/design/home/goal-trace.json'; ftbu_d=$?
 [ "$ftbu_a" = 0 ] && [ "$ftbu_b" = 0 ] && [ "$ftbu_c" = 0 ] && [ "$ftbu_d" = 0 ]; r=$?
-[ $r = 0 ] || { echo "--F5 brief a=$ftbu_a b=$ftbu_b c=$ftbu_c d=$ftbu_d--"; printf '%s\n' "$o" "$o2"; grep -n '环节 3\|{{SHA}}\|ux.py\|goal-trace' "$FTBU_BRIEF" 2>/dev/null | head -20; }
-ok "v018 F5 任务书生成一致性：有 .factory/design/home/（无 goal-trace.json）仍出环节 3 成品体验段并提示补齐模块目标链路，含真实 sha、0 处 {{SHA}}、命令为 ux.py check、0 处 ux.py score；补上 goal-trace.json 后列出路径" $r
+[ $r = 0 ] || { echo "--F5 brief a=$ftbu_a b=$ftbu_b c=$ftbu_c d=$ftbu_d--"; printf '%s\n' "$o" "$o2"; grep -n '环节 3\|{{SHA}}\|ux.py\|fac ui ux\|goal-trace' "$FTBU_BRIEF" 2>/dev/null | head -20; }
+ok "v018 F5 任务书生成一致性：有 .factory/design/home/（无 goal-trace.json）仍出环节 3 成品体验段并提示补齐模块目标链路，含真实 sha、0 处 {{SHA}}、命令为 fac ui ux check、schema 指引 fac ui ux schema、0 处 scripts/ui/ux.py 与 ux.py score；补上 goal-trace.json 后列出路径" $r
 
 # 20c. v018 返工 F5：环节 3 成品体验硬闸（含 .factory/design/home/）：缺件/84 分/veto V3/单维<75%/错 sha/错 round 全降 NOT_VERIFIED；合法合格判 VERIFIED 并记 12 列 ux_score、status --json 透出体验分
 FTUX="$T/ft-ux-gate"; mkdir -p "$FTUX/.factory/design/home"; git -C "$FTUX" init -q
@@ -1261,6 +1261,52 @@ tcmp_p=$?
 [ "$twl_a" = 0 ] && [ "$tc8" = 0 ] && [ "$tc11" = 0 ] && [ "$tc12" = 0 ] && [ "$tcmp_p" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F5 waterline/compat a=$twl_a rc=$tc8/$tc11/$tc12 py=$tcmp_p--"; printf '%s\n' "$o8" "$o11" "$o12"; }
 ok "v018 F5 waterline_active 与台账兼容：含 .factory/design/home/ 且 ui=True 启用、FAC_UI=no 不启用；fulltest.tsv 8 列旧记录默认 L3、11 列认档位、12 列透出 ux_score 且 status --json 正确读取" $r
+
+# 20f. v018 返工 F2：非 agent-factory 普通业务项目（根目录无 scripts/ui/ux.py / assets/ux-standard/）
+# 任务书生成的环节 3 自检命令必须是项目内可执行的工厂统一入口 fac ui ux check，且从外部业务仓实跑 fac ui ux check 退 0
+FTEXT="$T/ft-ext-biz"; mkdir -p "$FTEXT/.agents/skills/verify-ext/features" "$FTEXT/.factory/design/home"
+git -C "$FTEXT" init -q
+printf '_tmp/\n.factory/\n' > "$FTEXT/.gitignore"
+printf 'console.log("biz");\n' > "$FTEXT/app.js"
+printf '{"name":"ext-biz","version":"1.0.0"}\n' > "$FTEXT/package.json"
+printf -- '---\nname: verify-ext\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > "$FTEXT/.agents/skills/verify-ext/SKILL.md"
+printf '# 功能地图\n- [流程](flow.md)\n' > "$FTEXT/.agents/skills/verify-ext/features/README.md"
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > "$FTEXT/.agents/skills/verify-ext/features/flow.md"
+printf 'FAC_UI=yes\nFAC_TEST_ACCOUNT=tester@example.invalid\n' > "$FTEXT/.factory/config"
+git -C "$FTEXT" add -A; git -C "$FTEXT" -c user.name=x -c user.email=x@example.invalid commit -qm init
+FTEXT_SHA="$(git -C "$FTEXT" rev-parse HEAD)"
+[ ! -e "$FTEXT/scripts/ui/ux.py" ] && [ ! -e "$FTEXT/assets/ux-standard" ]; ftext_nofiles=$?
+o="$(ftfx "$FTEXT" --dry-run --ver 1.0.0 --account tester@example.invalid 2>&1)"; ftext_a=$?
+FTEXT_BRIEF="$FTEXT/_tmp/factory/fulltest/brief.md"; ftext_bf="$(cat "$FTEXT_BRIEF" 2>/dev/null)"
+has "$ftext_bf" 'fac ui ux check' && has "$ftext_bf" "expect-sha $FTEXT_SHA " && has "$ftext_bf" 'fac ui ux schema' && ! has "$ftext_bf" 'scripts/ui/ux.py' && ! has "$ftext_bf" '{{SHA}}'; ftext_b=$?
+mkdir -p "$FTEXT/_tmp/evidence"
+python3 - "$FTEXT/_tmp/evidence/ux-review.json" "$FTEXT_SHA" <<'PYEXTUX'
+import json, sys
+out, sha = sys.argv[1], sys.argv[2]
+d = {
+  "v": 1, "stage": "product",
+  "dimensions": {
+    "D1_goal": {"max": 18, "score": 16, "evidence": "目标链路核过"},
+    "D2_flow": {"max": 16, "score": 14, "evidence": "主流程走通"},
+    "D3_copy": {"max": 16, "score": 14, "evidence": "文案清楚"},
+    "D4_ux": {"max": 15, "score": 13, "evidence": "交互无卡点"},
+    "D5_visual": {"max": 15, "score": 13, "evidence": "视觉一致"},
+    "D6_reality": {"max": 20, "score": 17, "evidence": "成品真可用"},
+  },
+  "vetos": [], "veto_triggered": False, "findings": [],
+  "goals_checked": ["G1"], "goals_missing": [],
+  "questions_answered": {q: "有" for q in ("Q1","Q2","Q3","Q4","Q5","Q6","Q7","Q8","Q9","Q10")},
+  "head_sha": sha, "round": "tok-ext",
+}
+json.dump(d, open(out, "w", encoding="utf-8"), ensure_ascii=False)
+PYEXTUX
+ftext_py=$?
+o="$( ( cd "$FTEXT" && env -u FAC_UI -u FAC_TEST_ACCOUNT -u FAC_UI_DESIGN bash "$F" ui ux check _tmp/evidence/ux-review.json --stage product --expect-sha "$FTEXT_SHA" --expect-round tok-ext ) 2>&1 )"; ftext_c=$?
+has "$o" 'ok=True'; ftext_d=$?
+o2="$( ( cd "$FTEXT" && env -u FAC_UI -u FAC_TEST_ACCOUNT -u FAC_UI_DESIGN bash "$F" ui ux schema --json ) 2>&1 )"; ftext_e=$?
+[ "$ftext_nofiles" = 0 ] && [ "$ftext_a" = 0 ] && [ "$ftext_b" = 0 ] && [ "$ftext_py" = 0 ] && [ "$ftext_c" = 0 ] && [ "$ftext_d" = 0 ] && [ "$ftext_e" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--F5 外部业务仓 nofiles=$ftext_nofiles a=$ftext_a b=$ftext_b py=$ftext_py c=$ftext_c d=$ftext_d e=$ftext_e--"; printf '%s\n' "$o" "$o2"; grep -n 'fac ui ux\|scripts/ui/ux.py\|{{SHA}}' "$FTEXT_BRIEF" 2>/dev/null | head -20; }
+ok "v018 返工 F2 外部业务仓：非 agent-factory 普通业务项目（根目录无 scripts/ui/ux.py / assets/ux-standard/）跑 fac fulltest --dry-run，任务书含 fac ui ux check 与 fac ui ux schema、不含 scripts/ui/ux.py；从该外部仓实跑 fac ui ux check 与 fac ui ux schema 均退 0" $r
 
 # 20. 返工回归 F1：纯 CLI 项目（FAC_UI=no）不传 --account，生成任务书、check --record、status、fac ready 账户口径一致
 FTC="$T/ft-cli"; FTC0="$T/ft-cli.git"; git init -q --bare "$FTC0"; git clone -q "$FTC0" "$FTC" 2>/dev/null; cd "$FTC" || exit 2
