@@ -905,6 +905,9 @@ LINE_NEG_RE = re.compile("|".join([
     r"|待补|待做|待修|待实现|待开发|待测|待测试|待验|待验证|待核验|待处理|待完善|待解决"
     r"|没测|未测|没有测|未测试|没测试|未验|没验|没有验|未覆盖|没覆盖|没有覆盖",
     r"(?:没|没有|未|不是|并非|绝非|不|非|零)\s*(?:核验|验证|检查)?\s*(?:执行|通过|成功|完成|实跑|跑通|过)",
+    # 返工第 5 轮 F1：补「通过不了/跑不了…」与「没上线/未发布/未合入/未启用/未开启/未接入/未落盘」等未上线状态（不碰 bad/dead/invalid/none/false/disabled）
+    r"(?:通过|跑|过|走|调|点|连|起|发|提交|保存|打开|加载|登录|执行|运行|工作|生效|进入|访问|响应|完成|验证|核验)不了"
+    r"|没上线|未上线|尚未上线|没发布|未发布|未合入|没合入|未启用|没启用|未开启|没开启|未接入|没接入|未落盘|没落盘",
     _EW + r"(?:FAIL(?:ED|URES?)?|ERRORS?|SKIP(?:PED)?|TIMEOUT|TIMED\s+OUT|PENDING)(?![A-Za-z])",
     _EW + r"(?:ABSENT|MISSING|MISSED|OMITTED|OMIT|LACKS?|LACKING|BROKEN|WRONG|UNTEST(?:ED)?|UNMADE|UNVERIFIED|UNIMPLEMENTED|INCOMPLETE|UNAVAILABLE|INEFFECTIVE|TODO|FIXME|WIP)(?![A-Za-z])",
     _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*", _EW + r"exit(?:\s+|\s*[:=：]\s*)[\"']?[1-9]\d*", r"退出(?:\s*[\"']?[1-9]\d*|非\s*0)",
@@ -990,7 +993,9 @@ _UNPAREN_PREFIX_RE = re.compile(
 _UNPAREN_POS_PRED_RE = re.compile(
     r"(?:功能|逻辑|机制|路径|分支|流程|用例|场景)?"
     r"(?:(?:单测|测试|实测|实跑|验证|核验|检查|校验|截图|录屏)?"
-    r"(?:已实拍|已截图|已留证|已验证|已核验|已实测|已实跑|已通过|已覆盖|实拍|截图留证|留证|通过|全过|均过|生效|正常))"
+    r"(?:(?:很|较|均|都|已)[ \t]*)?"
+    r"(?:已实拍|已截图|已留证|已验证|已核验|已实测|已实跑|已通过|已覆盖|实拍|截图留证|留证|通过|全过|均过|生效|正常"
+    r"|清楚|清晰|准确|完整|顺手|友好|到位|合规|符合预期|符合要求|无误|无异常|无问题|没问题|已就绪|可用|有效))"
 )
 _UNPAREN_CAP_RE = re.compile(_UX269_CAP_NON_ERR)
 
@@ -1027,10 +1032,29 @@ def _paren_all_whitelisted(content):
     return True
 
 
+# 返工第 5 轮 F1：括号剥离后的尾部只允许为空/纯收尾标点，或分隔符 + 明确正向收尾短语的闭合组合；
+# 其余任何尾部（通过不了/没上线/待确认/仅部分生效/但…）一律拒剥，让括号内的失败词留下交否定检测拦截。
+PAREN_POS_TAIL_ITEM = (
+    r"(?:退出\s*0(?!\d)"
+    + r"|" + _WP + r"rc\s*[=:：]?\s*0(?!\d)"
+    + r"|" + _WP + r"exit(?:\s+|\s*[:=：]\s*)0(?!\d)"
+    + r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN
+    + r"|(?:单测|测试|实测|实跑|验证|核验|检查)?(?:通过|全过|均过|已实拍|已截图|已留证|已验证|已核验|已通过|截图留证|主流程走完)"
+    + r"|(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:报错|错误|失败|卡点)(?![A-Za-z])"
+    + r")"
+)
+PAREN_POS_TAIL_RE = re.compile(
+    r"^[ \t。；;!！]*$"
+    + r"|^[ \t，,。；;+＋:：]+" + PAREN_POS_TAIL_ITEM
+    + r"(?:[ \t，,。；;+＋:：]+" + PAREN_POS_TAIL_ITEM + r")*[ \t。；;!！]*$"
+)
+
+
 def _strip_issue269_paren_desc(line):
     """仅在明确正向结论紧贴的括号说明段里剥掉 Issue #269 负向用例功能描述短语；
     整行括号必须平铺闭合，从首个紧贴正向结论的括号起后续每对括号只许用分隔符隔开且全部通过结构白名单，
-    右括号后残余文本须以合法标点开头且不是转折尾巴；任一条件不满足整行一字不剥。"""
+    右括号后残余文本只允许为空/纯收尾标点，或分隔符后接明确正向收尾短语（闭合正向白名单）；
+    其余任何尾部文本一律拒剥，让括号内的失败词留下交否定检测拦截；任一条件不满足整行一字不剥。"""
     if not _parens_clean_flat(line):
         return line
     matches = list(PAREN_GROUP_RE.finditer(line))
@@ -1054,11 +1078,8 @@ def _strip_issue269_paren_desc(line):
             return line
         prev_end = m.end()
     tail = line[prev_end:]
-    if tail:
-        if not re.match(r"^[ \t，,。；;+＋:：]", tail):
-            return line
-        if CONTRAST_TAIL_RE.match(tail):
-            return line
+    if not PAREN_POS_TAIL_RE.fullmatch(tail):
+        return line
     out = line[:matches[first].start()]
     for j in range(first, len(matches)):
         m = matches[j]
