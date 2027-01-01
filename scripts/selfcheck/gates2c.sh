@@ -1005,6 +1005,10 @@ FT269_POS=(
   'cli_exec：PASS（含失败提示）'
   'cli_exec：OK（含失败提示）'
   'cli_exec：VERIFIED（含失败提示）'
+  # 返工第 5 轮 F1/F2：括号尾部正向白名单与 #238 正态清晰度形容词正例
+  'cli_exec：过 + 错误处理清楚'
+  'cli_exec：过，报错提示清楚'
+  'cli_exec：过（含失败提示），退出 0'
 )
 FT269_NEG=(
   'cli_exec：过，失败提示缺失'
@@ -1052,6 +1056,14 @@ FT269_NEG=(
   'cli_exec：过（忘了失败提示）'
   'cli_exec：过（漏了失败提示）'
   'cli_exec：过（no失败提示）'
+  # 返工第 5 轮 F1/F2：括号尾部非白名单一律拒剥，以及不了/没上线与正态形容词否定边界
+  'cli_exec：过（含失败提示），通过不了'
+  'cli_exec：过（含失败提示），没上线'
+  'cli_exec：过（含失败提示），待确认'
+  'cli_exec：过 + 错误处理不清楚'
+  'cli_exec：过 + 错误处理清楚，通过不了'
+  'cli_exec：过 + 错误处理清楚，没上线'
+  'cli_exec：过，错误处理没做'
 )
 python3 - "$H" "${FT269_POS[@]}" -- "${FT269_NEG[@]}" <<'PY269'
 import sys
