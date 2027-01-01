@@ -2,13 +2,14 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
-## 0.17.0-beta.2 · 2026-12-31
+## 0.17.0 · 2027-01-01
 
-> 测试版：三路发版前体验安全加固与全仓本地 `info/exclude` 统一软链防线，根仓活 `events.pending.json` 死循环根治与新用户体验收口，以及线上 CI、引擎扫描与自动返工护栏收准。
+> 正式版（用户批准提前转，原话「同意，至于版本你自己排，不要停，一直去，只要有需求，只要有现在咱俩已经定好的需求还没做，你就一直排版发版就行了。」，跳过 3 天测试观察期）：整合 0.17.0-beta.1 全部 13 路 Wave 1/2 能力、社区 PR #252（版本化幂等迁移补丁与升版深度体检）、三路发版前体验 T01–T07 安全与新用户收口、根仓活叫醒死循环根治、线上 CI/引擎扫描/自动返工护栏加固与七页验收功能地图同步。感谢社区贡献者 [@Pidan0](https://github.com/Pidan0)（PR #252）。
 
-- **三路发版前体验红队安全加固与全仓本地 `info/exclude` 软链统一防线（PR `#267`，提交 `c3a8aa70`）**：`T01`（`scripts/fac` `trial_ancestors`）修复纯字母十六进制假提交号跳过核验绕过，仅保留英文 `commit` 后纯空白 5 词白名单（`acceded`/`deceded`/`defaced`/`effaced`/`faceted`）；`T02`（`scripts/sanitize.py` `_secret_value`）修复包壳值夹带小写/数字高熵段（如 `[[FAKE_API_KEY_9f8e...]]`/`[[PLACEHOLDER_Zx9Q...]]`/`[[EXAMPLE_sk_live_...]]`）误走占位词放行，仍保留 `<your-api-key>` 等合法可读占位；`T03`（`scripts/codegraph.py`、`scripts/codegraph_brief.py`、`scripts/skill_sync.py`、`scripts/fac`、`scripts/start.py`）抽离统一 fail-closed 入口 `codegraph._exclude_target` / `codegraph.append_exclude` 拦截 `.git`/`.git/info`/`info/exclude` 软链与仓外写盘（兼容真实 `git worktree`），统一收口全仓 5 路本地 `info/exclude` 写入并加静态防回退守卫；`T04`（`scripts/pump_rework.py` `_in_territory`）拒绝含 `..` 路径穿越段（如 `.github/../src/secret.py`）同时保留 `.factory/`/`.agents/` 点目录前导点。
-- **根仓活 `events.pending.json` 死循环根治与新用户体验 T05–T07（PR `#266`，提交 `7238d6e2`）**：`scripts/placing.py` `path_in_use()` 在 `rp == rr`（根仓只读活）时除 `rr/_tmp` 外同步豁免 `rr/.factory/pump`（目标为仓根或命中 `out` 仍拒）；`scripts/wakes.py` `_write_pending(root, [])` 核对 `guard_remove` 返回值并在未删成时兜底原子写 `"[]\n"`，根治根仓活运行期间 `events.pending.json` 反复触发叫醒死循环；`T05`（`scripts/adopt.py`）在 `fac adopt --patch` 仍有基础规范缺口时提示先运行 `fac adopt` 查看详情再执行 `fac adopt --done`；`T06`（`scripts/adopt_deep_audit.py`）`override` 引擎漂移建议补充 `（见 scripts/engines/README.md）` 文档入口；`T07`（`scripts/start.py`）`check_m2(..., cache_only=True)` 区分本机已有候选工人（直接提示跑 `fac start` 核验）与无工人（指向绝对路径 `scripts/engines/README.md`）。
-- **线上 CI、引擎扫描与自动返工护栏收准（PR `#266`，提交 `67eedbb0`）**：`scripts/pump_rework.py` 收准护栏④ `TEST_SKIP_RE`，放行独立全大写状态字 `SKIP` 及 `skipped`/`skip_check`/`skip_reason` 键名，继续严拦 `pytest.skip`、`t.Skip`/`t.SkipNow`/`t.Skipf`、`@skip`/`skipif`/`skipUnless`/`skipTest`/`describe.skipIf`/`it.skipEach`/`importorskip`/`xfail`；`scripts/fac`、`scripts/proto_store.py`、`scripts/places.py` 全仓引擎扫描统一要求普通文件（`[ -f ]` / `os.path.isfile`），避免 `engines/__pycache__` 目录被当成引擎；`scripts/pump.py` `CI_WAIT_S` 默认值提至 `3600`（60 分钟），覆盖双平台 CI 35 分钟单分片超时与 macOS 排队余量。
+- **整合 `0.17.0-beta.1` 全部 13 路 Wave 1/2 能力与社区 PR `#252`（提交 `140f7b05`，感谢 `@Pidan0`）**：`fac adopt --patch [--dry-run]` 幂等迁移与只读深度体检、CodeGraph 全局授权自动建库/`fac land` 满足启用条件且不领先于 `origin/$BASE` 时静默快进与非阻断 `sync-root`/`fac patrol` 非阻断增量同步/半截空壳自愈、`FAC_CROSS_FAMILY=prefer` 软提醒与硬阻塞区分、`pump_round` 收口即落盘与同轮并发满短路、点目录自动返工修复、`fac trial` 祖先链机核与 `fac receipt` 工作树校验、入队硬闸 `新115`/`新113`/`新97`/`新118` 与主桶精简；
+- **三路发版前体验红队安全加固与全仓本地 `info/exclude` 软链统一防线（PR `#267`，提交 `c3a8aa70`）**：`T01` `trial_ancestors` 纯字母十六进制核验与 5 词窄白名单、`T02` `sanitize.py` 包壳夹带高熵段拦截、`T03` `codegraph._exclude_target`/`append_exclude` 全仓 5 路统一防线与静态守卫、`T04` `pump_rework` `_in_territory` 拒 `..` 穿越段；
+- **根仓活 `events.pending.json` 死循环根治、新用户体验 `T05`–`T07` 与线上加固（PR `#266`，提交 `7238d6e2`、`67eedbb0`）**：`placing.path_in_use` 豁免 `rr/.factory/pump` 与 `wakes._write_pending` 兜底原子写 `"[]\n"`；`adopt.py`/`adopt_deep_audit.py`/`start.py` `T05`–`T07` 指引收口；`TEST_SKIP_RE` 收准、全仓引擎扫描拒目录、`CI_WAIT_S=3600`；
+- **中英文文档与七页验收功能地图精准对齐（PR `#268`，提交 `451eed4c`、`2e1faf6f`）**：`codegraph.md`/`prose-gates.md`/`sanitize.md`/`wake-hook.md`/`dispatch-room.md`/`adopt.md`/`cli-health.md` 与中英文 `README` 对齐 `land_sync_codegraph` 真实放行条件及全部新门禁口径。
 
 ## 0.17.0-beta.1 · 2026-12-31
 
