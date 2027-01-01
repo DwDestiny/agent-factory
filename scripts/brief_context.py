@@ -269,3 +269,82 @@ def prev_check_excerpt(fd, thing, step, round_no):
     else:
         excerpt = "\n".join(rows)
     return _clip(_redact(excerpt))
+
+
+def goal_trace_summary(*, root, wt="", max_bytes=2000):
+    """汇总 .factory/design/*/goal-trace.json 的核心目标链路与统一术语表（脱敏 + 字节限长）。"""
+    def _scan(base):
+        out = []
+        if not base:
+            return out
+        d = os.path.join(os.fspath(base), ".factory", "design")
+        if not os.path.isdir(d):
+            return out
+        try:
+            names = sorted(n for n in os.listdir(d)
+                           if not n.startswith(".") and os.path.isdir(os.path.join(d, n)))
+        except OSError:
+            return out
+        for name in names:
+            tp = os.path.join(d, name, "goal-trace.json")
+            if os.path.isfile(tp):
+                out.append((name, tp))
+        return out
+
+    traces = _scan(root)
+    if not traces:
+        traces = _scan(wt)
+
+    blocks = []
+    for mod_name, tp in traces:
+        try:
+            with open(tp, encoding="utf-8", errors="replace") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if data.get("v") != 1:
+            continue
+        goals = data.get("goals")
+        if not isinstance(goals, list) or not goals:
+            continue
+        module = data.get("module")
+        if not isinstance(module, str) or not module.strip():
+            module = mod_name
+        source = data.get("source")
+        if not isinstance(source, str):
+            source = ""
+        lines = []
+        lines.append("模块：%s（来源：%s）" % (module, source if source else "未标"))
+        in_scope_lines = []
+        for g in goals:
+            if not isinstance(g, dict):
+                continue
+            if g.get("in_scope", True) is False:
+                continue
+            gid = g.get("id")
+            if not isinstance(gid, str) or not gid.strip():
+                continue
+            system = g.get("system", "")
+            role = g.get("role", "")
+            action = g.get("action", "")
+            handoff = g.get("handoff", "")
+            in_scope_lines.append("- %s: %s/%s — %s -> %s" % (gid, system, role, action, handoff))
+        if in_scope_lines:
+            lines.append("in_scope 目标：")
+            lines.extend(in_scope_lines)
+        glossary = data.get("glossary", {})
+        if isinstance(glossary, dict) and glossary:
+            terms = ["%s=%s" % (k, v) for k, v in glossary.items()]
+            lines.append("术语：%s" % "；".join(terms))
+        blocks.append("\n".join(lines))
+
+    if not blocks:
+        return ""
+    text = "\n\n".join(blocks)
+    text = _redact(text)
+    data_b = text.encode("utf-8")
+    if len(data_b) <= max_bytes:
+        return text
+    return data_b[:max_bytes].decode("utf-8", "ignore")
