@@ -36,3 +36,10 @@ bash "$FACTORY_ROOT/fac" adopt --json > "$VF_EV/adopt.json"
 - `.factory/design/<模块>/tokens.json|tokens.css` 是设计冻结的真实目录契约（`FAC_UI=no` 记 `skip`），不可误查根 `.factory/design/tokens.json` 或误导 `fac ui gate freeze` 会生成冻结包。
 - `fac adopt --done` 只写运行态 `.factory/pump/synced-version`，绝不修改 Git 跟踪文件、不触发 `factory_sync` 告警。
 - `measure_wt_diff("")` 空串路径必须失败关闭返回 `None`（`git -C ""` 会回落当前进程目录，不能把仓根目录当工作树记假样本）；自动巡园 `prod-evidence.txt` 须按项目下是否存在 `.factory/evidence.sh` 区分文案（存在写「本次自动巡园未执行 .factory/evidence.sh，无自动线上证据」/ 不存在写「该项目未配置 .factory/evidence.sh，无自动线上证据」）。
+
+
+## v0.18.0 新增（体验标准只读体检与体验分展示）
+
+- `scripts/adopt_deep_audit.py`：`inspect_ux_standard` 只读核查设计包 `goal-trace.json`、`ux-review.json` 覆盖率与过期摘要。
+- `scripts/adopt.py`：`audit_project` 中的 `ux_standard` 只读体检项（含 `fac adopt --json` 输出）。
+- `scripts/report.py` 与 `scripts/board.py` / `scripts/board_ui.py`：复盘/看板体验分展示（`design_invalid` 坏 JSON 不计入 `0.0` 均分，`fulltest.tsv` 第 12 列优先、缺失时回退读 `evidence_dir/ux-review.json`）。

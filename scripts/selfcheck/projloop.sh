@@ -1222,3 +1222,333 @@ n117r2_bad=0
   && [ "$(grep -c '默认值写成' "$T/n117r2/multi_bad.err")" = 1 ]; } || n117r2_bad=1
 [ "$n117r2_bad" = 0 ] || { echo "--n117-r2--"; for nm in sym_bad sym_ok ci_que ci_defval ar_bad ok_defaults multi_ok multi_bad; do echo "# $nm rc=$(cat "$T/n117r2/$nm.rc")"; cut -c1-260 "$T/n117r2/$nm.out" "$T/n117r2/$nm.err"; done; }
 ok "入队硬检查·新117：不存在符号 scripts/forms.py::no_such_func_xyz 出提醒、存在符号零提醒；缺省/默认值写错出提醒、正确默认值零提醒；同行多常量只报写错的那个、绝不跨常量误报" $n117r2_bad
+
+# 26. ux.py 子命令实证拦截正反回归（返工第 1 轮 F1/F2；第 2 轮封死尾标点路径边界与标准不做小节；第 3 轮收口 F1 围栏/缩进/标题级别状态机、F2 shell 反斜杠续行合并、F3 引号脱壳；第 4 轮收口 F1 中文标点/中文引号脱壳、F2 POSIX 无缝删除反斜杠续行、F3 CommonMark §4.5 围栏开闭）：逐行扫描，合法子命令/选项/占位符/中文标点后合法子命令/
+#     中文散文/地盘头部单行与多文件/跨行头部一律放行退 0；非法子命令（score/trace/evaluate_review，含 fac ui ux、ASCII 句点/斜线尾标点、引号包裹、中文标点/中文引号与反斜杠续行）必拦退 2
+#     并列出合法子命令；`scripts/ui/ux.py a.py`、`scripts/ui/ux.py scripts/flow.py`、`scripts/ui/ux.py docs/ux.md` 等路径续写不误拦退 0；
+#     `## 不做、不许碰、改一处要同步的` / `## 不做什么` 不做区内提及禁用命令放行退 0，围栏内 `## 不做`、4 空格缩进 `    ## 不做`、`## 不做` 后跟一级标题复位后写 `ux.py score` 均照常退 2；
+#     撤掉这段校验后非法样本退 0，把尾标点剥离、不做标题判定、围栏/缩进识别、标题级别复位、反斜杠续行合并或引号脱壳改回旧写法后对应样本也必红（负向核对，证明本条回归真覆盖该段）。
+#     （负向核对见 A1 撤修：把 brief-check.sh 的 ux.py 校验段删掉后 b_score 退 0 红；
+#       去掉尾标点剥离后 b_dot 退 0 红；把不做标题判定改回旧写法后 g_buzuo_std 退 2 红；
+#       围栏/缩进/标题级别/续行/引号/中文标点/CommonMark 围栏任一修复撤掉后对应 F1/F2/F3 样本也退 0 或 2 红）
+mkdir -p "$T/uxsub"
+nuxbrief() {   # nuxbrief <名> <地盘> <正文>
+  { printf '角色：作者\n时限：20 分钟\n地盘：%s\n\n# 任务\n\n%s\n\n## 判据\n- A1 [测试] true → 退出 0\n' "$2" "$3"; } > "$T/uxsub/$1.md"
+}
+nuxbrief_sec() {   # nuxbrief_sec <名> <小节标题> <正文>
+  { printf '角色：作者\n时限：20 分钟\n地盘：a.py\n\n# 任务\n\n## %s\n%s\n\n## 判据\n- A1 [测试] true → 退出 0\n' "$2" "$3"; } > "$T/uxsub/$1.md"
+}
+nuxbrief b_score a.py '跑 python3 scripts/ui/ux.py score x.json'
+nuxbrief b_trace a.py '跑 scripts/ui/ux.py trace'
+nuxbrief b_eval a.py '跑 scripts/ui/ux.py evaluate_review'
+nuxbrief b_fac a.py '跑 fac ui ux score'
+nuxbrief b_cn a.py '跑 python3 scripts/ui/ux.py score，确认退 0。'
+nuxbrief b_dot a.py '跑 python3 scripts/ui/ux.py score.'
+nuxbrief b_slash a.py '跑 python3 scripts/ui/ux.py score/'
+nuxbrief b_trace_dot a.py '跑 fac ui ux trace.'
+nuxbrief g_all a.py '跑 python3 scripts/ui/ux.py check、scripts/ui/ux.py digest、scripts/ui/ux.py validate-trace、scripts/ui/ux.py init-trace、scripts/ui/ux.py schema'
+nuxbrief g_opt a.py '跑 scripts/ui/ux.py -h、scripts/ui/ux.py --help、scripts/ui/ux.py <子命令>'
+nuxbrief g_cn a.py '跑 python3 scripts/ui/ux.py check，确认退 0。'
+nuxbrief g_check_dot a.py '跑 python3 scripts/ui/ux.py check.'
+nuxbrief g_prose a.py 'scripts/ui/ux.py 的说明；fac ui ux 子命令跑分'
+nuxbrief g_terr1 scripts/ui/ux.py '改一行'
+nuxbrief g_terr2 'scripts/ui/ux.py scripts/flow.py' '改一行'
+nuxbrief g_path_a a.py '改 scripts/ui/ux.py a.py'
+nuxbrief g_path_flow a.py '改 scripts/ui/ux.py scripts/flow.py'
+nuxbrief g_path_docs a.py '改 scripts/ui/ux.py docs/ux.md'
+nuxbrief_sec g_buzuo_std '不做、不许碰、改一处要同步的' '- 不跑 python3 scripts/ui/ux.py score x.json'
+nuxbrief_sec g_buzuo_sm '不做什么' '- 不跑 python3 scripts/ui/ux.py score x.json'
+# 第 3 轮 F1：围栏内 ## 不做、4 空格缩进 ## 不做、## 不做 后跟一级标题复位，全部必须照常拦
+cat > "$T/uxsub/b_f1_fence.md" <<'UXF1'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+```
+## 不做
+```
+
+跑 python3 scripts/ui/ux.py score x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF1
+cat > "$T/uxsub/b_f1_indent.md" <<'UXF2'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+    ## 不做
+跑 python3 scripts/ui/ux.py score x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF2
+cat > "$T/uxsub/b_f1_reset.md" <<'UXF3'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+## 不做
+- 不碰
+
+# 一级标题
+跑 python3 scripts/ui/ux.py score x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF3
+cat > "$T/uxsub/g_f1_real.md" <<'UXF4'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+## 不做、不许碰、改一处要同步的
+- 不跑 python3 scripts/ui/ux.py score x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF4
+# 第 3 轮 F2：反斜杠续行合并（score / "score" 退 2，check 退 0）
+cat > "$T/uxsub/b_f2_cont.md" <<'UXF5'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+跑 python3 scripts/ui/ux.py \
+  score x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF5
+cat > "$T/uxsub/b_f2_cont_q.md" <<'UXF6'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+跑 python3 scripts/ui/ux.py \
+  "score" x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF6
+cat > "$T/uxsub/g_f2_cont_check.md" <<'UXF7'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+跑 python3 scripts/ui/ux.py \
+  check x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF7
+# 第 3 轮 F3：引号包裹子命令脱壳（"score"/'score'/`trace` 退 2，"check"/'digest' 与路径 a.py/scripts/flow.py 退 0）
+nuxbrief b_f3_dq a.py '跑 python3 scripts/ui/ux.py "score" x.json'
+nuxbrief b_f3_sq a.py "跑 python3 scripts/ui/ux.py 'score' x.json"
+nuxbrief b_f3_bt a.py '跑 python3 scripts/ui/ux.py `trace` x.json'
+nuxbrief g_f3_dq_check a.py '跑 python3 scripts/ui/ux.py "check" x.json'
+nuxbrief g_f3_sq_digest a.py "跑 python3 scripts/ui/ux.py 'digest' x.json"
+nuxbrief g_f3_paths a.py '跑 python3 scripts/ui/ux.py a.py 与 python3 scripts/ui/ux.py scripts/flow.py'
+# 第 4 轮 F1：中文标点/中文引号脱壳（score、/score？/score！/score】/“score” 退 2，check、/“check” 退 0）
+nuxbrief b_f1_cn_enum a.py '跑 python3 scripts/ui/ux.py score、'
+nuxbrief b_f1_cn_q a.py '跑 python3 scripts/ui/ux.py score？'
+nuxbrief b_f1_cn_excl a.py '跑 python3 scripts/ui/ux.py score！'
+nuxbrief b_f1_cn_br a.py '跑 python3 scripts/ui/ux.py score】'
+nuxbrief b_f1_cn_quote a.py '跑 python3 scripts/ui/ux.py “score”'
+nuxbrief g_f1_cn_check a.py '跑 python3 scripts/ui/ux.py check、'
+nuxbrief g_f1_cn_quote_check a.py '跑 python3 scripts/ui/ux.py “check”'
+# 第 4 轮 F2：POSIX 续行无缝删除反斜杠（ux.\+py、sc\+ore 退 2，ch\+eck 退 0）
+cat > "$T/uxsub/b_f2_posix_dot.md" <<'UXF8'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+跑 python3 scripts/ui/ux.\
+py score x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF8
+cat > "$T/uxsub/b_f2_posix_sc.md" <<'UXF9'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+跑 python3 scripts/ui/ux.py sc\
+ore x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF9
+cat > "$T/uxsub/g_f2_posix_check.md" <<'UXF10'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+跑 python3 scripts/ui/ux.py ch\
+eck x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF10
+# 第 4 轮 F3：CommonMark 围栏（外围栏内 ```python 不闭合，其内 ## 不做 不生效；同行 ```foo``` 不算开围栏）
+cat > "$T/uxsub/b_f3_nested_fence.md" <<'UXF11'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+```
+```python
+## 不做
+```
+跑 python3 scripts/ui/ux.py score x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF11
+cat > "$T/uxsub/g_f3_inline_fence.md" <<'UXF12'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+```foo```
+## 不做
+- 不跑 python3 scripts/ui/ux.py score x.json
+
+## 判据
+- A1 [测试] true → 退出 0
+UXF12
+cat > "$T/uxsub/g_cross.md" <<'E2'
+角色：作者
+时限：20 分钟
+地盘：scripts/ui/ux.py
+预估：20 分
+
+# 任务
+
+改一行
+
+## 判据
+- A1 [测试] true → 退出 0
+E2
+cat > "$T/uxsub/b_after_buzuo.md" <<'E3'
+角色：作者
+时限：20 分钟
+地盘：a.py
+
+# 任务
+
+## 不做、不许碰、改一处要同步的
+- 不跑 python3 scripts/ui/ux.py score x.json
+
+## 判据
+- A1 [测试] 跑 python3 scripts/ui/ux.py score x.json → 退出 0
+E3
+nux_names="b_score b_trace b_eval b_fac b_cn b_dot b_slash b_trace_dot b_after_buzuo b_f1_fence b_f1_indent b_f1_reset b_f2_cont b_f2_cont_q b_f3_dq b_f3_sq b_f3_bt b_f1_cn_enum b_f1_cn_q b_f1_cn_excl b_f1_cn_br b_f1_cn_quote b_f2_posix_dot b_f2_posix_sc b_f3_nested_fence g_all g_opt g_cn g_check_dot g_prose g_terr1 g_terr2 g_path_a g_path_flow g_path_docs g_buzuo_std g_buzuo_sm g_cross g_f1_real g_f2_cont_check g_f3_dq_check g_f3_sq_digest g_f3_paths g_f1_cn_check g_f1_cn_quote_check g_f2_posix_check g_f3_inline_fence"
+for nm in $nux_names; do
+  (cd "$H" && bash .factory/brief-check.sh "$T/uxsub/$nm.md" testjob 作者) > "$T/uxsub/$nm.out" 2> "$T/uxsub/$nm.err"; echo $? > "$T/uxsub/$nm.rc"
+done
+nux_bad=0
+for nm in b_score b_trace b_eval b_fac b_cn b_dot b_slash b_trace_dot b_after_buzuo b_f1_fence b_f1_indent b_f1_reset b_f2_cont b_f2_cont_q b_f3_dq b_f3_sq b_f3_bt b_f1_cn_enum b_f1_cn_q b_f1_cn_excl b_f1_cn_br b_f1_cn_quote b_f2_posix_dot b_f2_posix_sc b_f3_nested_fence; do
+  { [ "$(cat "$T/uxsub/$nm.rc")" = 2 ] && has "$(cat "$T/uxsub/$nm.out" "$T/uxsub/$nm.err")" 'validate-trace'; } || nux_bad=1
+done
+for nm in g_all g_opt g_cn g_check_dot g_prose g_terr1 g_terr2 g_path_a g_path_flow g_path_docs g_buzuo_std g_buzuo_sm g_cross g_f1_real g_f2_cont_check g_f3_dq_check g_f3_sq_digest g_f3_paths g_f1_cn_check g_f1_cn_quote_check g_f2_posix_check g_f3_inline_fence; do
+  { [ "$(cat "$T/uxsub/$nm.rc")" = 0 ] && ! has "$(cat "$T/uxsub/$nm.out" "$T/uxsub/$nm.err")" 'brief-check:'; } || nux_bad=1
+done
+has "$(cat "$T/uxsub/b_f2_posix_sc.out" "$T/uxsub/b_f2_posix_sc.err")" '不存在的 scripts/ui/ux.py 子命令 score：' || nux_bad=1
+python3 - "$H/.factory/brief-check.sh" "$T/uxsub/brief-no-ux.sh" <<'PY'
+import sys
+s = open(sys.argv[1], encoding="utf-8").read()
+start = s.index("# ux.py 子命令实证拦截")
+end = s.index("for w in warns:")
+assert start < end
+open(sys.argv[2], "w", encoding="utf-8").write(s[:start] + s[end:])
+PY
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-no-ux.sh" "$T/uxsub/b_score.md" testjob 作者) > "$T/uxsub/no_ux.out" 2>&1; echo $? > "$T/uxsub/no_ux.rc"
+{ [ "$(cat "$T/uxsub/no_ux.rc")" = 0 ] && ! has "$(cat "$T/uxsub/no_ux.out")" 'validate-trace'; } || nux_bad=1
+python3 - "$H/.factory/brief-check.sh" "$T/uxsub" <<'PY'
+import os, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+out = sys.argv[2]
+def mut(name, old, new):
+    assert src.count(old) == 1, (name, src.count(old))
+    open(os.path.join(out, name), "w", encoding="utf-8").write(src.replace(old, new))
+mut("brief-old-f1.sh", r'''def _ux_strip_tail(_tok):
+    _m = re.match(r"^(.+?)([.,;:/!?]+)$", _tok)
+    if _m and not _ux_pathlike(_m.group(1)):
+        return _m.group(1)
+    return _tok''', r'''def _ux_strip_tail(_tok):
+    return _tok''')
+mut("brief-old-f2.sh", r'''            if _htext.startswith("不做"):
+                _ux_skip_level = _lvl
+                continue''', r'''            if _htext.startswith("不做") and not _htext[2:].strip():
+                _ux_skip_level = _lvl
+                continue''')
+mut("brief-old-fence.sh", r'''    if not _in_fence:
+        _head_m''', r'''    if True:
+        _head_m''')
+mut("brief-old-indent.sh", r'''_ux_head_re = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")''', r'''_ux_head_re = re.compile(r"^\s*(#{1,6})[ \t]+(.*)$")''')
+mut("brief-old-reset.sh", r'''            if _ux_skip_level and _lvl <= _ux_skip_level:''', r'''            if _ux_skip_level and _lvl == _ux_skip_level:''')
+mut("brief-old-cont.sh", r'''        _nbs = len(_logical) - len(_logical.rstrip("\\"))''', r'''        _nbs = 0''')
+mut("brief-old-quote.sh", r'''    _tok = re.sub(r"[\"'`]", "", _tok)''', r'''    _tok = _tok''')
+mut("brief-old-cn-dequote.sh", r'''def _ux_dequote(_tok):
+    _tok = _tok.lstrip(" \"'`“”‘’【「『《（([{")
+    _tok = re.split(r"[^\x20-\x7e]|[,;()\[\]{}]", _tok, maxsplit=1)[0]
+    _tok = re.sub(r"[\"'`]", "", _tok)
+    return _ux_strip_tail(_tok)''', r'''def _ux_dequote(_tok):
+    _tok = _ux_strip_tail(_tok)
+    _tok = re.sub(r"[\"'`]", "", _tok)
+    return _ux_strip_tail(_tok)''')
+mut("brief-old-f2-join.sh", r'''        _logical = _logical[:-1] + _nxt''', r'''        _logical = _logical.rstrip(" \t")[:-1] + " " + _nxt.lstrip(" \t")''')
+mut("brief-old-f3-close.sh", r'''_ux_fence_close_re = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")''', r'''_ux_fence_close_re = re.compile(r"^ {0,3}(`{3,}|~{3,})")''')
+mut("brief-old-f3-open.sh", r'''            if _marker[0] != "`" or "`" not in _open_m.group(2):''', r'''            if True:''')
+PY
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-old-f1.sh" "$T/uxsub/b_dot.md" testjob 作者) > "$T/uxsub/old_f1.out" 2>&1; echo $? > "$T/uxsub/old_f1.rc"
+{ [ "$(cat "$T/uxsub/old_f1.rc")" = 0 ] && ! has "$(cat "$T/uxsub/old_f1.out")" 'validate-trace'; } || nux_bad=1
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-old-f2.sh" "$T/uxsub/g_buzuo_std.md" testjob 作者) > "$T/uxsub/old_f2.out" 2>&1; echo $? > "$T/uxsub/old_f2.rc"
+{ [ "$(cat "$T/uxsub/old_f2.rc")" = 2 ] && has "$(cat "$T/uxsub/old_f2.out")" 'validate-trace'; } || nux_bad=1
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-old-fence.sh" "$T/uxsub/b_f1_fence.md" testjob 作者) > "$T/uxsub/old_fence.out" 2>&1; echo $? > "$T/uxsub/old_fence.rc"
+{ [ "$(cat "$T/uxsub/old_fence.rc")" = 0 ] && ! has "$(cat "$T/uxsub/old_fence.out")" 'validate-trace'; } || nux_bad=1
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-old-indent.sh" "$T/uxsub/b_f1_indent.md" testjob 作者) > "$T/uxsub/old_indent.out" 2>&1; echo $? > "$T/uxsub/old_indent.rc"
+{ [ "$(cat "$T/uxsub/old_indent.rc")" = 0 ] && ! has "$(cat "$T/uxsub/old_indent.out")" 'validate-trace'; } || nux_bad=1
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-old-reset.sh" "$T/uxsub/b_f1_reset.md" testjob 作者) > "$T/uxsub/old_reset.out" 2>&1; echo $? > "$T/uxsub/old_reset.rc"
+{ [ "$(cat "$T/uxsub/old_reset.rc")" = 0 ] && ! has "$(cat "$T/uxsub/old_reset.out")" 'validate-trace'; } || nux_bad=1
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-old-cont.sh" "$T/uxsub/b_f2_cont.md" testjob 作者) > "$T/uxsub/old_cont.out" 2>&1; echo $? > "$T/uxsub/old_cont.rc"
+{ [ "$(cat "$T/uxsub/old_cont.rc")" = 0 ] && ! has "$(cat "$T/uxsub/old_cont.out")" 'validate-trace'; } || nux_bad=1
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-old-quote.sh" "$T/uxsub/b_f3_dq.md" testjob 作者) > "$T/uxsub/old_quote.out" 2>&1; echo $? > "$T/uxsub/old_quote.rc"
+{ [ "$(cat "$T/uxsub/old_quote.rc")" = 0 ] && ! has "$(cat "$T/uxsub/old_quote.out")" 'validate-trace'; } || nux_bad=1
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-old-cn-dequote.sh" "$T/uxsub/b_f1_cn_enum.md" testjob 作者) > "$T/uxsub/old_cn.out" 2>&1; echo $? > "$T/uxsub/old_cn.rc"
+{ [ "$(cat "$T/uxsub/old_cn.rc")" = 0 ] && ! has "$(cat "$T/uxsub/old_cn.out")" 'validate-trace'; } || nux_bad=1
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-old-f2-join.sh" "$T/uxsub/b_f2_posix_dot.md" testjob 作者) > "$T/uxsub/old_f2j.out" 2>&1; echo $? > "$T/uxsub/old_f2j.rc"
+{ [ "$(cat "$T/uxsub/old_f2j.rc")" = 0 ] && ! has "$(cat "$T/uxsub/old_f2j.out")" 'validate-trace'; } || nux_bad=1
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-old-f3-close.sh" "$T/uxsub/b_f3_nested_fence.md" testjob 作者) > "$T/uxsub/old_f3c.out" 2>&1; echo $? > "$T/uxsub/old_f3c.rc"
+{ [ "$(cat "$T/uxsub/old_f3c.rc")" = 0 ] && ! has "$(cat "$T/uxsub/old_f3c.out")" 'validate-trace'; } || nux_bad=1
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/uxsub/brief-old-f3-open.sh" "$T/uxsub/g_f3_inline_fence.md" testjob 作者) > "$T/uxsub/old_f3o.out" 2>&1; echo $? > "$T/uxsub/old_f3o.rc"
+{ [ "$(cat "$T/uxsub/old_f3o.rc")" = 2 ] && has "$(cat "$T/uxsub/old_f3o.out")" 'validate-trace'; } || nux_bad=1
+[ "$nux_bad" = 0 ] || { echo "--ux-subcmd--"; for nm in $nux_names no_ux old_f1 old_f2 old_fence old_indent old_reset old_cont old_quote old_cn old_f2j old_f3c old_f3o; do echo "# $nm rc=$(cat "$T/uxsub/$nm.rc" 2>/dev/null)"; cut -c1-260 "$T/uxsub/$nm.out" "$T/uxsub/$nm.err" 2>/dev/null; done; }
+ok "入队硬检查·ux.py 子命令：非法 score/trace/evaluate_review（含 fac ui ux、ASCII 句点/斜线尾标点、中文标点/中文引号、反斜杠续行、引号包裹）退 2 并列出 validate-trace 等合法子命令；5 个合法子命令/-h/--help/<子命令>/中文标点后合法子命令/路径续写/中文散文/地盘头部单行多文件与跨行/引号包裹合法子命令与路径均退 0；标准不做小节「## 不做、不许碰、改一处要同步的」与「## 不做什么」内提及禁用命令放行、围栏内「## 不做」、4 空格缩进「    ## 不做」、「## 不做」后跟一级标题复位与正文/判据同样命令仍拦；第 4 轮 F1/F2/F3 中文标点与中文引号脱壳、POSIX 无缝续行与 CommonMark 围栏开闭正反样本全过；撤掉校验段、去掉尾标点剥离、改回旧不做标题判定、撤掉围栏/缩进/标题级别复位/续行合并/引号脱壳/中文标点脱壳/POSIX 续行/CommonMark 围栏开闭任一修复均必红（负向核对）" $nux_bad

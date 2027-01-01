@@ -1106,6 +1106,9 @@ for tok in territory_tokens():
             sc_secs.append(tok)
 if sc_secs:
     warns.append("地盘点名了自检节脚本 %s：新增或扩写自检节先实测耗时，再同步校准 scripts/selfcheck/common.sh 分片表估时，免得验收 A1 按偏低估时留预算、整节跑到超时" % "、".join(sc_secs[:4]))
+# 改自检脚本地盘的回归提醒：当地盘列出 scripts/selfcheck/<节>.sh 且判据未通过 git diff 核查该文件是否真有新增用例时，只提醒不误杀
+if sc_secs and "git diff" not in crit_body:
+    warns.append("brief-check 提醒：地盘点名了自检节脚本 %s，判据里未见 git diff 核查该文件新增用例，防仅跑既有自检蒙混交卷" % "、".join(sc_secs[:4]))
 # 新92：拆活硬闸行数上限以 scripts/flow.py 的 DEFAULT_SPLIT_MAX_LINES 为准；正文写旧值（常见 ≤800 行/800 行上限）提醒对照真实常量
 split_max = 600
 try:
@@ -1215,6 +1218,102 @@ for rel, cname, envname, real in const_loaded:
                     mms = list(const_val_re.finditer(seg_before))
                     if mms and int(mms[-1].group(1)) != real:
                         warns.append("%s 默认值写成 %s，但源码实值为 %d" % (name, mms[-1].group(1), real))
+# ux.py 子命令实证拦截：任务书正文/判据里出现 scripts/ui/ux.py <子命令> 或 fac ui ux <子命令>，
+# 子命令不是 -h/--help、占位符 <...>、路径续写、中文散文或引号包裹时，按 shell 词法脱壳后必须是 ux.py 真实子命令集里的一员，否则硬拦退 2 并列出合法子命令。
+# F1/F2/F3 边界：仅识别围栏外 0–3 空格缩进的 Markdown 标题，不做区按标题级别持续到同级或更高级标题；
+# 围栏开闭按 CommonMark §4.5：反引号围栏的 info string 不得含反引号，闭围栏须同字符、不短于开围栏且后续仅空白；
+# 非不做区行按 POSIX shell 语义无缝删除奇数个反斜杠 + 换行；调用前缀与子命令参数允许中英文引号/括号与反引号包裹，
+# 子命令 token 在首个非 ASCII 字符或分隔括号标点处截断，再剥 ASCII 引号/反引号与不含路径特征的尾标点。
+_ux_valid = set()
+_ux_path = os.path.join(root, "scripts", "ui", "ux.py")
+try:
+    _ux_src = open(_ux_path, encoding="utf-8", errors="replace").read()
+    for _m in re.finditer(r'add_parser\(\s*["\x27]([^"\x27]+)["\x27]', _ux_src):
+        _ux_valid.add(_m.group(1))
+except OSError:
+    pass
+if not _ux_valid:
+    _ux_valid = {"check", "digest", "validate-trace", "init-trace", "schema"}
+_ux_bad = []
+_ux_sub_re = re.compile(r'''(?:["'`“”‘’]?scripts/ui/ux\.py["'`“”‘’]?|["'`“”‘’]?fac["'`“”‘’]?[ \t]+["'`“”‘’]?ui["'`“”‘’]?[ \t]+["'`“”‘’]?ux["'`“”‘’]?)[ \t]+([^\s]+)''')
+_ux_head_re = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")
+_ux_fence_open_re = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_ux_fence_close_re = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+_ux_field_re = re.compile(r"^\s*(?:地盘|工作树|依赖)\s*[：:]")
+_ux_ascii_re = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+_ux_path_re = re.compile(r"\.[A-Za-z0-9_-]")
+def _ux_pathlike(_tok):
+    return "/" in _tok or bool(_ux_path_re.search(_tok))
+def _ux_strip_tail(_tok):
+    _m = re.match(r"^(.+?)([.,;:/!?]+)$", _tok)
+    if _m and not _ux_pathlike(_m.group(1)):
+        return _m.group(1)
+    return _tok
+def _ux_dequote(_tok):
+    _tok = _tok.lstrip(" \"'`“”‘’【「『《（([{")
+    _tok = re.split(r"[^\x20-\x7e]|[,;()\[\]{}]", _tok, maxsplit=1)[0]
+    _tok = re.sub(r"[\"'`]", "", _tok)
+    return _ux_strip_tail(_tok)
+_ux_skip_level = 0
+_ux_fence = None   # (围栏字符, 长度)；闭合需同字符且长度 >= 开围栏
+_ux_lines = text.splitlines()
+_ux_i = 0
+while _ux_i < len(_ux_lines):
+    _line = _ux_lines[_ux_i]
+    _ux_i += 1
+    if _ux_fence is None:
+        _open_m = _ux_fence_open_re.match(_line)
+        if _open_m:
+            _marker = _open_m.group(1)
+            if _marker[0] != "`" or "`" not in _open_m.group(2):
+                _ux_fence = (_marker[0], len(_marker))
+                continue
+    else:
+        _close_m = _ux_fence_close_re.match(_line)
+        if _close_m:
+            _marker = _close_m.group(1)
+            if _marker[0] == _ux_fence[0] and len(_marker) >= _ux_fence[1]:
+                _ux_fence = None
+                continue
+    _in_fence = _ux_fence is not None
+    if not _in_fence:
+        _head_m = _ux_head_re.match(_line)
+        if _head_m:
+            _lvl = len(_head_m.group(1))
+            _htext = _head_m.group(2)
+            if _htext.startswith("不做"):
+                _ux_skip_level = _lvl
+                continue
+            if _ux_skip_level and _lvl <= _ux_skip_level:
+                _ux_skip_level = 0
+            continue
+    if _ux_skip_level:
+        continue
+    if _ux_field_re.match(_line):
+        continue
+    _logical = _line
+    while True:
+        _nbs = len(_logical) - len(_logical.rstrip("\\"))
+        if _nbs % 2 != 1 or _ux_i >= len(_ux_lines):
+            break
+        _nxt = _ux_lines[_ux_i]
+        if _ux_fence_open_re.match(_nxt) or _ux_field_re.match(_nxt):
+            break
+        if not _in_fence and _ux_head_re.match(_nxt):
+            break
+        _logical = _logical[:-1] + _nxt
+        _ux_i += 1
+    for _m in _ux_sub_re.finditer(_logical):
+        _sub = _ux_dequote(_m.group(1))
+        if not _sub or _sub.startswith("-") or _sub.startswith("<"):
+            continue
+        if _ux_pathlike(_sub) or not _ux_ascii_re.match(_sub):
+            continue
+        if _sub not in _ux_valid and _sub not in _ux_bad:
+            _ux_bad.append(_sub)
+if _ux_bad:
+    errs.append("任务书里写了不存在的 scripts/ui/ux.py 子命令 %s：合法子命令为 %s" % ("、".join(_ux_bad), "、".join(sorted(_ux_valid))))
+
 for w in warns:
     print("brief-check 提醒：" + w, file=sys.stderr)
 if errs:

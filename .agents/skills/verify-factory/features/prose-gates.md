@@ -92,3 +92,10 @@ bash "$FACTORY_ROOT/scripts/verify-check.sh" "$FACTORY_ROOT/.agents/skills/verif
   - `if [ -n "$S" ]; then git diff; exit 1; fi` 里 `then` 分支的裸 `git diff` 照拦；先存进变量再 `echo "$S"`。
   - 白名单是词法级守卫，不是 shell/Python 运行时语义证明器：不分析 `assert True` 这类恒真断言，不分析 `printf 'git status'` 这类嵌套字面量——写进 `[测试]` 字面参数里的裸 `git status` 串会被当成目标命令拦下，造夹具时写进脚本或用变量拼。
 - 拦下指路：`git status` 改写为 `test -z "$(git status --short)"` 或 `python3 -c "... assert ..."`；`git diff --name-only`/`--stat` 改用能证明「仅限」的写法，如 `python3 -c "... assert set(files) <= {...}"`，或 `[ "$(git diff --name-only <sha>..HEAD | wc -l)" = 1 ] && git diff --name-only <sha>..HEAD | grep -qx <路径>`（单条 `| grep -qx` 只证含有、不证仅限）；只核有没有差异就加 `--exit-code`。
+
+## v0.18.0 同步（brief-check 已落地）
+
+- **新118 词法归一化与 Python AST 常量折叠**：`n118_lex_normalize` 还原引号拆词/空引号/空命令替换/反斜杠转义/变量间接/`echo|printf` 命令替换/参数缺省展开；`n118_py_fold_str` 静态折叠 Python 字符串常量拼接（`"g" + "it" → "git"`）。
+- **新97 多节求和硬拦**：单条判据串 ≥3 节，或 ≥2 节且估时和 >300s，硬拦退 2。
+- **新117 符号/常量缺省值核对**：`scripts/<rel>.py::<标识符>` 符号存在性核对；常量缺省值（`scripts/pump.py` `CI_WAIT_S`/`FAC_CI_WAIT_S`、`scripts/pump_rework.py` `DEFAULT_AUTO_REWORK`/`FAC_AUTO_REWORK`、`scripts/flow.py` `DEFAULT_SPLIT_MAX_LINES`/`FAC_SPLIT_MAX_LINES`、`DEFAULT_SPLIT_MAX_SCOPES`/`FAC_SPLIT_MAX_SCOPES`）缺省值与源码实值比对。
+- **ux.py 子命令实证硬拦**：任务书正文/判据里出现 `scripts/ui/ux.py <子命令>` 或 `fac ui ux <子命令>`，且子命令不是 `-h`/`--help` 或占位符 `<...>` 时，对照 `scripts/ui/ux.py` 真实子命令集（`check`、`digest`、`validate-trace`、`init-trace`、`schema`）；命中不存在的子命令（如历史误写的 `trace`/`score`/`evaluate_review`）直接报错退 2 并列出合法子命令。

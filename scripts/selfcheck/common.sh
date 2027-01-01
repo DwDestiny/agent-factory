@@ -269,8 +269,8 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "19	board.sh	40" \
     "20	start.sh	366" \
     "21	uipair.sh	3" \
-    "22	uimeasure.sh	18" \
-    "23	flow.sh	47" \
+    "22	uimeasure.sh	38" \
+    "23	flow.sh	185" \
     "24	engines.sh	8" \
     "25	uishots.sh	2" \
     "26	uiimg.sh	7" \
@@ -279,7 +279,7 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "29	cli_health.sh	86" \
     "30	wakehook.sh	87" \
     "31	gates_hard.sh	36" \
-    "32	projloop.sh	28" \
+    "32	projloop.sh	58" \
     "33	autocheck.sh	22" \
     "34	+places.sh eff_cache.sh	85" \
     "35	metrics.sh	2" \
