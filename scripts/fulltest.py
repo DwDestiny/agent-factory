@@ -933,27 +933,36 @@ LINE_BENIGN_RES = [
 # 换层收口：严格结构白名单。仅当整行括号前已有明确正向通过结论（过/通过/全过/PASS/OK/VERIFIED），
 # 且括号内按分隔符拆出的每个子项都严格匹配结构白名单、整段不含任何否定/失败残词时，才允许剥离括号段里的负向能力名词；
 # 任何子项多出 1 个白名单外的词（未能生效/没有生效/不生效/错误/异常/无效/缺失…），整段括号一字不剥，交否定检测拦截；
-# 能力名词前的领域名词前缀不得含否定/缺失/遗漏字或英文否定前缀，剔掉白名单能力短语后的残词也不得出现否定/缺失/遗漏字。
-UX269_NEG_DESC_RE = re.compile(
-    r"失败(?:不兜底(?:本机)?|保草稿|回退|回滚|重试|兜底|降级|恢复|保护|提示|报错|拦截|处理|告警)"
+# 能力名词前的领域名词前缀只认闭合中文领域名词白名单（零通配符、零英文前缀），不再用黑名单打地鼠。
+_UX269_DOMAIN_NOUN = (
+    r"(?:选址|提交|网络|接口|表单|审批|开关|登录|注册|鉴权|认证|权限|账户|账号|请求|调用|连接|通信|"
+    r"拉取|推送|同步|轮询|回调|上传|下载|导入|导出|加载|保存|写入|读取|解析|渲染|页面|弹窗|按钮|"
+    r"列表|输入|字段|参数|配置|文件|目录|数据库|缓存|队列|任务|进程|脚本|命令|订单|支付|账单|结算|"
+    r"库存|服务|节点|客户端|服务端|前端|后端|远端|远程|本地|本机|沙箱|构建|部署|发布|安装|启动|"
+    r"重启|合并|派工|调度)"
+)
+_UX269_CAP_NON_ERR = (
+    r"(?:失败(?:不兜底(?:本机)?|保草稿|回退|回滚|重试|兜底|降级|恢复|保护|提示|拦截|处理|告警)"
     r"|报错(?:提示|拦截|兜底|处理|校验)"
-    r"|错误(?:处理|提示|恢复|兜底|拦截|校验)")
+    r"|错误(?:处理|提示|恢复|兜底|拦截|校验))"
+)
+_UX269_CAP_SUFFIX = r"(?:校验|验证|测试|单测|实测|实拍|用例|路径|分支|逻辑|保护|机制|场景|功能|能力|流程)"
+_UX269_ITEM_LEAD = r"(?:(?:含|覆盖|包括|涵盖|实测|已测|已验|验证|测试|测)[ \t]*)?"
+UX269_NEG_DESC_RE = re.compile(_UX269_CAP_NON_ERR + r"|失败报错")
 PAREN_GROUP_RE = re.compile(r"（[^（）]*）|\([^()]*\)")
 PAREN_POS_BEFORE_RE = re.compile(
     r"(?<![\u4e00-\u9fff])(?:全过|过|通过)(?:了)?(?![\u4e00-\u9fff])"
-    r"|(?:核验通过|验证通过|检查通过)(?![\u4e00-\u9fff])"
+    r"|(?:核验通过|验证通过|检查通过|实跑通过)(?![\u4e00-\u9fff])"
     r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN,
     re.IGNORECASE)
+PAREN_POS_ADJ_RE = re.compile(r"(?:" + PAREN_POS_BEFORE_RE.pattern + r")[ \t]*$")
+CONTRAST_TAIL_RE = re.compile(r"^[ \t]*[，,；;]?[ \t]*(?:但|却|然而|可惜)")
 UX269_ITEM_SPLIT_RE = re.compile(r"[、，,；;/与和]")
 UX269_ITEM_WHITELIST_RE = re.compile(
-    r"^(?:含|覆盖|包括|验证|实测|测试|测)?\s*"
-    r"(?!(?:no|not|lack|miss(?:ing)?|without|skip(?:ped)?|fail(?:ed|ure)?|err(?:or)?s?)(?![A-Za-z]))"
-    r"(?:[^\s缺少无没未不非忘漏丢错坏否零跳拒禁()（）、，,；;/与和]{0,6})?"
-    r"(?:失败(?:不兜底(?:本机)?|保草稿|回退|回滚|重试|兜底|降级|恢复|保护|提示|报错|拦截|处理|告警)"
-    r"|报错(?:提示|拦截|兜底|处理|校验)"
-    r"|错误(?:处理|提示|恢复|兜底|拦截|校验))"
-    r"(?:本机|校验|验证|测试|用例|路径|分支|逻辑|保护|机制|场景|功能|能力)?$",
-    re.IGNORECASE)
+    _UX269_ITEM_LEAD + r"(?:" + _UX269_DOMAIN_NOUN + r"){0,2}" + _UX269_CAP_NON_ERR + _UX269_CAP_SUFFIX + r"?"
+    + r"|" + _UX269_ITEM_LEAD + r"失败报错" + _UX269_CAP_SUFFIX + r"?"
+    + r"|" + _UX269_ITEM_LEAD + r"(?:" + _UX269_DOMAIN_NOUN + r"){1,2}失败报错" + _UX269_CAP_SUFFIX
+)
 PAREN_REAL_FAIL_RE = re.compile(
     r"不(?!兜底)|[缺少无没未非忘漏丢错坏否零]|跳过|忽略|取消|无效|失效|异常|崩溃|超时"
     r"|失败$|报错$|错误$|不过|不通过|fail|error|rc=|exit",
@@ -961,14 +970,32 @@ PAREN_REAL_FAIL_RE = re.compile(
 UX269_EN_NEG_RE = re.compile(
     r"(?<![A-Za-z])(?:no|not|lack|miss(?:ing)?|without|skip(?:ped)?|fail(?:ed|ure)?|err(?:or)?s?)(?![A-Za-z])",
     re.IGNORECASE)
+ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+def _parens_clean_flat(line):
+    """整行括号成对闭合、全半角不混配、最大嵌套深度 ≤ 1；不合规整行不做括号剥离（封死嵌套/混配绕过）。"""
+    stack = []
+    for ch in line:
+        if ch in "（(":
+            if stack and stack[-1] != ch:
+                return False
+            stack.append(ch)
+            if len(stack) > 1:
+                return False
+        elif ch in "）)":
+            if not stack:
+                return False
+            open_ch = stack.pop()
+            if (open_ch == "（") != (ch == "）"):
+                return False
+    return not stack
 
 
 def _paren_all_whitelisted(content):
     """括号内每个子项都必须严格匹配结构白名单，且剔掉白名单能力短语后的残词不含否定/缺失/遗漏字或英文否定词；空段不算。"""
-    items = [x.strip() for x in UX269_ITEM_SPLIT_RE.split(content) if x.strip()]
-    if not items:
+    raw_items = [x.strip(" \t") for x in UX269_ITEM_SPLIT_RE.split(content)]
+    if not raw_items or any(not x for x in raw_items):
         return False
-    if not all(UX269_ITEM_WHITELIST_RE.match(item) for item in items):
+    if not all(UX269_ITEM_WHITELIST_RE.fullmatch(item) for item in raw_items):
         return False
     residue = UX269_NEG_DESC_RE.sub("", content)
     if PAREN_REAL_FAIL_RE.search(residue) or UX269_EN_NEG_RE.search(residue):
@@ -977,23 +1004,54 @@ def _paren_all_whitelisted(content):
 
 
 def _strip_issue269_paren_desc(line):
-    """仅在明确正向结论之后的括号说明段里剥掉 Issue #269 负向用例功能描述短语；
-    括号内每个子项都必须严格匹配结构白名单，任一子项多出白名单外的词或整段含否定/失败残词时，整段一字不剥。"""
-    def repl(m):
+    """仅在明确正向结论紧贴的括号说明段里剥掉 Issue #269 负向用例功能描述短语；
+    整行括号必须平铺闭合，从首个紧贴正向结论的括号起后续每对括号只许用分隔符隔开且全部通过结构白名单，
+    右括号后残余文本须以合法标点开头且不是转折尾巴；任一条件不满足整行一字不剥。"""
+    if not _parens_clean_flat(line):
+        return line
+    matches = list(PAREN_GROUP_RE.finditer(line))
+    if not matches:
+        return line
+    first = None
+    for i, m in enumerate(matches):
+        if PAREN_POS_ADJ_RE.search(line[:m.start()]):
+            first = i
+            break
+    if first is None:
+        return line
+    prev_end = matches[first].end()
+    for j in range(first, len(matches)):
+        m = matches[j]
+        if j > first:
+            gap = line[prev_end:m.start()]
+            if not re.fullmatch(r"[ \t、，,；;]*", gap):
+                return line
+        if not _paren_all_whitelisted(m.group(0)[1:-1]):
+            return line
+        prev_end = m.end()
+    tail = line[prev_end:]
+    if tail:
+        if not re.match(r"^[ \t，,。；;+＋:：]", tail):
+            return line
+        if CONTRAST_TAIL_RE.match(tail):
+            return line
+    out = line[:matches[first].start()]
+    for j in range(first, len(matches)):
+        m = matches[j]
+        if j > first:
+            out += line[matches[j - 1].end():m.start()]
         content = m.group(0)
-        if not PAREN_POS_BEFORE_RE.search(line[:m.start()]):
-            return content
-        if not _paren_all_whitelisted(content[1:-1]):
-            return content
-        return UX269_NEG_DESC_RE.sub("", content)
-    return PAREN_GROUP_RE.sub(repl, line)
+        out += content[0] + UX269_NEG_DESC_RE.sub("", content[1:-1]) + content[-1]
+    out += line[matches[-1].end():]
+    return out
 
 
 def _clean_line_for_verdict(line):
-    """line_proves_pass 的待判副本：先剥掉终端颜色转义（绿色 rc=0 这类被 ESC 序列包着的记录，不剥会把 rc=0 拆散），
-    再按 Issue #269 规则剥括号里的负向用例功能描述短语，最后剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
-    line = ANSI_RE.sub("", line)
+    """line_proves_pass 的待判副本：先剥终端颜色转义与 BOM，再按 Issue #269 规则剥括号里的负向用例功能描述短语，
+    然后去掉零宽字符（在未去零宽的原文上先做剥离，使（\u200b失败提示）拒剥），最后剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
+    line = ANSI_RE.sub("", line).lstrip("\ufeff")
     line = _strip_issue269_paren_desc(line)
+    line = ZERO_WIDTH_RE.sub("", line)
     for pat in LINE_BENIGN_RES:
         line = pat.sub("", line)
     return line
