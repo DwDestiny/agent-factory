@@ -1010,6 +1010,9 @@ FT269_POS=(
   'cli_exec：过，报错提示清楚'
   'cli_exec：过，报错提示清楚，退出 0'
   'cli_exec：过（含失败提示），退出 0'
+  # 返工第 8 轮 F1：组合否定语法防误伤正例
+  'cli_exec：过，没出错 rc=0'
+  'cli_exec：过，无异常 rc=0'
 )
 FT269_NEG=(
   'cli_exec：过，失败提示缺失'
@@ -1072,6 +1075,19 @@ FT269_NEG=(
   'cli_exec：过 + 错误处理清楚，还有问题'
   'cli_exec：过，报错提示清楚，待确认'
   'cli_exec：过 + 审批失败回滚已实拍，待确认'
+  # 返工第 8 轮 F1：组合否定语法典型负例
+  'cli_exec：过，出错了'
+  'cli_exec：过，没效果'
+  'cli_exec：过，不起效'
+  'cli_exec：过，tests not run'
+  'cli_exec：过，not executed'
+  'cli_exec：过，never ran'
+  'cli_exec：过，no effect'
+  'cli_exec：过，无响应'
+  'cli_exec：过，打不开'
+  'cli_exec：过，走不通'
+  'cli_exec：过，不达标'
+  'cli_exec：过，出问题了'
 )
 python3 - "$H" "${FT269_POS[@]}" -- "${FT269_NEG[@]}" <<'PY269'
 import sys
