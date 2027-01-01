@@ -980,6 +980,53 @@ def _numeric_dim_scores(dims):
     return out
 
 
+def _is_finite_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _ux_dims_scores(dims):
+    """校验 dimensions：每维 score/max 均为有限非布尔数值且 0 <= score <= max；不合法返回 []。"""
+    if not isinstance(dims, dict) or not dims:
+        return []
+    out = []
+    for item in dims.values():
+        if not isinstance(item, dict):
+            return []
+        score = item.get("score")
+        max_score = item.get("max")
+        if not _is_finite_num(score) or not _is_finite_num(max_score):
+            return []
+        if max_score < 0 or score < 0 or score > max_score:
+            return []
+        out.append(score)
+    return out
+
+
+_UX_STRUCT_RE = re.compile(
+    r"(读取/解析 review 失败|review 必须是 JSON 对象|v 必须为 1|stage 必须|stage 参数|"
+    r"dimensions 必须是对象|缺少维度|必须是对象|的 max 必须为|的 score 必须是数值|的 score 超出范围|"
+    r"必须是列表|未知 veto 码|severity 非法或缺失|缺少必答题|goal-trace:|目标未检查|trace_path 不存在|"
+    r"target_digest 必须|head_sha 必须|round 必须)"
+)
+
+
+def _ux_eval_struct_bad(r):
+    if not isinstance(r, dict):
+        return True
+    for reason in (r.get("reasons") or []):
+        if _UX_STRUCT_RE.search(str(reason)):
+            return True
+    return False
+
+
+def _strictly_inside_root(root_real, path):
+    try:
+        real = os.path.realpath(path)
+        return real != root_real and os.path.commonpath([root_real, real]) == root_real
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def _product_score_from_review(evdir, root, ux):
     """从 fulltest.tsv 证据目录里的 ux-review.json 安全读取成品分（8/11 列旧记录回退）。"""
     ev = str(evdir or "").strip()
@@ -993,6 +1040,12 @@ def _product_score_from_review(evdir, root, ux):
     data = _read_json_object(review_path)
     if data is None:
         return ""
+    raw_vals = _ux_dims_scores(data.get("dimensions"))
+    if not raw_vals or sum(raw_vals) < 0 or sum(raw_vals) > 100:
+        return ""
+    raw_total = data.get("total_score")
+    if _is_finite_num(raw_total) and (raw_total < 0 or raw_total > 100):
+        return ""
     score = None
     if ux is not None:
         try:
@@ -1000,23 +1053,27 @@ def _product_score_from_review(evdir, root, ux):
                                    respect_bypass=False)
         except Exception:
             r = None
-        if isinstance(r, dict) and _numeric_dim_scores(r.get("dimensions")):
-            score = r.get("total_score")
-    if not (isinstance(score, (int, float)) and not isinstance(score, bool)):
-        vals = _numeric_dim_scores(data.get("dimensions"))
-        if vals:
+        if isinstance(r, dict):
+            if _ux_eval_struct_bad(r):
+                return ""
+            vals = _ux_dims_scores(r.get("dimensions"))
+            sc = r.get("total_score")
+            if vals and _is_finite_num(sc) and 0 <= sc <= 100:
+                score = sc
+    if not _is_finite_num(score):
+        vals = _ux_dims_scores(data.get("dimensions"))
+        if vals and 0 <= sum(vals) <= 100:
             score = sum(vals)
         else:
-            raw = data.get("total_score")
-            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-                score = raw
-    if not (isinstance(score, (int, float)) and not isinstance(score, bool)):
+            return ""
+    if not _is_finite_num(score) or score < 0 or score > 100:
         return ""
     return str(score)
 
 
 def _ux_summary(root):
-    """只读汇总项目体验分：设计期 ux-review.json 分数 + fulltest.tsv 第 12 列成品分（旧记录回退证据目录）。"""
+    """只读汇总项目体验分：设计期 ux-review.json 分数 + fulltest.tsv 第 12 列成品分（旧记录回退证据目录）。
+    设计目录/模块目录是软链或越界、维度分/总分越界/结构非法的一律记 design_invalid，绝不拉偏均分。"""
     out = {
         "design_modules": 0,
         "design_passed": 0,
@@ -1026,7 +1083,12 @@ def _ux_summary(root):
         "product_score": "",
         "product_verdict": "",
     }
+    try:
+        root_real = os.path.realpath(os.fspath(root))
+    except (TypeError, ValueError, OSError):
+        root_real = os.path.realpath(str(root))
     design = os.path.join(root, ".factory", "design")
+    design_bad = os.path.islink(design) or not _strictly_inside_root(root_real, design)
     try:
         modules = sorted(name for name in os.listdir(design)
                          if not name.startswith(".") and os.path.isdir(os.path.join(design, name)))
@@ -1036,9 +1098,12 @@ def _ux_summary(root):
     ux = _ux_module()
     scores = []
     passed = 0
-    invalid = 0
+    invalid = 1 if (design_bad and not modules) else 0
     for name in modules:
         mod_dir = os.path.join(design, name)
+        if design_bad or os.path.islink(mod_dir) or not _strictly_inside_root(root_real, mod_dir):
+            invalid += 1
+            continue
         review_path = os.path.join(mod_dir, "ux-review.json")
         trace_path = os.path.join(mod_dir, "goal-trace.json")
         if not os.path.isfile(review_path):
@@ -1047,35 +1112,53 @@ def _ux_summary(root):
         if data is None:
             invalid += 1
             continue
-        r = None
-        try:
-            if ux is not None:
-                r = ux.evaluate_review(review_path=review_path, root=root, stage="design",
-                                       mod_dir=mod_dir, trace_path=trace_path,
-                                       respect_bypass=False)
-        except Exception:
-            r = None
-        if not isinstance(r, dict):
-            vals = _numeric_dim_scores(data.get("dimensions"))
-            if vals:
-                scores.append(sum(vals))
-            else:
-                invalid += 1
-            continue
-        vals = _numeric_dim_scores(r.get("dimensions"))
-        if not vals:
+        raw_vals = _ux_dims_scores(data.get("dimensions"))
+        raw_total = data.get("total_score")
+        if not raw_vals or sum(raw_vals) < 0 or sum(raw_vals) > 100:
             invalid += 1
             continue
+        if _is_finite_num(raw_total) and (raw_total < 0 or raw_total > 100):
+            invalid += 1
+            continue
+        if ux is None:
+            score = sum(raw_vals)
+            if score < 0 or score > 100:
+                invalid += 1
+                continue
+            scores.append(score)
+            continue
+        expected = getattr(ux, "UI_DIMENSIONS", None)
+        dims = data.get("dimensions")
+        if isinstance(expected, dict) and expected:
+            if not isinstance(dims, dict) or set(dims.keys()) != set(expected.keys()):
+                invalid += 1
+                continue
+            if any((not isinstance(dims.get(k), dict)) or dims[k].get("max") != w
+                   for k, w in expected.items()):
+                invalid += 1
+                continue
+        r = None
+        try:
+            r = ux.evaluate_review(review_path=review_path, root=root, stage="design",
+                                   mod_dir=mod_dir, trace_path=trace_path,
+                                   respect_bypass=False)
+        except Exception:
+            r = None
+        if not isinstance(r, dict) or _ux_eval_struct_bad(r):
+            invalid += 1
+            continue
+        r_vals = _ux_dims_scores(r.get("dimensions"))
         score = r.get("total_score")
-        if isinstance(score, bool) or not isinstance(score, (int, float)):
-            score = sum(vals)
+        if not r_vals or not _is_finite_num(score) or score < 0 or score > 100:
+            invalid += 1
+            continue
         scores.append(score)
         if r.get("ok"):
             passed += 1
     out["design_scores"] = scores
     out["design_passed"] = passed
     out["design_invalid"] = invalid
-    sc = [s for s in scores if isinstance(s, (int, float)) and not isinstance(s, bool)]
+    sc = [s for s in scores if _is_finite_num(s)]
     out["design_avg_score"] = (sum(sc) / len(sc)) if sc else None
 
     # fulltest.tsv 末尾非空行
@@ -1096,7 +1179,6 @@ def _ux_summary(root):
         if out["product_score"] and len(cols) >= 5:
             out["product_verdict"] = str(cols[4]).strip()
     return out
-
 
 def project_snapshot(root, t0, t1, now, tz="local", ver=""):
     """一个项目的窗口快照：只读账本，不改文件。"""
@@ -2012,6 +2094,43 @@ def _table(headers, rows, width=120):
     return "\n".join(lines)
 
 
+def _ux_field(obj):
+    if not isinstance(obj, dict):
+        return {}
+    for key in ("quality", "quality_loop"):
+        blk = obj.get(key)
+        if isinstance(blk, dict) and isinstance(blk.get("ux"), dict):
+            ux = blk.get("ux") or {}
+            if ux:
+                return ux
+    return {}
+
+
+def _ux_text_line(ux):
+    if not isinstance(ux, dict) or not ux:
+        return ""
+    try:
+        dm = int(ux.get("design_modules") or 0)
+        dp = int(ux.get("design_passed") or 0)
+        di = int(ux.get("design_invalid") or 0)
+    except (TypeError, ValueError):
+        dm = dp = di = 0
+    prod = str(ux.get("product_score") or "").strip()
+    if dm <= 0 and not prod:
+        return ""
+    avg = ux.get("design_avg_score")
+    avg_txt = ("%.1f" % float(avg)) if _is_finite_num(avg) else "—"
+    verdict = str(ux.get("product_verdict") or "").strip()
+    line = "体验分：设计均分 {}，设计通过 {}/{}，异常 {} 个".format(avg_txt, dp, dm, di)
+    if prod:
+        line += "；成品体验分 {}".format(prod)
+        if verdict:
+            line += "（{}）".format(verdict)
+    elif verdict:
+        line += "；成品结论 {}".format(verdict)
+    return line
+
+
 def render_text(rep):
     ov = rep.get("overview") or {}
     sc = rep.get("scope") or {}
@@ -2050,6 +2169,9 @@ def render_text(rep):
     else:
         lines.append("这一段还没有收工记录。")
     lines.append(_diff_size_text(rep.get("diff_size")))
+    ux_line = _ux_text_line(_ux_field(rep))
+    if ux_line:
+        lines.append(ux_line)
     for r in rep.get("reminders") or []:
         lines.append("提醒：{}".format(clean(str(r))))
     cmp_blk = rep.get("compare")
@@ -2097,10 +2219,17 @@ def render_text(rep):
     return "\n".join(lines)
 
 
+def _md_esc(value):
+    if value is None:
+        return "—"
+    return (clean(str(value)).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;"))
+
+
 def _md_cell(value):
     if value is None:
         return "—"
-    return clean(str(value)).replace("|", "／")
+    return _md_esc(value).replace("|", "／")
 
 
 def _md_sec(value):
@@ -2123,16 +2252,16 @@ def render_markdown(snap):
     scope_txt = "版本 {}".format(sc.get("ver")) if mode == "ver" else "最近 {:g} 天".format(days)
     if mode == "period":
         scope_txt = "周期复盘（{:g} 天）".format(days)
-    names = "、".join(snap.get("project_names") or []) or "（没有项目）"
+    names = _md_esc("、".join(snap.get("project_names") or []) or "（没有项目）")
     fp = ov.get("first_pass") or {}
     wall = ov.get("wall") or {}
     ho = ov.get("handoff") or {}
     waste = ov.get("waste_wall_s") or {}
     out = []
-    out.append("# 工厂复盘报告（{} · 时区 {}）".format(scope_txt, tz))
+    out.append("# 工厂复盘报告（{} · 时区 {}）".format(_md_esc(scope_txt), _md_esc(tz)))
     out.append("")
     out.append("> 时间范围：{} ～ {} ｜ 时区：{} ｜ 项目：{}".format(
-        snap.get("from") or "—", snap.get("to") or "—", tz, names))
+        _md_esc(snap.get("from") or "—"), _md_esc(snap.get("to") or "—"), _md_esc(tz), names))
     out.append("")
     out.append("## 结论摘要")
     out.append("")
@@ -2144,10 +2273,13 @@ def render_markdown(snap):
         "—（暂无有效样本）" if not fp.get("n") else
         "{}%（{}/{}）".format(fp.get("pct"), fp.get("passed"), fp.get("n"))))
     if isinstance(snap.get("compare"), dict):
-        out.append("- 对比结论：{}".format(clean(str(snap["compare"].get("verdict") or "—"))))
+        out.append("- 对比结论：{}".format(_md_esc(snap["compare"].get("verdict") or "—")))
     out.append("- " + _diff_size_text(snap.get("diff_size")))
     for r in snap.get("reminders") or []:
-        out.append("- 复盘提醒：{}".format(clean(str(r))))
+        out.append("- 复盘提醒：{}".format(_md_esc(r)))
+    ux_line = _ux_text_line(_ux_field(snap))
+    if ux_line:
+        out.append("- {}".format(_md_esc(ux_line)))
     out.append("")
     out.append("| 指标 | 数值 |")
     out.append("|---|---|")
@@ -2172,7 +2304,7 @@ def render_markdown(snap):
     out.append("")
     delta = snap.get("delta") or {}
     if delta.get("baseline_label"):
-        out.append("### 上期对比（{}）".format(clean(str(delta.get("baseline_label")))))
+        out.append("### 上期对比（{}）".format(_md_esc(delta.get("baseline_label"))))
         out.append("")
         out.append("- 合并：{}；一次通过率：{} 个百分点；单件中位耗时：{} 秒；失败浪费占比：{} 个百分点；缓存命中率：{} 个百分点".format(
             _md_cell(delta.get("merged")), _md_cell(delta.get("first_pass_pct")),
@@ -2183,11 +2315,11 @@ def render_markdown(snap):
     if isinstance(cmp_blk, dict):
         out.append("## 对比结论")
         out.append("")
-        out.append("- 对比结论：{}".format(clean(str(cmp_blk.get("verdict") or "—"))))
-        out.append("- 基线：{}；目标：{}".format(clean(str(cmp_blk.get("baseline_label") or "—")),
-                                             clean(str(cmp_blk.get("target_label") or "—"))))
+        out.append("- 对比结论：{}".format(_md_esc(cmp_blk.get("verdict") or "—")))
+        out.append("- 基线：{}；目标：{}".format(_md_esc(cmp_blk.get("baseline_label") or "—"),
+                                             _md_esc(cmp_blk.get("target_label") or "—")))
         for reason in cmp_blk.get("reasons") or []:
-            out.append("  - {}".format(clean(str(reason))))
+            out.append("  - {}".format(_md_esc(reason)))
         out.append("")
         out.append("| 指标 | 基线 | 目标 | 变化 |")
         out.append("|---|---|---|---|")
@@ -2205,7 +2337,7 @@ def render_markdown(snap):
     by_kind = waste.get("by_kind") or {}
     if by_kind:
         out.append("- 失败浪费工时（秒）：" + "、".join(
-            "{} {}".format(clean(str(k)), by_kind.get(k, 0)) for k in FAIL_KINDS))
+            "{} {}".format(_md_esc(k), by_kind.get(k, 0)) for k in FAIL_KINDS))
     out.append("")
     out.append("## 工人效能矩阵")
     out.append("")
@@ -2258,16 +2390,16 @@ def render_markdown(snap):
     if top:
         out.append("- 返工热点 Top {}：{}".format(
             len(top), "；".join("{} / {}（{} 轮，{}）".format(
-                clean(str(x.get("project"))), clean(str(x.get("branch"))), x.get("rounds"),
-                clean(str(x.get("author_engine") or "—"))) for x in top)))
+                _md_esc(x.get("project")), _md_esc(x.get("branch")), x.get("rounds"),
+                _md_esc(x.get("author_engine") or "—")) for x in top)))
     else:
         out.append("- 返工热点：无")
     bg = ql.get("blocked_by_gate") or []
     if bg:
-        out.append("- 拦闸按闸名：" + "、".join("{} {}".format(clean(str(x.get("gate"))), x.get("count")) for x in bg))
+        out.append("- 拦闸按闸名：" + "、".join("{} {}".format(_md_esc(x.get("gate")), x.get("count")) for x in bg))
     byg = ql.get("bypass_by_gate") or []
     if byg:
-        out.append("- 真绕闸按闸名：" + "、".join("{} {}".format(clean(str(x.get("gate"))), x.get("count")) for x in byg))
+        out.append("- 真绕闸按闸名：" + "、".join("{} {}".format(_md_esc(x.get("gate")), x.get("count")) for x in byg))
     out.append("- 待拔根：{} 条".format(_md_cell(ql.get("weeds_open", 0))))
     grades = ql.get("grades") or {}
     out.append("- 过程打分：" + "、".join(
@@ -2287,7 +2419,7 @@ def render_markdown(snap):
     out.append("- 增量 CI / 验收：CI {}/{} 趟增量，验收 {}/{} 次增量，估算省时 {} 秒；全量兜底漏检 {} 次（{}%）；熔断器开：{}".format(
         incr.get("ci_incr", 0), incr.get("ci_total", 0), incr.get("accept_incr", 0), incr.get("accept_total", 0),
         _md_cell(incr.get("ci_saved_s", 0)), incr.get("escaped_n", 0), _md_cell(incr.get("escaped_pct", 0)),
-        "、".join(clean(str(x)) for x in (incr.get("breakers_open") or [])) or "无"))
+        "、".join(_md_esc(x) for x in (incr.get("breakers_open") or [])) or "无"))
     out.append("")
     return "\n".join(out)
 

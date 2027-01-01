@@ -2293,6 +2293,26 @@ write_product(os.path.join(r_fb11, ev11_rel), S93)
 write_tsv(r_fb11, ["2027-01-01T00:00:00Z", "v1", "abc1234", "eng", "INCONCLUSIVE",
                    "能通=过;能用=过;好用=过;好看=过", "acct", ev11_rel, "L3", "chains", "{}"])
 
+r_over = mkroot("overscore")
+write_design(r_over, "good", S90)
+mod_over = os.path.join(r_over, ".factory", "design", "over")
+os.makedirs(mod_over, exist_ok=True)
+with open(os.path.join(mod_over, "tokens.json"), "w", encoding="utf-8") as f:
+    f.write('{"color":"ok"}\n')
+write_trace(mod_over, "over")
+dg_over = ux.compute_design_digest(mod_dir=mod_over)
+over_scores = dict(S92)
+over_scores["D1_goal"] = 999
+with open(os.path.join(mod_over, "ux-review.json"), "w", encoding="utf-8") as f:
+    json.dump(review_obj(over_scores, "design", target_digest=dg_over["digest"]), f, ensure_ascii=False)
+
+r_link = mkroot("symlink")
+write_design(r_link, "good", S90)
+r_outside = mkroot("outside")
+write_design(r_outside, "ext", S92)
+os.symlink(os.path.join(r_outside, ".factory", "design", "ext"),
+           os.path.join(r_link, ".factory", "design", "link"))
+
 t0, t1 = now - 7 * 86400.0, now + 1.0
 
 def ux_of(root):
@@ -2321,6 +2341,13 @@ assert u_fb8["product_score"] == "91" and u_fb8["product_verdict"] == "VERIFIED"
 u_fb11 = ux_of(r_fb11)
 assert u_fb11["product_score"] == "93" and u_fb11["product_verdict"] == "INCONCLUSIVE", u_fb11
 
+u_over = ux_of(r_over)
+assert u_over["design_modules"] == 2 and u_over["design_passed"] == 1 and u_over["design_invalid"] == 1, u_over
+assert u_over["design_scores"] == [90] and u_over["design_avg_score"] == 90, u_over
+u_link = ux_of(r_link)
+assert u_link["design_modules"] == 2 and u_link["design_passed"] == 1 and u_link["design_invalid"] == 1, u_link
+assert u_link["design_scores"] == [90] and u_link["design_avg_score"] == 90, u_link
+
 roots = sorted([r_none, r_valid, r_bad, r_mixed, r_fb8, r_fb11],
                key=lambda r: (os.path.basename(os.path.normpath(r)), r))
 core = report._analyze_core(roots, now, t0, t1)
@@ -2333,6 +2360,32 @@ assert snap_all["quality"]["ux"] == uxa, (snap_all["quality"]["ux"], uxa)
 
 # 服务端 qualityHtml 对应函数 _quality：有数据展示、XSS 转义、无数据零输出
 snap = report.snapshot([r_valid], now=now, days=7.0)
+snap_ux = copy.deepcopy(snap)
+snap_ux["quality"]["ux"] = {"design_modules": 2, "design_passed": 1, "design_invalid": 1,
+                            "design_avg_score": 91.5, "product_score": "88.5", "product_verdict": "VERIFIED"}
+txt_ux = report.render_text(snap_ux)
+md_ux = report.render_markdown(snap_ux)
+for line in (txt_ux, md_ux):
+    assert "体验分：" in line and "91.5" in line and "1/2" in line and "异常 1" in line and "88.5" in line and "VERIFIED" in line, line[:1200]
+snap_ql = copy.deepcopy(snap)
+snap_ql["quality"] = {"ux": {}}
+snap_ql["quality_loop"]["ux"] = {"design_modules": 1, "design_passed": 1, "design_invalid": 0,
+                                 "design_avg_score": 88.0, "product_score": "", "product_verdict": ""}
+assert "体验分：" in report.render_text(snap_ql) and "88.0" in report.render_markdown(snap_ql)
+assert report._md_cell("a&b<c>d|e") == "a&amp;b&lt;c&gt;d／e"
+xss_md = "<img src=x onerror=1>"
+snap_md_xss = copy.deepcopy(snap)
+snap_md_xss["project_names"] = [xss_md]
+snap_md_xss["projects"] = [{"project": xss_md}]
+snap_md_xss["reminders"] = [xss_md]
+snap_md_xss["compare"] = {"verdict": xss_md, "baseline_label": xss_md, "target_label": xss_md,
+                          "reasons": [xss_md],
+                          "metrics": [{"label": xss_md, "baseline": xss_md, "target": xss_md, "delta": xss_md}]}
+snap_md_xss["quality_loop"]["top_rework"] = [{"project": xss_md, "branch": xss_md, "rounds": 1, "author_engine": xss_md}]
+snap_md_xss["quality_loop"]["blocked_by_gate"] = [{"gate": xss_md, "count": 1}]
+snap_md_xss["delta"] = {"baseline_label": xss_md}
+md_xss = report.render_markdown(snap_md_xss)
+assert xss_md not in md_xss and "<img" not in md_xss and "&lt;img src=x onerror=1&gt;" in md_xss, md_xss[:1500]
 live = {"now": now, "summary": {"running": 0, "waiting": 0, "done24": 0, "merged24": 0},
         "alerts": [], "machines": [], "pending_issues": 0, "running": [], "waiting": [],
         "disp_alive": True}
@@ -2402,4 +2455,4 @@ else
 fi
 [ "$r_uxfix" = 0 ] && [ "$r_n1" = 0 ] && [ "$r_n2" = 0 ] && [ "$r_uxjs" = 0 ]; r_ux1=$?
 [ "$r_ux1" = 0 ] || { echo "--ux1 failed: fix=$r_uxfix n1=$r_n1 n2=$r_n2 js=$r_uxjs--"; cat "$UXB/ux-xss.err" "$UXB/ux-none.err" 2>/dev/null; }
-ok "体验分 report/board 正反回归：有效设计审查计均分、坏 JSON 记 design_invalid 不拉低为 0.0、无数据 0/None；12 列 fulltest.tsv 与 8/11 列 evidence_dir/ux-review.json 回退都能出成品分；board_ui 服务端与 JS qualityHtml 均展示且 esc 转义 XSS、无数据零噪音（负向：漏渲染、漏转义或坏 JSON 拉低均分就红）" "$r_ux1"
+ok "体验分 report/board 正反回归：有效设计审查计均分、坏 JSON/999 越界分/软链设计模块记 design_invalid 不拉低均分、无数据 0/None；12 列 fulltest.tsv 与 8/11 列 evidence_dir/ux-review.json 回退都能出成品分；render_text/render_markdown 露出体验分、Markdown 项目名与标题转义 XSS；board_ui 服务端与 JS qualityHtml 均展示且 esc 转义 XSS、无数据零噪音（负向：漏渲染、漏转义或坏 JSON 拉低均分就红）" "$r_ux1"

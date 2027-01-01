@@ -2477,9 +2477,10 @@ terr_want='{"dir": {"./.factory/x.md": true, ".agents/skills/verify-factory/SKIL
 ok "点目录地盘：.factory/、.agents/ 下的点路径按原地盘放行（护栏②照样自动返工），不在原地盘的 .github/…、scripts/other.py 照拦且只点名真越界的；不带点的、仓外的、.bak 不算，普通路径判法不变 $a$b" $(( a | b ))
 
 # 59. 返工提交数闸与生产自动推导正反向：
-#     check_rework_commits：required_items=3 时 1 个提交、2 个提交、2 真提交+1 个自动 WIP 提交都返回非空违规；3 个真提交返回空串；required_items=1 返回空串。
+#     check_rework_commits：required_items=3 时 1 个提交、2 个提交、2 真提交+1 个自动 WIP 提交都返回非空违规；3 个真提交返回空串；required_items=1 有 1 提交返回空串、0 提交返回非空。
 #     check_auto_rework 不传 required_items：rounds=1 + 真实 before_head + _tmp/factory/<job>/rework-1.md（含 3 条 ## 没过的问题）时，
 #       2 个真提交 ok=False 且原因含「提交数不足」（不含「禁删测试断言」误导语），补到 3 个真提交 ok=True；rounds=0 无 rework-*.md 旧场景照旧 ok=True。
+#     零提交返工（before_head == HEAD）：rounds=1 + required_items=0/1 与 rounds=0 + required_items=1 均被 check_auto_rework 拦截（提交数不足）。
 #     pump.write_rework 产出的返工草稿包含 form resolve 与分提交指引。
 #     （负向核对：check_rework_commits 写死 len(non_wip)<2，required_items=3 配 2 提交返回空串，红；
 #        check_auto_rework 不自动从 rework-1.md 推导，2 提交 ok=True，红；护栏④沿用旧文案带禁删测试断言，红；
@@ -2549,6 +2550,23 @@ try:
     ok0, why0 = pump_rework.check_auto_rework(root=root, thing="rwauto0", max_rounds=2, rounds=0,
                                               statuses=["FAIL"], findings=["局部单测失败"], audit=False)
     assert ok0, ("rounds=0 无 rework-*.md 旧场景应放行", ok0, why0)
+    # 零提交返工：before_head == HEAD，rounds=1 配 required_items=0/1 与 rounds=0 显式 required_items=1 均拦
+    wz = mk_wt("rwzero")
+    fdz = os.path.join(root, "_tmp", "factory", "rwzero"); os.makedirs(fdz, exist_ok=True)
+    open(os.path.join(fdz, "before_head"), "w", encoding="utf-8").write(base + "\n")
+    assert pump_rework.check_rework_commits(wt=wz, base_ref=base, required_items=1), "required_items=1 配 0 个提交应返回违规说明"
+    okz0, whyz0 = pump_rework.check_auto_rework(root=root, thing="rwzero", max_rounds=2, rounds=1,
+                                                statuses=["FAIL"], findings=["局部单测失败"],
+                                                required_items=0, audit=False)
+    assert not okz0 and "提交数不足" in whyz0, ("零提交 rounds=1 required_items=0 应拦截", okz0, whyz0)
+    okz1, whyz1 = pump_rework.check_auto_rework(root=root, thing="rwzero", max_rounds=2, rounds=1,
+                                                statuses=["FAIL"], findings=["局部单测失败"],
+                                                required_items=1, audit=False)
+    assert not okz1 and "提交数不足" in whyz1, ("零提交 rounds=1 required_items=1 应拦截", okz1, whyz1)
+    okz2, whyz2 = pump_rework.check_auto_rework(root=root, thing="rwzero", max_rounds=2, rounds=0,
+                                                statuses=["FAIL"], findings=["局部单测失败"],
+                                                required_items=1, audit=False)
+    assert not okz2 and "提交数不足" in whyz2, ("零提交 rounds=0 required_items=1 应拦截", okz2, whyz2)
     # pump.write_rework 两条指引
     rwroot = tempfile.mkdtemp(dir=os.path.abspath(T))
     try:
@@ -2570,4 +2588,4 @@ PYRWGATE
 )"; a=$?
 case "$rwgate_out" in *RWGATEOK*) b=0;; (*) b=1;; esac
 [ "$a$b" = 00 ] || { echo "--59 返工提交数闸与自动推导--"; printf '%s\n' "$rwgate_out" | tail -40; }
-ok "返工提交数闸：check_rework_commits 按 len(non_wip)<required_items 判定（1/2/2+WIP 违规、3 真提交放行、required_items=1 放行）；check_auto_rework 不传 required_items 时从 rounds=1 + 真实 before_head + rework-1.md 的 3 条「没过的问题」自动推导，2 提交拦下且报提交数不足（不误报禁删测试断言）、3 提交放行，rounds=0 旧场景照旧放行；write_rework 草稿含 form resolve 与分提交指引 $a$b" $(( a | b ))
+ok "返工提交数闸：check_rework_commits 按 len(non_wip)<required_items 判定（1/2/2+WIP 违规、3 真提交放行、required_items=1 有提交放行、零提交拦）；check_auto_rework 不传 required_items 时从 rounds=1 + 真实 before_head + rework-1.md 的 3 条「没过的问题」自动推导，2 提交拦下且报提交数不足（不误报禁删测试断言）、3 提交放行，rounds=1/显式 required_items=1 零提交一律拦，rounds=0 旧场景照旧放行；write_rework 草稿含 form resolve 与分提交指引 $a$b" $(( a | b ))

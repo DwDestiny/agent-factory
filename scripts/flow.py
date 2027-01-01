@@ -501,17 +501,23 @@ def _ui_file_hit(path):
     return False
 
 
+_UI_BACKEND_SCOPE_DIRS = tuple(d for d in _UI_TS_SKIP_DIRS if d != "hooks") + ("docs",)
+
+
 def _ui_broad_scope(raw):
     """宽目录/通配没匹配到文件（或没给 root）时的 fail-closed 判定：
-    明确纯后端后缀或纯后端前缀目录不算界面；其余宽目录/通配按界面算，杜绝宽通配绕闸。"""
-    p = re.sub(r"/+", "/", str(raw or "").replace("\\", "/").strip().lstrip("./").lower())
+    明确纯后端后缀、纯后端前缀目录或明确的非界面子目录（src/utils/** 等）不算界面；其余宽目录/通配按界面算，杜绝宽通配绕闸。"""
+    p = re.sub(r"/+", "/", str(raw or "").replace("\\", "/").strip().lstrip("./").lower()).rstrip("/")
     if not p:
         return False
-    base = p.rstrip("/").rsplit("/", 1)[-1]
+    base = p.rsplit("/", 1)[-1]
     if any(base.endswith(ext) for ext in _UI_PURE_BACKEND_EXTS):
         return False
-    first = p.rstrip("/").split("/", 1)[0]
-    if first in _UI_BACKEND_PREFIXES:
+    segs = [s for s in p.split("/") if s]
+    if segs and segs[0] in _UI_BACKEND_PREFIXES:
+        return False
+    dir_segs = [s for s in segs if not _has_glob(s)]
+    if dir_segs and dir_segs[-1] in _UI_BACKEND_SCOPE_DIRS:
         return False
     return True
 
@@ -586,9 +592,11 @@ def is_ui_territory(territory, root=None):
         return False
     is_scope, files = _ui_expand_scope(root, raw)
     if is_scope:
+        if _ui_broad_scope(raw):
+            return True
         if files:
             return any(_ui_file_hit(f) for f in files)
-        return _ui_broad_scope(raw)
+        return False
     if files:
         return any(_ui_file_hit(f) for f in files)
     p = raw.replace("\\", "/")
@@ -599,13 +607,19 @@ def is_ui_territory(territory, root=None):
 
 
 def _ux_need_words_from_text(text, placing):
-    """按 placing.need_line 同一口径从任务书正文取“需要：”词（placing.need_line 收文件路径，这里喂临时文件）。"""
+    """只认任务书头部（首行到第一个 # 标题行之前）的“需要：”词，交给 placing.need_line；
+    正文（第一个 # 标题行及之后）里夹带的 需要：无界面 不算。"""
+    head = []
+    for line in str(text or "").splitlines():
+        if re.match(r"^#", line):
+            break
+        head.append(line)
     path = ""
     try:
         import tempfile
         fd, path = tempfile.mkstemp(prefix="fac-need-", suffix=".md")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(str(text or ""))
+            f.write("\n".join(head))
         return list(placing.need_line(path) or [])
     except Exception:
         return None
@@ -631,8 +645,8 @@ def check_ux_design_ready(*, root, spec, env=None):
     def _flag_off(key, off_values):
         if env is not None:
             v = (env.get(key) or "").strip().lower()
-            if v in off_values:
-                return True
+            if v:
+                return v in off_values
         v = _flow_config_value(root, key).strip().lower()
         if v in off_values:
             return True

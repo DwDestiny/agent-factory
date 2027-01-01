@@ -1924,5 +1924,45 @@ QWGFAIL=$?
 [ "$QWOK" = 0 ] || { echo "--v016qwstop--"; echo "rc=$QWRC alive=$QWALIVE file=$QWFILE_GONE other=$QWOTHER_OK drop=$QWDROPPED json=$QWJSON_OK final=$QWFINAL noq=$QWFINAL_NOQ old=$QWOLDRC/$QWOLDALIVE/$QWOLDFILE_GONE/$QWOLDDROPPED/$QWOLDJSON_OK fn=$QWFNRC/$QWFNALIVE/$QWFNFILE_GONE dead=$QWDEADRC/$QWDEADFILE_GONE guard=$QWGFAIL"; cat "$T/qwout" "$T/qwfinal" "$T/qwoldout" "$T/qwfnout" "$T/qwdeadout" "$T/qwguardout" 2>/dev/null | tail -80; }
 ok "v016qwstop：fac stop 清理 quota-wait 睡眠进程与登记（8 列/旧 7 列/文件名兜底/死 PID 僵尸、--drop 标记落本轮 out 且泵 finalize 不回队、other 不误伤、guard_remove 失败进 warnings 非 0）" $QWOK
 
+# v018 T10：fac ciwait 等待键优先级 FAC_CI_MIN > FAC_CI_WAIT_S > FAC_CI_WAIT（正整数秒向上取整至少 1 分钟，0/非数字退回下一档），
+# 以及 places 项目配置名单收 FAC_CI_WAIT_S/FAC_CI_WAIT（负向：只认 FAC_CI_WAIT 或 key_class 归机器级就红）
+CWB="$T/ciwaitbin"; mkdir -p "$CWB"
+cat > "$CWB/sleep" <<'E'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CW_SLEEP_LOG"
+E
+cat > "$CWB/gh" <<'E'
+#!/usr/bin/env bash
+case "$*" in
+  "run list --branch "*) echo "4242 in_progress " ;;
+  *) echo "" ;;
+esac
+E
+chmod +x "$CWB/sleep" "$CWB/gh"
+cd "$T/r" || exit 2
+git worktree add -q -b "factory/ciwait-$$" _tmp/wt-ciwait HEAD
+ciwait_mins() { local tag="$1"; shift; : > "$T/cw_sleep_$tag.log"; ( cd "$T/r" && export PATH="$CWB:$PATH" FAC_FORGE=github CW_SLEEP_LOG="$T/cw_sleep_$tag.log"; env -u FAC_CI_MIN -u FAC_CI_WAIT_S -u FAC_CI_WAIT "$@" bash "$F" ci _tmp/wt-ciwait > "$T/cw_out_$tag" 2>&1 ); wc -l < "$T/cw_sleep_$tag.log" | tr -d ' '; }
+cw_a="$(ciwait_mins a FAC_CI_WAIT_S=61 FAC_CI_WAIT=5)"
+cw_b="$(ciwait_mins b FAC_CI_MIN=1 FAC_CI_WAIT_S=600 FAC_CI_WAIT=4)"
+cw_c="$(ciwait_mins c FAC_CI_WAIT_S=0 FAC_CI_WAIT=120)"
+cw_d="$(ciwait_mins d FAC_CI_WAIT_S=abc FAC_CI_WAIT=180)"
+cw_e="$(ciwait_mins e FAC_CI_MIN=0 FAC_CI_WAIT_S=120 FAC_CI_WAIT=1)"
+cw_key="$(python3 - "$H" <<'PYCW'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import places
+assert places.key_class("FAC_CI_WAIT_S") == "project", places.key_class("FAC_CI_WAIT_S")
+assert places.key_class("FAC_CI_WAIT") == "project", places.key_class("FAC_CI_WAIT")
+assert places.key_class("FAC_CI_MIN") == "project"
+print("CWKEYOK")
+PYCW
+)"
+git worktree remove --force _tmp/wt-ciwait 2>/dev/null || :
+git branch -qD "factory/ciwait-$$" 2>/dev/null || :
+cw_bad=0
+if [ "$cw_a" = 2 ] && [ "$cw_b" = 1 ] && [ "$cw_c" = 2 ] && [ "$cw_d" = 3 ] && [ "$cw_e" = 2 ] && has "$cw_key" "CWKEYOK"; then cw_bad=0; else cw_bad=1; fi
+[ "$cw_bad" = 0 ] || { echo "--v018 ciwait 优先级 a=$cw_a b=$cw_b c=$cw_c d=$cw_d e=$cw_e key=$cw_key--"; for t in a b c d e; do echo "[$t] $(head -c 200 "$T/cw_out_$t" 2>/dev/null)"; done; }
+ok "v018 T10 fac ciwait 等待键优先级：FAC_CI_MIN > FAC_CI_WAIT_S > FAC_CI_WAIT，秒向上取整至少 1 分钟，0/非数字退回下一档；places.key_class 把 FAC_CI_WAIT_S/FAC_CI_WAIT 归 project（a=${cw_a} b=${cw_b} c=${cw_c} d=${cw_d} e=${cw_e}）" "$cw_bad"
+
 cd "$T/r" || true
 rm -rf "$CGP" "$T/cgproj.git" "$CGH" "$CGB" "$CGNCG" "$CGHI" "$CGHD" "$CGDECL" "$CGSB" "$CGSH" "$CGSP" "$CGX" "$CGREL" "$CGEX"

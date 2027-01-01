@@ -609,13 +609,13 @@ def _test_diff_violation(wt, base_ref=""):
 
 
 def check_rework_commits(*, wt, base_ref="", required_items=0):
-    """护栏④的提交数闸：required_items>=2 时，本轮 before_head..HEAD 的非 WIP 提交数必须 >= required_items。
+    """护栏④的提交数闸：required_items>=1 时，本轮 before_head..HEAD 的非 WIP 提交数必须 >= required_items。
     自动 WIP 提交（主题以「fac 在被掐断时替工人保存」开头）不计入。"""
     try:
         ri = int(required_items)
     except (TypeError, ValueError):
         ri = 0
-    if ri < 2:
+    if ri < 1:
         return ""
     if not wt or not os.path.isdir(wt):
         return ""
@@ -850,8 +850,9 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
             if rwtext.strip():
                 ri = _rework_required_items(rwtext)
         commit_bad = ""
-        if not bad and ri >= 2:
-            commit_bad = check_rework_commits(wt=wt, base_ref=base_ref, required_items=ri)
+        if not bad and (rounds >= 1 or ri >= 1) and base_ref:
+            need_commits = max(1, ri)
+            commit_bad = check_rework_commits(wt=wt, base_ref=base_ref, required_items=need_commits)
         if bad:
             deny = "护栏④：返工本轮提交{}，违反锁死原地盘与禁删测试断言，停止自动返工，升级主控 AI 做技术决策".format(bad)
         elif commit_bad:

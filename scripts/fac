@@ -1160,17 +1160,30 @@ except Exception: pass' "$1" 2>/dev/null | grep .; }
 # 触发 CI：配了 FAC_CI_WORKFLOW（工作流只认手动触发）就发一次 workflow run，分支先推上去。cifire <目录> <分支>。触发不了不在这儿报，等的那一步等不到会说
 cifire() { [ -z "${FAC_CI_WORKFLOW:-}" ] || (cd "$1" && gh workflow run "$FAC_CI_WORKFLOW" --ref "$2" >/dev/null); return 0; }
 # 等 CI 有结论：ciwait <目录> <分支> <提交>，输出“运行号 状态 结论”，没等到是空的。
-# 等待上限：优先 FAC_CI_MIN（分钟）；未设时正整数 FAC_CI_WAIT（秒）向上取整折算分钟（至少 1），否则默认 30 分钟。
+# 等待上限：优先 FAC_CI_MIN（分钟）；未设时正整数秒 FAC_CI_WAIT_S（与 pump.py 同口径）> FAC_CI_WAIT（向后兼容），
+# 秒均向上取整折算分钟且至少 1 分钟；0 或非数字退回下一档，最后默认 30 分钟。
 # 结论是失败、可一趟没跑完的（ciran_state）不算红：自动重跑没成功的作业接着等，最多 FAC_CI_RERUN 次（缺省 2），每次说一行；
 # 重跑完还是这样，输出“运行号 没跑完（排队被取消 n 次），不是没过”，调用处照实报，不当红
-ciwait() { local i row="" st id left="${FAC_CI_RERUN:-2}" n=0 mins="${FAC_CI_MIN:-}"; case "$left" in ''|*[!0-9]*) left=2;; esac
+ciwait() { local i row="" st id left="${FAC_CI_RERUN:-2}" n=0 mins="" sec=""
+  case "$left" in ''|*[!0-9]*) left=2;; esac
+  case "${FAC_CI_MIN:-}" in
+    ''|*[!0-9]*) ;;
+    *) mins=$((10#${FAC_CI_MIN})); if [ "$mins" -lt 1 ]; then mins=""; fi;;
+  esac
+  if [ -z "$mins" ]; then
+    case "${FAC_CI_WAIT_S:-}" in
+      ''|*[!0-9]*) ;;
+      *) sec=$((10#${FAC_CI_WAIT_S})); if [ "$sec" -ge 1 ]; then mins=$(( (sec + 59) / 60 )); fi;;
+    esac
+  fi
   if [ -z "$mins" ]; then
     case "${FAC_CI_WAIT:-}" in
-      ''|*[!0-9]*) mins=30;;
-      *) if [ "${FAC_CI_WAIT}" -gt 0 ] 2>/dev/null; then mins=$(( (10#${FAC_CI_WAIT} + 59) / 60 )); else mins=30; fi;;
+      ''|*[!0-9]*) ;;
+      *) sec=$((10#${FAC_CI_WAIT})); if [ "$sec" -ge 1 ]; then mins=$(( (sec + 59) / 60 )); fi;;
     esac
-    [ "$mins" -ge 1 ] || mins=1
   fi
+  [ -n "$mins" ] || mins=30
+  if [ "$mins" -lt 1 ]; then mins=1; fi
   while :; do
     for i in $(seq 1 "$mins"); do
       sleep 60
