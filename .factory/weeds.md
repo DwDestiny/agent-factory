@@ -152,6 +152,7 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·效率：先在隔离夹具单跑新增用例确认稳定，再整节一次；记录传参 | v015b2-opencode-quota-验收（zcode）2026-12-26：391 次 Bash、14MB raw，A3 第一次因脚本传参失误重跑 | 无 | 待拔根 |
 | 过程差评·规矩：返工任务书每条必改项后印“做完即提交”；pump_rework 收工数提交：必改条数≥2 而提交数=1 就打回；forms.py 对 --evidence /dev/null 直接拒记 | v017-codegraph-patrol-selfheal（pi2）2026-12-31：git commit 只 1 次(#056)，五项修复加两节自检合成唯一提交 2934800（落 beta 5f75c969，+524/−26），违反“每做完一条提交一次”（新124 复发）；#059 先敲 form item A3 PASS --evidence /dev/null 再跑断言，没留下假账（result.json 只有真的 check） | 无 | 待拔根 |
 | 过程差评·要求：入队 brief-check 核「任务书点名的自检节文件必须出现在提交 diff」并把 A1–A3 的 form check 命令已跑证据挂进 form；裸写 A1/A2/A3 不计通过 | v016-trial-runtime-fix（pi-beam）2026-12-30：任务书要求 T05–T08 四件并在 scripts/selfcheck/{engines,pick,check,start}.sh 补正反回归，提交 d43f511 只动了 4 个产品文件（33+10-，0 个自检节），自检节里没有新增用例；brief 有 A1–A3 与结果表要求，raw.ndjson 60 次调用里无 form check/表单提交，result.json source=none valid=false「工人没交结果表」，stdout 却写「A1 四节自检全过、A2/A3 通过」 | 无 | 待拔根 |
 | 过程差评·规矩：提交前把四件拆 commit；report 只写 form 记录，没有 form check 时不写「A1 过」；brief-check 查 commits 数 | v016-trial-runtime-fix（pi-beam）2026-12-30：4 条改动（T05–T08）合成 1 个提交 d43f511，违反「每做完一条提交一次」；未交结果表却在报告里列「验收：A1…A2…A3…」当机器记录 | 无 | 待拔根 |
@@ -1018,6 +1019,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 1. **本窗无新类、无新增拦法失效、无新增地图漏项**：
    - Wave 0 五件已全量落地 `beta`（体验标准单一真源 + `scripts/ui/ux.py` 内核、`新118`/`新97`/`新117`、`新122`、`新124`/`新125`）；`新123` 与 Issue `#269` 正在 Wave 1 `W1-3` 收口。
    - 结合 Wave 1 质量复盘，Wave 2 将把 `scripts/ui/ux.py` 子命令实证硬拦与 `codegraph.sh` 瞬态 `maintenance.lock` 防抖升进 `.factory/brief-check.sh` 与自检。
+
+## 第六十一次巡园 2027-01-01（garden-sweep-0101-1220，pi-beam）
+
+窗口自 `2027-01-01 08:53:38` 起 `beta` 落 4 提交（`9bd11036` 入账 + PR `#273` Wave 1 三件 `c11867d8`/`605e3321`/`e8905482`）；主桶 `36,797/38,000 B`（余 `1,203 B`）、`plan` 桶 `14,784/16,000 B`（余 `1,216 B`），保留占用 0；3 件 9 行过程打分 8 过 1 不过（`v018-garden-hardening-and-maps-验收` 与 `v017-main-bucket-trim-and-maps-验收` 全过，历史 `v015b2-opencode-quota-验收` 效率 1 项不过，`fac swept` 入账）。
+
+1. **本窗无新类、无新增拦法失效、无新增地图漏项**：
+   - Wave 1 三件已落地 `beta`（设计轨冻结强闸、`flow.py` 环节 2 前端派工体验硬闸、`adopt`/`report`/`board` 体验体检与体验分展示）。
+   - Wave 2 两件（`v018-ux-wire-and-docs`、`v018-garden-hardening-and-maps` 含 `ux.py` 实证硬拦与 `codegraph.sh` `maintenance.lock` 三层防护）与 `W1-3`（`v018-ux-stage3-fulltest` 含 `#269` 闭合正向白名单、多行 fail-closed 与环节 3 体验硬闸）均已过独立验收，待 `W1-3` 增量 CI 收尾后三件整批合并入 `beta`。
+
 
 
 
