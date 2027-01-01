@@ -1149,6 +1149,294 @@ class CheckTest(unittest.TestCase):
             self.assertTrue(any("未解析" in n and "inputs.matrix" in n for n in notes))
 
 
+
+class CiWaitLinkageTest(unittest.TestCase):
+    def _root_with_pump(self, d, workflow_text, ci_wait_s, timeout_minutes=35, pump_text=None,
+                        config=None, extra_workflows=None, workflow_name="ci.yml"):
+        root = Path(d) / "repo"
+        root.mkdir()
+        write_json(root / ".factory" / "ci-budget.json", {
+            "schema": 1, "project": "p", "visibility": "unknown",
+            "account_limits": {"max_total_jobs": 20, "max_macos_jobs": 5},
+            "runners": [], "recommended_shards": {}, "local_precheck": [],
+            "generated_at": "2026-01-01T00:00:00Z"})
+        wfdir = root / ".github" / "workflows"
+        wfdir.mkdir(parents=True)
+        wf = workflow_text.replace("__TIMEOUT__", str(timeout_minutes))
+        (wfdir / workflow_name).write_text(wf, encoding="utf-8")
+        for name, text in (extra_workflows or {}).items():
+            (wfdir / name).write_text(text, encoding="utf-8")
+        (root / "scripts").mkdir()
+        text = pump_text if pump_text is not None else ("CI_WAIT_S = %d\n" % ci_wait_s)
+        (root / "scripts" / "pump.py").write_text(text, encoding="utf-8")
+        if config is not None:
+            (root / ".factory" / "config").write_text(config, encoding="utf-8")
+        return root
+
+    def _run_check(self, root):
+        p = run_kit(["check", "--root", str(root), "--json"])
+        return p, json.loads(p.stdout)
+
+    def test_no_pump_unaffected_exit_0(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "repo"
+            root.mkdir()
+            write_json(root / ".factory" / "ci-budget.json", {
+                "schema": 1, "project": "p", "visibility": "unknown",
+                "account_limits": {"max_total_jobs": 20, "max_macos_jobs": 5},
+                "runners": [], "recommended_shards": {}, "local_precheck": [],
+                "generated_at": "2026-01-01T00:00:00Z"})
+            wfdir = root / ".github" / "workflows"
+            wfdir.mkdir(parents=True)
+            (wfdir / "ci.yml").write_text("name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: 35\n    steps:\n      - run: echo hi\n", encoding="utf-8")
+            p = run_kit(["check", "--root", str(root), "--json"])
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            out = json.loads(p.stdout)
+            self.assertIsNone(out["ci_wait_check"])
+
+    def test_pump_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with_pump(d, "name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: __TIMEOUT__\n    steps:\n      - run: echo hi\n", 3600, 35)
+            p, out = self._run_check(root)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertTrue(out["ci_wait_check"]["ok"] is True)
+
+    def test_pump_fail_2400(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with_pump(d, "name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: __TIMEOUT__\n    steps:\n      - run: echo hi\n", 2400, 35)
+            p, out = self._run_check(root)
+            self.assertEqual(p.returncode, 1)
+            self.assertTrue(any("CI_WAIT_S" in v and "2700" in v for v in out["violations"]))
+
+    def test_pump_fail_55(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with_pump(d, "name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    timeout-minutes: __TIMEOUT__\n    steps:\n      - run: echo hi\n", 3600, 55)
+            p, _out = self._run_check(root)
+            self.assertEqual(p.returncode, 1)
+
+    def test_pump_parsing_ignores_comment_string_and_prefix_and_supports_annotation(self):
+        wf = ("name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+              "    timeout-minutes: 35\n    steps:\n      - run: echo hi\n")
+        cases = [
+            ("comment-99999-before-real", "# CI_WAIT_S = 99999\nFAC_CI_WAIT_S = 99999\nCI_WAIT_S = 2400\n", 2400, 1),
+            ("comment-2400-before-real", "# CI_WAIT_S = 2400\nCI_WAIT_S = 3600\n", 3600, 0),
+            ("string-literal", "NOTE = 'CI_WAIT_S = 99999'\nCI_WAIT_S = 2400\n", 2400, 1),
+            ("annotation-pass", "CI_WAIT_S: int = 3600\n", 3600, 0),
+            ("annotation-fail", "CI_WAIT_S: int = 2400\n", 2400, 1),
+            ("nested-not-top", "def f():\n    CI_WAIT_S = 99999\nCI_WAIT_S = 2400\n", 2400, 1),
+        ]
+        for label, pump, want_s, rc in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as d:
+                root = self._root_with_pump(d, wf, 0, pump_text=pump)
+                p, out = self._run_check(root)
+                self.assertEqual(p.returncode, rc, label + p.stderr + p.stdout)
+                self.assertEqual(out["ci_wait_check"]["ci_wait_s"], want_s, label)
+
+    def test_timeout_minutes_empty_string_fails_closed(self):
+        for label, raw in (("empty", '""'), ("blank", '"   "')):
+            wf = ("name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+                  "    timeout-minutes: %s\n    steps:\n      - run: echo hi\n" % raw)
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as d:
+                root = self._root_with_pump(d, wf, 3600)
+                p, out = self._run_check(root)
+                self.assertEqual(p.returncode, 1, p.stderr + p.stdout)
+                self.assertFalse(out["ok"])
+                self.assertFalse(out["ci_wait_check"]["ok"])
+                self.assertTrue(any("timeout-minutes" in v for v in out["violations"]))
+
+    def test_pump_non_literal_ci_wait_s_fails_closed(self):
+        wf = ("name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+              "    timeout-minutes: 35\n    steps:\n      - run: echo hi\n")
+        with tempfile.TemporaryDirectory() as d:
+            pump = "import os\nCI_WAIT_S = int(os.environ.get('CI_WAIT_S', '3600'))\n"
+            root = self._root_with_pump(d, wf, 0, pump_text=pump)
+            p, out = self._run_check(root)
+            self.assertEqual(p.returncode, 1, p.stderr + p.stdout)
+            self.assertFalse(out["ok"])
+            self.assertTrue(any("CI_WAIT_S" in v for v in out["violations"]))
+
+    def test_pump_non_utf8_returns_json_fail_closed_without_traceback(self):
+        wf = ("name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+              "    timeout-minutes: 35\n    steps:\n      - run: echo hi\n")
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with_pump(d, wf, 3600)
+            (root / "scripts" / "pump.py").write_bytes(b"\xff\xfeCI_WAIT_S = 3600\n")
+            p = run_kit(["check", "--root", str(root), "--json"])
+            self.assertEqual(p.returncode, 1, p.stderr + p.stdout)
+            self.assertNotIn("Traceback", p.stderr)
+            out = json.loads(p.stdout)
+            self.assertFalse(out["ok"])
+            self.assertTrue(out["violations"])
+            self.assertFalse(out["ci_wait_check"]["ok"])
+
+    def test_pump_without_ci_wait_s_returns_none(self):
+        wf = ("name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+              "    timeout-minutes: 35\n    steps:\n      - run: echo hi\n")
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with_pump(d, wf, 0, pump_text="OTHER = 1\n")
+            p, out = self._run_check(root)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertIsNone(out["ci_wait_check"])
+
+    def test_missing_timeout_minutes_counts_as_github_default_360(self):
+        wf = ("name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+              "    steps:\n      - run: echo hi\n")
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with_pump(d, wf, 100)
+            p, out = self._run_check(root)
+            self.assertEqual(p.returncode, 1, p.stderr + p.stdout)
+            self.assertFalse(out["ok"])
+            self.assertEqual(out["ci_wait_check"]["max_timeout_minutes"], 360)
+            self.assertTrue(any("360" in v for v in out["violations"]))
+
+    def test_timeout_minutes_expression_static_and_fail_closed(self):
+        wf_static = ("name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+                     "    timeout-minutes: ${{ 35 }}\n    steps:\n      - run: echo hi\n")
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with_pump(d, wf_static, 3600)
+            p, out = self._run_check(root)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertEqual(out["ci_wait_check"]["max_timeout_minutes"], 35)
+        wf_bad = ("name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+                  "    timeout-minutes: ${{ fromJSON(needs.plan.outputs.timeout) }}\n"
+                  "    steps:\n      - run: echo hi\n")
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with_pump(d, wf_bad, 1)
+            p, out = self._run_check(root)
+            self.assertEqual(p.returncode, 1, p.stderr + p.stdout)
+            self.assertFalse(out["ok"])
+            self.assertFalse(out["ci_wait_check"]["ok"])
+            self.assertTrue(any("timeout-minutes" in v for v in out["violations"]))
+
+    def test_ci_wait_floor_3600_matches_pump_b(self):
+        wf = ("name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+              "    timeout-minutes: 35\n    steps:\n      - run: echo hi\n")
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with_pump(d, wf, 2700)
+            p, out = self._run_check(root)
+            self.assertEqual(p.returncode, 1, p.stderr + p.stdout)
+            self.assertTrue(any("3600" in v for v in out["violations"]))
+
+    def test_ci_wait_scope_skips_push_workflow_not_triggered_by_pump(self):
+        wf = ("name: check\non:\n  push:\n    branches: [main, 'ci/**']\njobs:\n  test:\n"
+              "    runs-on: ubuntu-latest\n    timeout-minutes: 35\n    steps:\n      - run: echo hi\n")
+        pages = ("name: pages\non:\n  push:\n    branches: [main]\njobs:\n  deploy:\n"
+                 "    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n")
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with_pump(
+                d, wf, 3600, config="FAC_CI_WORKFLOW=check.yml\nFAC_CI_PREFIX=ci/\n",
+                extra_workflows={"pages.yml": pages}, workflow_name="check.yml")
+            p, out = self._run_check(root)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertEqual(out["ci_wait_check"]["max_timeout_minutes"], 35)
+
+    def test_ci_wait_floor_enforced_without_push_or_with_dispatch_only_workflow(self):
+        dispatch = ("name: dispatch-ci\non: workflow_dispatch\njobs:\n  test:\n"
+                    "    runs-on: ubuntu-latest\n    timeout-minutes: __TIMEOUT__\n"
+                    "    steps:\n      - run: echo hi\n")
+        cases = [
+            ("no-push-low", dispatch, 100, None, "dispatch.yml", 1),
+            ("no-push-floor-ok", dispatch, 3600, None, "dispatch.yml", 0),
+            ("dispatch-target-low", dispatch, 100, "FAC_CI_WORKFLOW=dispatch.yml\n", "dispatch.yml", 1),
+            ("dispatch-target-floor-ok", dispatch, 3600, "FAC_CI_WORKFLOW=dispatch.yml\n", "dispatch.yml", 0),
+            ("dispatch-target-by-name", dispatch, 3600, "FAC_CI_WORKFLOW=dispatch-ci\n", "dispatch.yml", 0),
+            ("dispatch-target-timeout-too-long", dispatch, 3600, "FAC_CI_WORKFLOW=dispatch.yml\n", "dispatch.yml", 1),
+        ]
+        for label, wf, wait_s, cfg, name, rc in cases:
+            timeout = 55 if label == "dispatch-target-timeout-too-long" else 35
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as d:
+                root = self._root_with_pump(d, wf, wait_s, timeout_minutes=timeout,
+                                            config=cfg, workflow_name=name)
+                p, out = self._run_check(root)
+                self.assertEqual(p.returncode, rc, label + p.stderr + p.stdout)
+                self.assertEqual(out["ok"], rc == 0, label)
+                if rc == 1:
+                    self.assertTrue(any("CI_WAIT_S" in v for v in out["violations"]), label + str(out))
+                if cfg:
+                    self.assertEqual(out["ci_wait_check"]["max_timeout_minutes"], timeout, label)
+
+    def test_ci_wait_missing_target_workflow_fails_closed(self):
+        wf = ("name: ci\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+              "    timeout-minutes: 35\n    steps:\n      - run: echo hi\n")
+        with tempfile.TemporaryDirectory() as d:
+            root = self._root_with_pump(d, wf, 3600, config="FAC_CI_WORKFLOW=missing.yml\n")
+            p, out = self._run_check(root)
+            self.assertEqual(p.returncode, 1, p.stderr + p.stdout)
+            self.assertFalse(out["ok"])
+            self.assertTrue(any("FAC_CI_WORKFLOW" in v and "missing.yml" in v for v in out["violations"]))
+
+
+class EvidenceShTest(unittest.TestCase):
+    def _run_evidence(self, root):
+        env = dict(os.environ)
+        env["FAC_PROJECT_ROOT"] = str(root)
+        return subprocess.run(["bash", str(ROOT / ".factory" / "evidence.sh")], env=env, capture_output=True, text=True)
+
+    def test_evidence_sh_skip_and_detail(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            root = base / "repo"
+            root.mkdir()
+            (root / "scripts").mkdir()
+            fd = root / "_tmp" / "factory"
+            for sub in ("receipts", "cg-cache", "fulltest", "sessions", "start-m2"):
+                (fd / sub).mkdir(parents=True)
+            (fd / "realjob").mkdir(parents=True)
+            import json as _j, time as _t
+            now = _t.time()
+            def ts(x): return _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime(x))
+            rows = [{"t": ts(now-100), "ph": "end", "rc": 1} for _ in range(3)] + [{"t": ts(now-100), "ph": "end", "rc": 137}, {"t": ts(now-100), "ph": "end", "rc": 0}]
+            (fd / "cost.jsonl").write_text("".join(_j.dumps(r)+"\n" for r in rows), encoding="utf-8")
+            p = self._run_evidence(root)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertIn("其他退出码 4 件（rc=1 3 件、rc=137 1 件）", p.stdout)
+            self.assertIn("1 件活", p.stdout)
+
+    def test_evidence_sh_keeps_fulltest_live_job_and_skips_metadata_dirs(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "repo"
+            root.mkdir()
+            (root / "scripts").mkdir()
+            fd = root / "_tmp" / "factory"
+            for sub in ("receipts", "cg-cache", "fulltest"):
+                (fd / sub).mkdir(parents=True)
+            (fd / "fulltest" / "out-1").mkdir()
+            (fd / "fulltest" / "out-1" / "rc").write_text("0\n", encoding="utf-8")
+            p = self._run_evidence(root)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertIn("1 件活", p.stdout)
+            self.assertIn("fulltest", p.stdout)
+            self.assertNotIn("receipts", p.stdout)
+            self.assertNotIn("cg-cache", p.stdout)
+            (fd / "fulltest" / "brief.md").write_text("角色：作者\n", encoding="utf-8")
+            p = self._run_evidence(root)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertIn("1 件活", p.stdout)
+            self.assertIn("fulltest", p.stdout)
+
+    def test_evidence_sh_other_zero_and_non_scalar_rc(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "repo"
+            root.mkdir()
+            (root / "scripts").mkdir()
+            fd = root / "_tmp" / "factory"
+            fd.mkdir(parents=True)
+            import json as _j, time as _t
+            now = _t.time()
+            def ts(x): return _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime(x))
+            rows = [{"t": ts(now-100), "ph": "end", "rc": 0}, {"t": ts(now-100), "ph": "end", "rc": 0}]
+            (fd / "cost.jsonl").write_text("".join(_j.dumps(r)+"\n" for r in rows), encoding="utf-8")
+            p = self._run_evidence(root)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertIn("其他退出码 0 件", p.stdout)
+            bad = [{"t": ts(now-100), "ph": "end", "rc": [1, 2], "fail_kind": {"a": 1}},
+                   {"t": ts(now-100), "ph": "end", "rc": {"code": 9}}]
+            (fd / "cost.jsonl").write_text("".join(_j.dumps(r)+"\n" for r in bad), encoding="utf-8")
+            p = self._run_evidence(root)
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertNotIn("Traceback", p.stderr)
+            self.assertIn("其他退出码 2 件", p.stdout)
+
 class PilotTest(unittest.TestCase):
     def test_repo_pilot_artifacts_exist_and_check_passes(self):
         budget_path = ROOT / ".factory" / "ci-budget.json"
