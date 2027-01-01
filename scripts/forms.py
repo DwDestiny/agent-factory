@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import shlex
 import subprocess
 import sys
@@ -249,6 +250,8 @@ def norm_evidence(path, wt):
     if "\0" in path or "\n" in path or "\r" in path:
         return None, None, "证据路径不能带控制字符"
     rel = path.strip()
+    if rel == "/dev/null" or os.path.realpath(rel) == os.path.realpath("/dev/null"):
+        return None, None, "证据路径不能是 /dev/null：不是普通文件"
     if os.path.isabs(rel):
         try:
             rel = os.path.relpath(rel, wt)
@@ -264,12 +267,21 @@ def norm_evidence(path, wt):
     full = os.path.join(wt, *rel.split("/"))
     base = os.path.realpath(evidence_dir(wt))
     real = os.path.realpath(full)
+    devnull = os.path.realpath("/dev/null")
+    if real == devnull or real == "/dev/null" or path.strip() == "/dev/null":
+        return None, None, "证据路径不能是 /dev/null：不是普通文件"
     try:
         inside = os.path.commonpath([base, real]) == base
     except ValueError:
         inside = False
     if not inside:
         return None, None, "证据路径经软链接指到了 _tmp/evidence/ 外"
+    try:
+        st = os.stat(real)
+    except OSError:
+        return None, None, "证据文件不在：%s" % rel
+    if not stat.S_ISREG(st.st_mode):
+        return None, None, "证据不是普通文件：%s" % rel
     if not os.path.isfile(real):
         return None, None, "证据文件不在：%s" % rel
     return rel, real, ""
@@ -281,7 +293,7 @@ def state_paths(wt):
 
 
 def new_state(cfg):
-    return {"v": RESULT_V, "job": cfg["job"], "step": cfg["step"], "round": cfg["round"], "created_at": utcnow(), "items": {}, "findings": {}}
+    return {"v": RESULT_V, "job": cfg["job"], "step": cfg["step"], "round": cfg["round"], "created_at": utcnow(), "items": {}, "findings": {}, "resolutions": {}}
 
 
 def load_state(wt, cfg):
@@ -298,6 +310,8 @@ def load_state(wt, cfg):
         return new_state(cfg)
     if not isinstance(st.get("items"), dict) or not isinstance(st.get("findings"), dict):
         raise ValueError("_tmp/evidence/%s 的 items/findings 形状不对；别手改它，删掉后重新填" % STATE_NAME)
+    if not isinstance(st.get("resolutions"), dict):
+        st["resolutions"] = {}
     return st
 
 
@@ -676,6 +690,36 @@ def record_finding(cfg, args):
     return 0
 
 
+def record_resolution(cfg, args):
+    wt = os.getcwd()
+    if not args:
+        return bad(["用法：form resolve <F编号> --as fixed|wontfix --why \"<一句话理由>\""])
+    fid = args[0]
+    if not FID_RE.match(fid):
+        return bad(["问题编号要写成 F<数字>，如 F1；收到：%s" % fid])
+    try:
+        opts = optparse(args[1:], ("as", "why"))
+    except ValueError as e:
+        return bad([e])
+    if not opts.get("as", "").strip() or not opts.get("why", "").strip():
+        miss = [x for x in ("as", "why") if not opts.get(x, "").strip()]
+        return bad(["缺格：%s；form resolve 每格都要填" % "、".join("--" + x for x in miss)])
+    as_val = opts["as"].strip()
+    if as_val not in ("fixed", "wontfix"):
+        return bad(["--as 只能选 fixed 或 wontfix；收到：%s" % as_val])
+    why = opts["why"]
+    if not why.strip():
+        return bad(["--why 不能为空"])
+    if len(why) > 200:
+        return bad(["--why 超过 200 字（%s 字）" % len(why)])
+    with locked_state(wt, cfg) as st:
+        if not isinstance(st.get("resolutions"), dict):
+            st["resolutions"] = {}
+        st["resolutions"][fid] = {"id": fid, "disposition": as_val, "why": why, "recorded_at": utcnow()}
+    print("记下了 %s %s" % (fid, as_val))
+    return 0
+
+
 def state_digest(st):
     x = dict(st)
     x.pop("updated_at", None)
@@ -701,7 +745,7 @@ def hexok(x):
     return isinstance(x, str) and bool(SHA_RE.match(x))
 
 
-def validate_result(res, criteria, wt, job, step, round_id, state=None, parse_errors=None):
+def validate_result(res, criteria, wt, job, step, round_id, state=None, parse_errors=None, prior_findings=None):
     errors = []
     mismatches = []
     if not isinstance(res, dict):
@@ -823,6 +867,34 @@ def validate_result(res, criteria, wt, job, step, round_id, state=None, parse_er
         if serious:
             desc = "、".join("%s（%s）" % (row.get("id") or "?", canonical_severity(row.get("severity"))) for row in serious[:8])
             errors.append("审查记了阻断/中级问题（%s），不能交 PASS；改成 FAIL" % desc)
+    resolutions = res.get("resolutions")
+    if resolutions is None:
+        resolutions = []
+    if resolutions and not isinstance(resolutions, list):
+        errors.append("resolutions 不是列表")
+        resolutions = []
+    rmap = {}
+    for row in resolutions or []:
+        if not isinstance(row, dict):
+            errors.append("resolutions 里有一格不是表")
+            continue
+        fid = row.get("id")
+        if not isinstance(fid, str) or not FID_RE.match(fid):
+            errors.append("resolutions 里有编号不像 F<数字>：%s" % fid)
+            continue
+        if fid in rmap:
+            errors.append("问题编号重复：%s" % fid)
+        rmap[fid] = row
+        if row.get("disposition") not in ("fixed", "wontfix"):
+            errors.append("%s disposition 值不在表里：%s；能选：fixed|wontfix" % (fid, row.get("disposition")))
+        why = row.get("why")
+        if not isinstance(why, str) or not why.strip():
+            errors.append("%s resolutions 缺理由" % fid)
+    if res.get("status") == "PASS" and prior_findings:
+        for fid in prior_findings:
+            if fid not in rmap:
+                errors.append("%s 未处置：form resolve %s --as fixed|wontfix --why \"...\"" % (fid, fid))
+
     machine = res.get("machine")
     if not isinstance(machine, dict):
         errors.append("machine 一格缺失或不是表：这格由 form submit 写，不能手补")
@@ -852,6 +924,10 @@ def build_result(cfg, st, status, why, notes):
     res = {"v": RESULT_V, "job": cfg["job"], "step": cfg["step"], "round": cfg["round"], "commit": commit,
            "status": status, "items": sorted_rows(st["items"]), "findings": sorted_rows(st["findings"]),
            "why": why, "notes": notes or ""}
+    resolutions = st.get("resolutions") or {}
+    prior = cfg.get("prior_findings") or []
+    if resolutions or prior:
+        res["resolutions"] = sorted_rows(resolutions)
     machine = {"recorded_by": "form submit", "commit": commit, "tree": tree,
                "state_sha256": state_digest(st), "receipt": receipt_for(st, cfg["round"], commit, tree, result_digest(res)), "at": utcnow()}
     res["machine"] = machine
@@ -876,7 +952,8 @@ def submit_result(cfg, args):
         state_copy = json.loads(canonical(st))
     res = build_result(cfg, state_copy, status, why, opts.get("notes", ""))
     errors, _ = validate_result(res, cfg.get("criteria") or [], wt, cfg["job"], cfg["step"], cfg["round"], state_copy,
-                                parse_errors=cfg.get("parse_errors") or [])
+                                parse_errors=cfg.get("parse_errors") or [],
+                                prior_findings=cfg.get("prior_findings") or [])
     if status == "PASS":
         blk = blocking_findings(state_copy.get("findings") or {})
         if blk:
@@ -900,6 +977,7 @@ def show_status(cfg):
         item = st.get("items", {}).get(aid)
         print("%s\t%s" % (aid, item.get("status") if item else "没填"))
     print("findings\t%s" % len(st.get("findings", {})))
+    print("resolutions\t%s" % len(st.get("resolutions", {}) or {}))
     return 0
 
 
@@ -908,6 +986,7 @@ def worker_main(args):
         print("用法：form check [--force] <A编号> -- <命令>\n"
               "      form item <A编号> PASS|FAIL|SKIP --got \"看到什么\" --evidence <路径>\n"
               "      form finding <F编号> --criterion <A编号> --severity <阻断|中|轻> --category <界面|逻辑|缺功能|交互|文案|安全> --where <文件:行 或 页面> --what \"问题\" --expect \"应该怎样\"\n"
+              "      form resolve <F编号> --as fixed|wontfix --why \"<一句话理由>\"\n"
               "      form submit PASS|FAIL|BLOCKED|ENV --why \"一句话说明\" [--notes \"备注\"]\n"
               "      form status")
         return 0
@@ -920,6 +999,8 @@ def worker_main(args):
             return record_item(cfg, rest)
         if cmd == "finding":
             return record_finding(cfg, rest)
+        if cmd == "resolve":
+            return record_resolution(cfg, rest)
         if cmd == "submit":
             return submit_result(cfg, rest)
         if cmd == "status":
@@ -927,6 +1008,34 @@ def worker_main(args):
         return bad(["没有这个子命令：%s" % cmd])
     except ValueError as e:
         return bad([e])
+
+
+def parse_prior_findings_text(text):
+    """上轮返工任务书里待核销的问题编号（F<数字>），按数字升序去重抽出。
+    只认上轮问题节（`## 没过的问题` / 标题含「判了」的节，write_rework、gen_rework 的真实产出，
+    如 `- 审查：F1 [中] ...` / `- 验收：F2 [轻] ...`）与显式的「待处置问题：F1, F2」行；
+    普通首轮任务书没有这些节，正文里出现 [中]/F1 或「判了」示例也不误抽，返回 []。"""
+    found = set()
+    in_sec = False
+    sec_level = 0
+    for raw in (text or "").splitlines():
+        line = raw.rstrip()
+        mh = re.match(r"^(#{1,6})\s*(.*?)\s*$", line)
+        if mh:
+            lvl = len(mh.group(1))
+            if in_sec and lvl <= sec_level:
+                in_sec = False
+            title = mh.group(2)
+            if ("没过的问题" in title) or ("判了" in title):
+                in_sec = True
+                sec_level = lvl
+            continue
+        hit = in_sec or bool(re.search(r"待处置问题\s*[：:]?\s*F[1-9][0-9]*", line))
+        if not hit:
+            continue
+        for m in re.finditer(r"(?<![A-Za-z0-9])F[1-9][0-9]*(?![0-9])", line):
+            found.add(int(m.group(0)[1:]))
+    return ["F%d" % n for n in sorted(found)]
 
 
 def cmd_config(args):
@@ -937,6 +1046,7 @@ def cmd_config(args):
     ap.add_argument("--step", required=True)
     ap.add_argument("--round", required=True)
     ap.add_argument("--dir", required=True)
+    ap.add_argument("--prior-findings", default="")
     ns = ap.parse_args(args)
     if ns.step not in STEPS:
         sys.stderr.write("step 值不在表里：%s；能选：%s\n" % (ns.step, "|".join(STEPS)))
@@ -948,8 +1058,12 @@ def cmd_config(args):
         sys.stderr.write("判据编号读不出来：%s\n" % e)
         return 2
     parse_errors = criteria_parse_errors(text)
+    if (ns.prior_findings or "").strip():
+        prior = [x.strip() for x in ns.prior_findings.split(",") if x.strip()]
+    else:
+        prior = parse_prior_findings_text(text)
     cfg = {"v": RESULT_V, "job": ns.job, "step": ns.step, "round": ns.round, "criteria": criteria,
-           "parse_errors": parse_errors, "generated_at": utcnow()}
+           "parse_errors": parse_errors, "prior_findings": prior, "generated_at": utcnow()}
     os.makedirs(ns.dir, exist_ok=True)
     atomic_write(os.path.join(ns.dir, CONFIG_NAME), canonical(cfg) + "\n")
     return 0
@@ -1151,11 +1265,13 @@ def collect_result(ns):
     mismatches = []
     criteria = []
     brief_parse_errors = []
+    prior_findings = []
     if ns.brief and os.path.exists(ns.brief):
         try:
             btext = read_text(ns.brief)
             criteria = parse_criteria_text(btext)
             brief_parse_errors = criteria_parse_errors(btext)
+            prior_findings = parse_prior_findings_text(btext)
         except (OSError, ValueError) as e:
             errors.append("判据编号读不出来：%s" % e)
     commit = ""
@@ -1208,7 +1324,8 @@ def collect_result(ns):
     if blank_stdout:
         errors.append("工人 stdout 为空，未产生有效本轮交付：%s" % stdout_path)
     if raw is not None:
-        verrs, vmis = validate_result(raw, criteria, wt, ns.job, ns.step, ns.round, state, parse_errors=brief_parse_errors)
+        verrs, vmis = validate_result(raw, criteria, wt, ns.job, ns.step, ns.round, state, parse_errors=brief_parse_errors,
+                                     prior_findings=prior_findings)
         errors.extend(verrs)
         mismatches.extend(vmis)
         if isinstance(raw, dict):
@@ -1257,10 +1374,11 @@ def collect_result(ns):
         valid = False
     if not valid:
         status = "BLOCKED"
+    resolutions = raw.get("resolutions") if isinstance(raw, dict) and isinstance(raw.get("resolutions"), list) else []
     out = {"v": RESULT_V, "job": ns.job, "step": ns.step, "round": ns.round, "commit": commit,
            "status": status, "items": items, "findings": findings, "why": why, "notes": notes,
            "files": files, "source": source, "valid": valid, "errors": errors, "mismatches": mismatches,
-           "machine": machine,
+           "resolutions": resolutions, "machine": machine,
            "controller": {"collected_at": utcnow(), "commit": commit, "tree": tree, "files": files,
                           "worker_rc": ns.worker_rc, "base": ns.base or ""}}
     if source == "form" and valid and isinstance(raw, dict):

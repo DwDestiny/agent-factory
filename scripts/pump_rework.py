@@ -607,6 +607,82 @@ def _test_diff_violation(wt, base_ref=""):
     return ""
 
 
+
+def check_rework_commits(*, wt, base_ref="", required_items=0):
+    """护栏④的提交数闸：required_items>=2 时，本轮 before_head..HEAD 的非 WIP 提交数必须 >= required_items。
+    自动 WIP 提交（主题以「fac 在被掐断时替工人保存」开头）不计入。"""
+    try:
+        ri = int(required_items)
+    except (TypeError, ValueError):
+        ri = 0
+    if ri < 2:
+        return ""
+    if not wt or not os.path.isdir(wt):
+        return ""
+    def git(*args):
+        try:
+            return subprocess.run(["git", "-C", wt, "-c", "core.quotepath=false"] + list(args),
+                                  capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+    p = git("rev-parse", "--is-inside-work-tree")
+    if not p or p.returncode != 0 or (p.stdout or "").strip() != "true":
+        return ""
+    h = git("rev-parse", "--verify", "HEAD")
+    if not h or h.returncode != 0:
+        return ""
+    br = str(base_ref or "").strip()
+    if not br:
+        return ""
+    pv = git("rev-parse", "--verify", "--quiet", br + "^{commit}")
+    if not pv or pv.returncode != 0 or not (pv.stdout or "").strip():
+        return ""
+    base = (pv.stdout or "").strip()
+    anc = git("merge-base", "--is-ancestor", base, "HEAD")
+    if not anc or anc.returncode != 0:
+        return ""
+    p = git("log", "--format=%s", base + "..HEAD")
+    if not p or p.returncode != 0:
+        return ""
+    subjects = [ln for ln in (p.stdout or "").splitlines() if ln.strip() != ""]
+    non_wip = [ln for ln in subjects if not ln.startswith("fac 在被掐断时替工人保存")]
+    if len(non_wip) < ri:
+        return "required_items=%s 但本轮非 WIP 提交仅 %s 个" % (ri, len(non_wip))
+    return ""
+
+
+def _rework_required_items(text):
+    """上轮返工任务书里去重后的必改问题条数：只认「## 没过的问题」与标题含「判了」的节里的条目行（- / * / 1. 开头）。
+    普通任务书没有这些节，返回 0。"""
+    items = []
+    seen = set()
+    in_sec = False
+    sec_level = 0
+    for raw in (text or "").splitlines():
+        line = raw.rstrip()
+        mh = re.match(r"^(#{1,6})\s*(.*?)\s*$", line)
+        if mh:
+            lvl = len(mh.group(1))
+            if in_sec and lvl <= sec_level:
+                in_sec = False
+            title = mh.group(2)
+            if ("没过的问题" in title) or ("判了" in title):
+                in_sec = True
+                sec_level = lvl
+            continue
+        if not in_sec:
+            continue
+        m = re.match(r"^\s*(?:[-*+]|\d+[.)、])\s+(.*\S)\s*$", line)
+        if not m:
+            continue
+        body = re.sub(r"^(?:审查|验收|走查|CI)\s*[：:]\s*", "", m.group(1).strip())
+        key = re.sub(r"\s+", " ", body).strip().lower()
+        if key and key not in seen:
+            seen.add(key)
+            items.append(body)
+    return len(items)
+
+
 class AutoReworkDecision(tuple):
     """(ok, reason) 二元组；直接当布尔用也对（bool(decision) == ok）。"""
     def __new__(cls, ok, reason):
@@ -758,8 +834,28 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
             except OSError:
                 base_ref = ""
         bad = _test_diff_violation(wt, base_ref=base_ref)
+        ri = 0
+        if "required_items" in kwargs:
+            try:
+                ri = int(kwargs.get("required_items") or 0)
+            except (TypeError, ValueError):
+                ri = 0
+        elif rounds >= 1 and root and job and base_ref:
+            rwpath = os.path.join(root, "_tmp", "factory", job, "rework-{}.md".format(rounds))
+            try:
+                with open(rwpath, encoding="utf-8", errors="replace") as fh:
+                    rwtext = fh.read()
+            except OSError:
+                rwtext = ""
+            if rwtext.strip():
+                ri = _rework_required_items(rwtext)
+        commit_bad = ""
+        if not bad and ri >= 2:
+            commit_bad = check_rework_commits(wt=wt, base_ref=base_ref, required_items=ri)
         if bad:
             deny = "护栏④：返工本轮提交{}，违反锁死原地盘与禁删测试断言，停止自动返工，升级主控 AI 做技术决策".format(bad)
+        elif commit_bad:
+            deny = "护栏④：返工本轮提交数不足（{}），停止自动返工，升级主控 AI 做技术决策".format(commit_bad)
 
     ok = not deny
     if ok:
@@ -1002,6 +1098,8 @@ def gen_rework(thing, n, parts, author_text, engine, hist):
             "- 每条问题带着级别、文件:行、怎样算改好；缺哪样按原任务书的完成条件补。报告里逐条回应：问题编号、改了哪、怎么验的",
             "- 锁死原地盘：只能改原任务书 地盘： 列出的范围，不得新增地盘或越界改别的文件。",
             "- 禁止删除或弱化测试断言：不许删测试、skip、改断言期望来凑过；修不动就停下交给主控 AI。",
+            "- 上轮问题（含 [轻]）逐条用 `form resolve F<编号> --as fixed|wontfix --why \"...\"` 登记去向；",
+            "- 多条独立修复按项分提交，不把多个独立修复硬压进 1 个提交。",
             "- 交卷后照跑全套跨家审查+验收+CI，不跳步。", ""]
     for role in ROLES:
         part = parts.get(role)

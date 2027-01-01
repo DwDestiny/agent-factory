@@ -2425,3 +2425,99 @@ terr_want='{"dir": {"./.factory/x.md": true, ".agents/skills/verify-factory/SKIL
 [ "$terr_out" = "$terr_want" ]; b=$?
 [ "$a$b" = 00 ] || echo "--点目录地盘 a=$a b=$b"$'\n'"got=$terr_out"$'\n'"want=$terr_want--"
 ok "点目录地盘：.factory/、.agents/ 下的点路径按原地盘放行（护栏②照样自动返工），不在原地盘的 .github/…、scripts/other.py 照拦且只点名真越界的；不带点的、仓外的、.bak 不算，普通路径判法不变 $a$b" $(( a | b ))
+
+# 59. 返工提交数闸与生产自动推导正反向：
+#     check_rework_commits：required_items=3 时 1 个提交、2 个提交、2 真提交+1 个自动 WIP 提交都返回非空违规；3 个真提交返回空串；required_items=1 返回空串。
+#     check_auto_rework 不传 required_items：rounds=1 + 真实 before_head + _tmp/factory/<job>/rework-1.md（含 3 条 ## 没过的问题）时，
+#       2 个真提交 ok=False 且原因含「提交数不足」（不含「禁删测试断言」误导语），补到 3 个真提交 ok=True；rounds=0 无 rework-*.md 旧场景照旧 ok=True。
+#     pump.write_rework 产出的返工草稿包含 form resolve 与分提交指引。
+#     （负向核对：check_rework_commits 写死 len(non_wip)<2，required_items=3 配 2 提交返回空串，红；
+#        check_auto_rework 不自动从 rework-1.md 推导，2 提交 ok=True，红；护栏④沿用旧文案带禁删测试断言，红；
+#        write_rework 漏两条指引，红）
+rwgate_out="$(python3 - "$H" "$T" <<'PYRWGATE' 2>&1
+import json, os, shutil, subprocess, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump, pump_rework
+root = tempfile.mkdtemp(dir=os.path.abspath(T))
+def git(*a, cwd=None):
+    return subprocess.run(["git", "-C", cwd or root, "-c", "user.name=t", "-c", "user.email=t@t"] + list(a),
+                          capture_output=True, text=True)
+def ok_git(r, what):
+    assert r.returncode == 0, (what, r.stderr)
+    return r
+try:
+    ok_git(git("init", "-q"), "git init")
+    os.makedirs(os.path.join(root, "src"), exist_ok=True)
+    open(os.path.join(root, "src", "app.py"), "w", encoding="utf-8").write("x = 0\n")
+    ok_git(git("add", "-A"), "git add"); ok_git(git("commit", "-qm", "init"), "git commit")
+    base = (git("rev-parse", "HEAD").stdout or "").strip()
+    def mk_wt(name):
+        wt = os.path.join(root, "_tmp", "wt-" + name)
+        os.makedirs(os.path.dirname(wt), exist_ok=True)
+        ok_git(git("worktree", "add", "-q", "-b", "factory/" + name, wt, base), "worktree " + name)
+        return wt
+    def commit(wt, msg, n):
+        open(os.path.join(wt, "src", "app.py"), "w", encoding="utf-8").write("x = %d\n" % n)
+        ok_git(git("add", "-A", cwd=wt), "add " + msg)
+        ok_git(git("commit", "-qm", msg, cwd=wt), "commit " + msg)
+    # check_rework_commits 正反向
+    w1 = mk_wt("rc1"); commit(w1, "真提交一", 1)
+    b1 = pump_rework.check_rework_commits(wt=w1, base_ref=base, required_items=3)
+    assert b1, "required_items=3 配 1 个提交应返回违规说明"
+    assert pump_rework.check_rework_commits(wt=w1, base_ref=base, required_items=1) == "", "required_items=1 应返回空串"
+    w2 = mk_wt("rc2"); commit(w2, "真提交一", 1); commit(w2, "真提交二", 2)
+    b2 = pump_rework.check_rework_commits(wt=w2, base_ref=base, required_items=3)
+    assert b2, "required_items=3 配 2 个提交应返回违规说明"
+    ww = mk_wt("rcwip"); commit(ww, "真提交一", 1); commit(ww, "真提交二", 2)
+    commit(ww, "fac 在被掐断时替工人保存：rwgate", 3)
+    bw = pump_rework.check_rework_commits(wt=ww, base_ref=base, required_items=3)
+    assert bw, "required_items=3 配 2 真提交+1 自动 WIP 提交应返回违规说明"
+    w3 = mk_wt("rc3"); commit(w3, "真提交一", 1); commit(w3, "真提交二", 2); commit(w3, "真提交三", 3)
+    assert pump_rework.check_rework_commits(wt=w3, base_ref=base, required_items=3) == "", "required_items=3 配 3 个真提交应返回空串"
+    # check_auto_rework 生产自动推导（不传 required_items）
+    job = "rwauto"
+    wt = mk_wt(job)
+    fd = os.path.join(root, "_tmp", "factory", job); os.makedirs(fd, exist_ok=True)
+    open(os.path.join(fd, "before_head"), "w", encoding="utf-8").write(base + "\n")
+    open(os.path.join(fd, "rework-1.md"), "w", encoding="utf-8").write(
+        "# 返工：rwauto（第 1 轮没过）\n\n## 没过的问题\n"
+        "- 审查：F1 [中] src/app.py:1：问题一；应该：改好（证据 /tmp/o1）\n"
+        "- 验收：F2 [轻] src/app.py:2：问题二；应该：改好（证据 /tmp/o2）\n"
+        "- 审查：F3 [中] src/app.py:3：问题三；应该：改好（证据 /tmp/o3）\n\n"
+        "## 上一轮改了什么\n- src/app.py\n")
+    commit(wt, "返工提交一", 1); commit(wt, "返工提交二", 2)
+    ok, why = pump_rework.check_auto_rework(root=root, thing=job, max_rounds=2, rounds=1,
+                                            statuses=["FAIL"], findings=["局部单测失败"], audit=False)
+    assert not ok, ("2 个真提交应被自动推导闸拦下", ok, why)
+    assert "提交数不足" in why and "禁删测试断言" not in why, why
+    commit(wt, "返工提交三", 3)
+    ok, why = pump_rework.check_auto_rework(root=root, thing=job, max_rounds=2, rounds=1,
+                                            statuses=["FAIL"], findings=["局部单测失败"], audit=False)
+    assert ok, ("补到 3 个真提交应放行", ok, why)
+    # rounds=0 无 rework-*.md 旧场景照旧 ok=True
+    ok0, why0 = pump_rework.check_auto_rework(root=root, thing="rwauto0", max_rounds=2, rounds=0,
+                                              statuses=["FAIL"], findings=["局部单测失败"], audit=False)
+    assert ok0, ("rounds=0 无 rework-*.md 旧场景应放行", ok0, why0)
+    # pump.write_rework 两条指引
+    rwroot = tempfile.mkdtemp(dir=os.path.abspath(T))
+    try:
+        bd = os.path.join(rwroot, "_tmp", "factory", "rwguide"); os.makedirs(bd)
+        open(os.path.join(bd, "brief.md"), "w", encoding="utf-8").write(
+            "角色：作者\n资源：cpu=0.1 mem=0.1\n# 任务\n## 判据\n- A1 [测试] true → 退出 0\n")
+        plan = {"author_job": "rwguide", "files": ["scripts/a.py"], "steps": {
+            "审查": {"status": "FAIL", "out": "/tmp/o", "findings": [
+                {"id": "F1", "severity": "中", "where": "scripts/a.py:1", "what": "问题", "expect": "改好"}]}}}
+        text, _ = pump.write_rework(rwroot, {"rounds": {"rwguide": 1}}, "rwguide", plan)
+        assert "form resolve" in text, text
+        assert "多条独立修复按项分提交" in text and "不要把多条独立修复硬压进 1 个提交" in text, text
+    finally:
+        shutil.rmtree(rwroot, ignore_errors=True)
+    print("RWGATEOK")
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYRWGATE
+)"; a=$?
+case "$rwgate_out" in *RWGATEOK*) b=0;; (*) b=1;; esac
+[ "$a$b" = 00 ] || { echo "--59 返工提交数闸与自动推导--"; printf '%s\n' "$rwgate_out" | tail -40; }
+ok "返工提交数闸：check_rework_commits 按 len(non_wip)<required_items 判定（1/2/2+WIP 违规、3 真提交放行、required_items=1 放行）；check_auto_rework 不传 required_items 时从 rounds=1 + 真实 before_head + rework-1.md 的 3 条「没过的问题」自动推导，2 提交拦下且报提交数不足（不误报禁删测试断言）、3 提交放行，rounds=0 旧场景照旧放行；write_rework 草稿含 form resolve 与分提交指引 $a$b" $(( a | b ))

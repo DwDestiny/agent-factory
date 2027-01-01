@@ -914,3 +914,147 @@ PY
 d=$?
 [ "$a" = 0 ] && [ "$b" = 0 ] && [ "$c" = 0 ] && [ "$d" = 0 ]; r=$?; [ $r = 0 ] || { echo "--f14 a=$a b=$b c=$c d=$d--"; cat "$T/stale-old.log" "$T/stale-forge.log" 2>/dev/null; }
 ok "旧阶段遗留结果表不串轮：别的活/另一阶段的旧表被忽略、落回散文兜底并记 mismatches；同 job/step 只差轮次的表仍严格拦截（valid=false）" $r
+
+# f15. /dev/null 证据拒收（直接写 /dev/null 与 _tmp/evidence/ 里指向 /dev/null 的软链接）与 form resolve 正反向：
+#      form resolve F1 --as fixed --why "已修" / F2 --as wontfix --why "刻意保留" 成功并落盘；非法 --as maybe、空 --why 退 2
+#      （负向核对：norm_evidence 去掉 /dev/null 检查或 resolve 不校验 --as/--why，对应 rc 断言红）
+mk formnullw seed
+fnull_out="$(python3 - "$H" "$PWD" <<'PYFORMNULL' 2>&1
+import json, os, shutil, subprocess, sys
+H, root = sys.argv[1], sys.argv[2]
+wt = os.path.join(root, "_tmp", "wt-formnullw")
+box = os.path.join(root, "_tmp", "form-null-box")
+shutil.rmtree(box, ignore_errors=True); os.makedirs(box)
+for n in ("form", "forms.py"):
+    shutil.copy2(os.path.join(H, "scripts", n), os.path.join(box, n))
+os.chmod(os.path.join(box, "form"), 0o755)
+env = dict(os.environ); env["PATH"] = box + os.pathsep + env.get("PATH", "")
+brief = "角色：作者\n资源：cpu=0.1 mem=0.1\n# 任务\n## 判据\n- A1 [测试] true → 退出 0\n- A2 [界面] 看按钮 → 按钮显示\n"
+bp = os.path.join(box, "brief.md")
+open(bp, "w", encoding="utf-8").write(brief)
+for fn in ("form-state.json", "result.json"):
+    try: os.unlink(os.path.join(wt, "_tmp", "evidence", fn))
+    except FileNotFoundError: pass
+p = subprocess.run(["python3", os.path.join(box, "forms.py"), "config", "--brief", bp, "--job", "formnull",
+                    "--step", "build", "--round", "r-null", "--dir", box], cwd=wt, text=True,
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+assert p.returncode == 0, (p.returncode, p.stdout)
+def run(*args):
+    q = subprocess.run(args, cwd=wt, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return q.returncode, q.stdout
+rc, out = run("form", "check", "A1", "--", "true"); assert rc == 0, (rc, out)
+evdir = os.path.join(wt, "_tmp", "evidence"); os.makedirs(evdir, exist_ok=True)
+rc, out = run("form", "item", "A2", "PASS", "--got", "按钮", "--evidence", "/dev/null")
+assert rc == 2 and "/dev/null" in out, ("直接 /dev/null 应退 2 拒收", rc, out)
+lnk = os.path.join(evdir, "devnull-link")
+if os.path.lexists(lnk): os.unlink(lnk)
+os.symlink("/dev/null", lnk)
+rc, out = run("form", "item", "A2", "PASS", "--got", "按钮", "--evidence", "_tmp/evidence/devnull-link")
+assert rc == 2 and "/dev/null" in out, ("指向 /dev/null 的软链接应退 2 拒收", rc, out)
+open(os.path.join(evdir, "a2.txt"), "w", encoding="utf-8").write("按钮显示\n")
+rc, out = run("form", "item", "A2", "PASS", "--got", "按钮显示", "--evidence", "_tmp/evidence/a2.txt")
+assert rc == 0, (rc, out)
+rc, out = run("form", "resolve", "F1", "--as", "maybe", "--why", "x")
+assert rc == 2 and "fixed" in out and "wontfix" in out, ("非法 --as 应退 2", rc, out)
+rc, out = run("form", "resolve", "F1", "--as", "fixed", "--why", "")
+assert rc == 2, ("空 --why 应退 2", rc, out)
+rc, out = run("form", "resolve", "F1", "--as", "fixed", "--why", "已修")
+assert rc == 0, (rc, out)
+rc, out = run("form", "resolve", "F2", "--as", "wontfix", "--why", "刻意保留")
+assert rc == 0, (rc, out)
+st = json.load(open(os.path.join(evdir, "form-state.json"), encoding="utf-8"))
+res = st.get("resolutions") or {}
+assert res.get("F1", {}).get("disposition") == "fixed" and res.get("F1", {}).get("why") == "已修", res
+assert res.get("F2", {}).get("disposition") == "wontfix" and res.get("F2", {}).get("why") == "刻意保留", res
+print("FORMNULLOK")
+PYFORMNULL
+)"; a=$?
+case "$fnull_out" in *FORMNULLOK*) b=0;; (*) b=1;; esac
+[ "$a$b" = 00 ] || { echo "--f15 /dev/null 与 form resolve--"; printf '%s\n' "$fnull_out" | tail -35; }
+ok "form item 拒收 /dev/null 与 _tmp/evidence/ 指向 /dev/null 的软链接（退 2）；form resolve 正反向：fixed/wontfix 落盘、非法 --as 与空 --why 退 2 $a$b" $(( a | b ))
+
+# f16. 真实 write_rework 格式（## 没过的问题 含 F1 [中] 与 F2 [轻]）生成 form.json 的 prior_findings 核销正反向：
+#      只核销 F1 漏 F2 时 form submit PASS 退 2 并提示 form resolve F2；补齐 F2 后 submit PASS 退 0，collect 报 valid=true、resolutions 含 F1/F2；
+#      无 prior_findings 的普通任务书仍照旧直接 form submit PASS 退 0
+#      （负向核对：parse_prior_findings_text 不认 write_rework 的「## 没过的问题」节，prior_findings 空、漏 F2 也退 0，红）
+mk formpriow seed
+fprio_out="$(python3 - "$H" "$PWD" "$T" <<'PYFORMPRIO' 2>&1
+import json, os, shutil, subprocess, sys, tempfile
+H, root, T = sys.argv[1], sys.argv[2], sys.argv[3]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump, forms as forms_mod
+assert forms_mod.parse_prior_findings_text("## 没过的问题\n- 审查：F10 [中] 甲\n- 验收：F2 [轻] 乙\n- 审查：F1 无级别也认\n") == ["F1", "F2", "F10"]
+assert forms_mod.parse_prior_findings_text("## 审查/验收 判了\n- 验收：F2 [轻] 乙\n- 审查：F1 [中] 甲\n") == ["F1", "F2"]
+assert forms_mod.parse_prior_findings_text("待处置问题：F2, F1, F2\n") == ["F1", "F2"]
+assert forms_mod.parse_prior_findings_text("# 普通任务书\nA1 [测试] x → y\n") == []
+assert forms_mod.parse_prior_findings_text("# 普通任务书\n- 说明：示例 F9 [中]；1. [阻断] F8\n") == []
+assert forms_mod.parse_prior_findings_text("# 普通任务书\n说明：上一轮审查判了 NO，参考 F7。\n") == []
+wt = os.path.join(root, "_tmp", "wt-formpriow")
+box = os.path.join(root, "_tmp", "form-prio-box")
+shutil.rmtree(box, ignore_errors=True); os.makedirs(box)
+for n in ("form", "forms.py"):
+    shutil.copy2(os.path.join(H, "scripts", n), os.path.join(box, n))
+os.chmod(os.path.join(box, "form"), 0o755)
+env = dict(os.environ); env["PATH"] = box + os.pathsep + env.get("PATH", "")
+def run(*args):
+    q = subprocess.run(args, cwd=wt, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return q.returncode, q.stdout
+def config(job, rnd, brief):
+    for fn in ("form-state.json", "result.json"):
+        try: os.unlink(os.path.join(wt, "_tmp", "evidence", fn))
+        except FileNotFoundError: pass
+    bp = os.path.join(box, job + ".md")
+    open(bp, "w", encoding="utf-8").write(brief)
+    p = subprocess.run(["python3", os.path.join(box, "forms.py"), "config", "--brief", bp, "--job", job,
+                        "--step", "build", "--round", rnd, "--dir", box], cwd=wt, text=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert p.returncode == 0, (job, p.returncode, p.stdout)
+    return bp, json.load(open(os.path.join(box, "form.json"), encoding="utf-8"))
+evdir = os.path.join(wt, "_tmp", "evidence"); os.makedirs(evdir, exist_ok=True)
+open(os.path.join(evdir, "a2.txt"), "w", encoding="utf-8").write("按钮显示\n")
+rwroot = tempfile.mkdtemp(dir=T)
+bd = os.path.join(rwroot, "_tmp", "factory", "rwgen"); os.makedirs(bd)
+open(os.path.join(bd, "brief.md"), "w", encoding="utf-8").write(
+    "角色：作者\n资源：cpu=0.1 mem=0.1\n# 任务\n## 判据\n- A1 [测试] true → 退出 0\n- A2 [界面] 看按钮 → 按钮显示\n")
+plan = {"author_job": "rwgen", "files": ["scripts/a.py"], "steps": {
+    "审查": {"status": "FAIL", "out": "/tmp/o1", "findings": [
+        {"id": "F2", "severity": "轻", "where": "scripts/a.py:2", "what": "问题二", "expect": "改好"}]},
+    "验收": {"status": "FAIL", "out": "/tmp/o2", "findings": [
+        {"id": "F1", "severity": "中", "where": "scripts/a.py:1", "what": "问题一", "expect": "改好"}]}}}
+rwtext, _ = pump.write_rework(rwroot, {"rounds": {"rwgen": 1}}, "rwgen", plan)
+assert "## 没过的问题" in rwtext and "F1 [中]" in rwtext and "F2 [轻]" in rwtext, rwtext
+assert rwtext.index("F2 [轻]") < rwtext.index("F1 [中]"), rwtext
+bp, cfg = config("formprior", "r-prior", rwtext)
+assert cfg.get("prior_findings") == ["F1", "F2"], cfg.get("prior_findings")
+rc, out = run("form", "check", "A1", "--", "true"); assert rc == 0, (rc, out)
+rc, out = run("form", "item", "A2", "PASS", "--got", "按钮显示", "--evidence", "_tmp/evidence/a2.txt")
+assert rc == 0, (rc, out)
+rc, out = run("form", "resolve", "F1", "--as", "fixed", "--why", "已修"); assert rc == 0, (rc, out)
+rc, out = run("form", "submit", "PASS", "--why", "只核销了 F1")
+assert rc == 2 and "form resolve F2" in out, ("漏 F2 应退 2 并提示 form resolve F2", rc, out)
+rc, out = run("form", "resolve", "F2", "--as", "wontfix", "--why", "刻意保留"); assert rc == 0, (rc, out)
+rc, out = run("form", "submit", "PASS", "--why", "两条都核销")
+assert rc == 0, (rc, out)
+outp = os.path.join(T, "formprior-collect.json")
+p = subprocess.run(["python3", os.path.join(box, "forms.py"), "collect", "--job", "formprior", "--step", "build",
+                    "--round", "r-prior", "--out", outp, "--brief", bp, "--worktree", wt],
+                   cwd=wt, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+assert p.returncode == 0, (p.returncode, p.stdout)
+x = json.load(open(outp, encoding="utf-8"))
+assert x.get("valid") is True and x.get("status") == "PASS", x
+rids = sorted(r.get("id") for r in (x.get("resolutions") or []))
+assert rids == ["F1", "F2"], x.get("resolutions")
+plain = "角色：作者\n资源：cpu=0.1 mem=0.1\n# 任务\n## 判据\n- A1 [测试] true → 退出 0\n- A2 [界面] 看按钮 → 按钮显示\n"
+bp2, cfg2 = config("formplain", "r-plain", plain)
+assert cfg2.get("prior_findings") == [], cfg2.get("prior_findings")
+rc, out = run("form", "check", "A1", "--", "true"); assert rc == 0, (rc, out)
+rc, out = run("form", "item", "A2", "PASS", "--got", "按钮显示", "--evidence", "_tmp/evidence/a2.txt")
+assert rc == 0, (rc, out)
+rc, out = run("form", "submit", "PASS", "--why", "普通任务书照旧过")
+assert rc == 0, (rc, out)
+print("FORMPRIOOK")
+PYFORMPRIO
+)"; a=$?
+case "$fprio_out" in *FORMPRIOOK*) b=0;; (*) b=1;; esac
+[ "$a$b" = 00 ] || { echo "--f16 write_rework prior_findings 核销--"; printf '%s\n' "$fprio_out" | tail -35; }
+ok "真实 write_rework 的「## 没过的问题」节生成 form.json：prior_findings 含 F1/F2；只核销 F1 漏 F2 时 submit PASS 退 2 并提示 form resolve F2；补齐后 submit PASS 退 0、collect valid=true 且 resolutions 含 F1/F2；普通任务书无 prior_findings 照旧 PASS 退 0 $a$b" $(( a | b ))
