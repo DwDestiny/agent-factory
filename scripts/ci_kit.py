@@ -17,6 +17,9 @@ WIN_RE = re.compile(r"windows|win-", re.I)
 FAIL_CONCLUSIONS = {"failure", "cancelled", "timed_out", "startup_failure"}
 TEMPLATE_REL = os.path.join("assets", "examples", "ci-skill-template.md")
 AUTO_PY_TEST_CMDS = ("python3 -m unittest discover -s tests", "python3 -m pytest -q")
+DEFAULT_JOB_TIMEOUT_MIN = 360   # GitHub Actions 作业没写 timeout-minutes 时的默认上限（分钟）
+CI_WAIT_FLOOR_S = 3600          # 与 scripts/selfcheck/pump_b.sh 同一口径：CI_WAIT_S 不得低于 3600
+CI_WAIT_QUEUE_MARGIN_S = 600    # 分片超时之外给 macOS 排队留的余量（秒）
 
 
 def usage():
@@ -724,10 +727,135 @@ def _load_workflow_doc(text, filename=""):
     return _yaml_parse_lines(text.splitlines(), filename)
 
 
+def _numeric_timeout(value):
+    if isinstance(value, bool) or value is None: return None
+    if isinstance(value, (int, float)): return value if value > 0 else None
+    if isinstance(value, str):
+        s = value.strip()
+        try:
+            f = float(s) if "." in s else int(s)
+            return f if f > 0 else None
+        except ValueError:
+            return None
+    return None
+
+
+def _eval_timeout_value(raw, combo):
+    """timeout-minutes 单值静态求值：数字、数字字符串或可静态求值的表达式；求不出返回 (False, None)。"""
+    if isinstance(raw, str) and "${{" in raw:
+        s = raw.strip(); exprs = _find_expressions(s)
+        if not exprs or any(not e[3] for e in exprs): return False, None
+        pieces, pos = [], 0
+        for start, end, inner, _ in exprs:
+            ok, val = _evaluate_expression(inner, combo)
+            if not ok: return False, None
+            pieces.append(s[pos:start]); pieces.append(_scalar_text(val)); pos = end
+        pieces.append(s[pos:])
+        text = "".join(pieces).strip()
+        if "${{" in text: return False, None
+        num = _numeric_timeout(text)
+        return (num is not None), num
+    num = _numeric_timeout(raw)
+    return (num is not None), num
+
+
+def _resolve_timeout_minutes(raw, combos):
+    """返回 (数值, 未解析表达式或 None)。raw 为 None 表示未写，由调用方按 GitHub 默认 360 分钟算。"""
+    if raw is None: return None, None
+    vals = []
+    for combo in (combos or [{}]):
+        ok, val = _eval_timeout_value(raw, combo)
+        if not ok:
+            marker = str(raw).strip()
+            return None, marker if marker else repr(raw)
+        vals.append(val)
+    return (max(vals) if vals else None), None
+
+
+def _proj_config(root, key):
+    """项目 .factory/config 里的键（每行 KEY=VALUE，# 开头不算）；环境变量优先，与 scripts/pump.py 同口径。"""
+    v = (os.environ.get(key) or "").strip()
+    if v: return v
+    try:
+        text = (root / ".factory" / "config").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("#") or "=" not in s: continue
+        k, _, val = s.partition("=")
+        if k.strip() == key: return val.strip()
+    return ""
+
+
+def _gh_glob_match(pattern, branch):
+    pat = str(pattern).strip(); out = []; i = 0
+    while i < len(pat):
+        c = pat[i]
+        if c == "*":
+            if i + 1 < len(pat) and pat[i + 1] == "*": out.append(".*"); i += 2; continue
+            out.append("[^/]*")
+        elif c == "?": out.append("[^/]")
+        else: out.append(re.escape(c))
+        i += 1
+    try: return re.fullmatch("".join(out), branch) is not None
+    except re.error: return False
+
+
+def _branch_matches(branches, ignore, branch):
+    if branches and not any(_gh_glob_match(p, branch) for p in branches): return False
+    if ignore and any(_gh_glob_match(p, branch) for p in ignore): return False
+    return True
+
+
+def _read_ci_wait_s(pump_path):
+    """只认 scripts/pump.py 顶层 CI_WAIT_S 赋值（兼容类型注解）；返回 (found, value, error)。"""
+    try:
+        text = pump_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        return True, None, "读不到 scripts/pump.py：%s" % e
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError) as e:
+        return True, None, "scripts/pump.py 解析失败：%s" % e
+    found = False; value = None; bad = None
+    for node in tree.body:
+        v = None
+        if isinstance(node, ast.Assign):
+            if not any(isinstance(t, ast.Name) and t.id == "CI_WAIT_S" for t in node.targets): continue
+            v = node.value
+        elif isinstance(node, ast.AnnAssign):
+            if not (isinstance(node.target, ast.Name) and node.target.id == "CI_WAIT_S" and node.value is not None): continue
+            v = node.value
+        else:
+            continue
+        found = True
+        try:
+            val = ast.literal_eval(v)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            val = None
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or val <= 0:
+            value = None; bad = "CI_WAIT_S 不是可静态求值的正整数"
+        else:
+            value = int(val) if float(val).is_integer() else val; bad = None
+    if not found: return False, None, None
+    if bad: return True, None, bad
+    return True, value, None
+
+
 def parse_workflow_text(text, filename=""):
     doc = _load_workflow_doc(text, filename)
     if not isinstance(doc, dict): doc = {}
-    wf = {"name": str(doc.get("name") or filename), "push": _on_push(doc.get("on")), "jobs": []}
+    on_val = doc.get("on")
+    push_branches = push_branches_ignore = None
+    if isinstance(on_val, dict) and isinstance(on_val.get("push"), dict):
+        pb = on_val["push"].get("branches"); pbi = on_val["push"].get("branches-ignore")
+        if isinstance(pb, list): push_branches = [str(x) for x in pb]
+        elif isinstance(pb, str): push_branches = [pb]
+        if isinstance(pbi, list): push_branches_ignore = [str(x) for x in pbi]
+        elif isinstance(pbi, str): push_branches_ignore = [pbi]
+    wf = {"name": str(doc.get("name") or filename), "push": _on_push(on_val), "jobs": [],
+          "push_branches": push_branches, "push_branches_ignore": push_branches_ignore}
     for jname, jb in (doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}).items():
         if not isinstance(jb, dict): continue
         ro = jb.get("runs-on")
@@ -735,7 +863,11 @@ def parse_workflow_text(text, filename=""):
         strat = jb.get("strategy") if isinstance(jb.get("strategy"), dict) else {}
         combos, matrix_unresolved = _resolve_matrix(strat.get("matrix"))
         unresolved = [dict(u, job=str(jname), file=filename) for u in matrix_unresolved]
-        wf["jobs"].append({"name": str(jname), "runs_on": runs_on, "combos": combos, "unresolved": unresolved})
+        raw_timeout = jb.get("timeout-minutes")
+        tm_val, tm_bad = _resolve_timeout_minutes(raw_timeout, combos)
+        wf["jobs"].append({"name": str(jname), "runs_on": runs_on, "combos": combos,
+                           "unresolved": unresolved, "timeout_minutes": tm_val,
+                           "timeout_missing": raw_timeout is None, "timeout_unresolved": tm_bad})
     return wf
 
 
@@ -847,7 +979,8 @@ def _analyze_job(job, filename=""):
                     if os_name != "unknown": meta["os"] = os_name; break
     return {"name": job["name"], "count": count, "macos": macos,
             "label_counts": label_counts, "label_meta": label_meta, "labels": all_labels,
-            "unresolved": unresolved}
+            "unresolved": unresolved, "timeout_minutes": job.get("timeout_minutes"),
+            "timeout_missing": job.get("timeout_missing"), "timeout_unresolved": job.get("timeout_unresolved")}
 
 
 def analyze_workflows(root):
@@ -859,6 +992,7 @@ def analyze_workflows(root):
         except (OSError, UnicodeDecodeError) as e: raise RuntimeError("读不到 workflow %s：%s" % (p.name, e))
         wf = parse_workflow_text(text, p.name)
         out.append({"file": p.name, "name": wf["name"], "push": wf["push"],
+                    "push_branches": wf.get("push_branches"), "push_branches_ignore": wf.get("push_branches_ignore"),
                     "jobs": [_analyze_job(j, p.name) for j in wf["jobs"]]})
     return out
 
@@ -1405,13 +1539,84 @@ def cmd_check(opts):
                 field = u.get("field") or "runs-on"
                 violations.append("%s 有未解析表达式（%s）：%s，无法静态核对并发" % (who, field, u.get("expression") or ""))
                 suggestions.append("%s 的 %s 改成可静态求值的字面量/矩阵值或显式 matrix 分片，无法静态展开时按 fail-closed 拦下" % (who, field))
+
+    # CI_WAIT_S 联动校验（仅当 scripts/pump.py 存在且顶层定义 CI_WAIT_S = <整数> 时触发）
+    pump_path = root / "scripts" / "pump.py"
+    ci_wait_s = None
+    triggered = False
+    ci_wait_error = None
+    if pump_path.is_file():
+        triggered, ci_wait_s, ci_wait_error = _read_ci_wait_s(pump_path)
+
+    ci_wait_check = None
+    if triggered:
+        link_ok = True
+        if ci_wait_error:
+            link_ok = False
+            violations.append("CI_WAIT_S 联动校验无法进行：%s" % ci_wait_error)
+            suggestions.append("把 scripts/pump.py 的顶层 CI_WAIT_S 改成可静态求值的正整数（如 CI_WAIT_S = 3600）")
+        max_timeout_min = None
+        max_wf = None
+        max_job = None
+        wfname = _proj_config(root, "FAC_CI_WORKFLOW")
+        prefix = _proj_config(root, "FAC_CI_PREFIX") or "fac-check/"
+        if not prefix.endswith("/"): prefix += "/"
+        sample_branch = prefix + "probe-00000000"
+        relevant = []
+        target_found = False
+        for w in wfs:
+            match_target = bool(wfname) and (w["file"] == wfname or w["name"] == wfname)
+            if match_target: target_found = True
+            if not w["push"] and not match_target: continue
+            if wfname and not match_target and not _branch_matches(w.get("push_branches"), w.get("push_branches_ignore"), sample_branch):
+                continue
+            relevant.append(w)
+        if wfname and not target_found:
+            link_ok = False
+            violations.append("FAC_CI_WORKFLOW=%s 在 .github/workflows/ 找不到对应 workflow，无法核对 CI_WAIT_S" % wfname)
+            suggestions.append("把 .factory/config 或环境里的 FAC_CI_WORKFLOW 改成 .github/workflows/ 下真实存在的 workflow 文件名或 name")
+        for w in relevant:
+            for j in w["jobs"]:
+                if j.get("timeout_unresolved") is not None:
+                    link_ok = False
+                    who = "workflow %s 作业 %s" % (w["file"], j["name"])
+                    violations.append("%s 的 timeout-minutes 有未解析表达式：%s，无法静态核对 CI_WAIT_S"
+                                      % (who, j.get("timeout_unresolved")))
+                    suggestions.append("%s 的 timeout-minutes 改成可静态求值的数字/矩阵值，求不出时按 fail-closed 拦下" % who)
+                    continue
+                tm = DEFAULT_JOB_TIMEOUT_MIN if j.get("timeout_missing") else j.get("timeout_minutes")
+                if isinstance(tm, (int, float)) and not isinstance(tm, bool) and tm > 0:
+                    if max_timeout_min is None or tm > max_timeout_min:
+                        max_timeout_min = tm; max_wf = w["file"]; max_job = j["name"]
+        if ci_wait_s is not None and not ci_wait_error and ci_wait_s < CI_WAIT_FLOOR_S:
+            link_ok = False
+            violations.append("CI_WAIT_S %s 低于下限 %d（分片超时+排队至少 %d 秒）"
+                              % (ci_wait_s, CI_WAIT_FLOOR_S, CI_WAIT_FLOOR_S))
+            suggestions.append("把 scripts/pump.py 的顶层 CI_WAIT_S 调到 >= %d" % CI_WAIT_FLOOR_S)
+        need = None
+        if max_timeout_min is not None:
+            need = max_timeout_min * 60 + CI_WAIT_QUEUE_MARGIN_S
+            if ci_wait_s is not None and not ci_wait_error and ci_wait_s <= need:
+                link_ok = False
+                violations.append("CI_WAIT_S %s 不够（最长 timeout-minutes %s，分片超时+排队需 > %s，且不低于 %d）"
+                                  % (ci_wait_s, max_timeout_min, need, CI_WAIT_FLOOR_S))
+                suggestions.append("把 scripts/pump.py 的 CI_WAIT_S 调到 >= %d 且 > %s，或把 workflow timeout-minutes 降到可接受范围"
+                                   % (CI_WAIT_FLOOR_S, need))
+        ci_wait_check = {"ok": link_ok, "ci_wait_s": ci_wait_s,
+                         "max_timeout_minutes": max_timeout_min,
+                         "min_required_s": need if max_timeout_min is not None else None,
+                         "workflow": max_wf, "job": max_job}
+        if ci_wait_error:
+            ci_wait_check["error"] = ci_wait_error
+
     ok = not violations
     detail = [{"file": w["file"], "name": w["name"], "push": w["push"],
                "jobs": [{"name": j["name"], "count": j["count"], "macos": j["macos"],
                         "unresolved": list(j.get("unresolved") or [])} for j in w["jobs"]]} for w in wfs]
     result = {"ok": ok, "limits": {"max_total_jobs": max_total, "max_macos_jobs": max_macos},
               "totals": {"jobs": total, "macos_jobs": macos}, "violations": violations,
-              "suggestions": suggestions, "unresolved": push_unresolved, "workflows": detail}
+              "suggestions": suggestions, "unresolved": push_unresolved, "workflows": detail,
+              "ci_wait_check": ci_wait_check}
     if opts["json"]: emit_json(result)
     else:
         print("CI 资源核对（上限：总 %d / macOS %d）：" % (max_total, max_macos))
