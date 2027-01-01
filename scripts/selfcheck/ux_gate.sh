@@ -95,10 +95,24 @@ PY
 bash "$F" ui ux init-trace demo --source map.md --out "$T/trace.json" >/dev/null 2>&1
 r=$?
 [ "$r" = 0 ] || { echo "init-trace fail"; exit 1; }
-bash "$F" ui ux validate-trace "$T/trace.json" --json >/dev/null 2>&1
+bash "$F" ui ux validate-trace "$T/trace.json" --json > "$T/trace-val.out" 2>&1
 r=$?
-[ "$r" = 0 ] || { echo "validate-trace skeleton fail"; cat "$T/trace.json"; exit 1; }
-ok "init-trace 生成骨架 + validate-trace 通过" $?
+[ "$r" = 0 ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("ok") is True and d.get("has_placeholder") is True and d.get("warnings")' "$T/trace-val.out" || { echo "validate-trace skeleton fail"; cat "$T/trace.json"; cat "$T/trace-val.out"; exit 1; }
+bash "$F" ui ux validate-trace "$T/trace.json" > "$T/trace-val.txt" 2>&1
+r=$?
+[ "$r" = 0 ] && has "$(cat "$T/trace-val.txt")" '真实泳道目标' || { echo "validate-trace non-json placeholder warning missing got $r"; cat "$T/trace-val.txt"; exit 1; }
+# T01：已存在目标文件拒绝静默覆盖（退 2、原文件完好），传 --force 才覆盖
+cp "$T/trace.json" "$T/trace.orig"
+bash "$F" ui ux init-trace demo2 --out "$T/trace.json" > "$T/trace-dup.out" 2>&1
+r=$?
+[ "$r" = 2 ] && has "$(cat "$T/trace-dup.out")" '目标文件已存在' && has "$(cat "$T/trace-dup.out")" '--force' && cmp -s "$T/trace.json" "$T/trace.orig" || { echo "init-trace duplicate must reject without overwrite got $r"; cat "$T/trace-dup.out"; exit 1; }
+bash "$F" ui ux init-trace demo2 --out "$T/trace.json" --json > "$T/trace-dupj.out" 2>&1
+r=$?
+[ "$r" = 2 ] && has "$(cat "$T/trace-dupj.out")" '"ok": false' && has "$(cat "$T/trace-dupj.out")" '目标文件已存在' && has "$(cat "$T/trace-dupj.out")" '"out"' && cmp -s "$T/trace.json" "$T/trace.orig" || { echo "init-trace duplicate --json must reject got $r"; cat "$T/trace-dupj.out"; exit 1; }
+bash "$F" ui ux init-trace demo2 --out "$T/trace.json" --force --json > "$T/trace-force.out" 2>&1
+r=$?
+[ "$r" = 0 ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("ok") is True and json.load(open(sys.argv[2])).get("module") == "demo2"' "$T/trace-force.out" "$T/trace.json" || { echo "init-trace --force should overwrite got $r"; cat "$T/trace-force.out"; exit 1; }
+ok "init-trace 生成骨架 + validate-trace 通过（has_placeholder:true 并提醒改写真实泳道目标），重复执行拒覆盖退 2 且原文件完好，--force 放行退 0" $?
 
 # missing fields / empty entry_pages must fail
 python3 - "$T/badtrace.json" <<'PY'
@@ -717,3 +731,47 @@ if command -v mkfifo >/dev/null 2>&1; then
   rm -f "$FL/pipe"
 fi
 ok "模块内软链类型标签哈希：内部目录/文件软链入摘要、改向/断链/越界/特殊文件 fail-closed、环链稳定" $?
+
+# 18. T02：模块目录本身是软链 .factory/design/<mod> fail-closed
+SLMOD="$T/slmod-target"
+mkdir -p "$SLMOD"
+printf '{"color":"red"}' > "$SLMOD/tokens.json"
+printf 'states' > "$SLMOD/states.md"
+w_trace "$SLMOD/goal-trace.json"
+SLDIG=$(bash "$F" ui ux digest "$SLMOD" --json | python3 -c 'import sys,json;print(json.load(sys.stdin)["digest"])')
+ln -s "$SLMOD" "$T/slmod-link"
+bash "$F" ui ux digest "$T/slmod-link" --json > "$T/slmod-dig.out" 2>&1
+r=$?
+[ "$r" = 2 ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("ok") is False and "软链接" in " ".join(d.get("errors", []))' "$T/slmod-dig.out" || { echo "module dir symlink digest must fail-closed got $r"; cat "$T/slmod-dig.out"; exit 1; }
+w_design "$SLMOD/ux-review.json" "$SLDIG"
+bash "$F" ui ux check "$SLMOD/ux-review.json" --stage design --mod-dir "$T/slmod-link" --json > "$T/slmod-chk.out" 2>&1
+r=$?
+[ "$r" = 2 ] && has "$(cat "$T/slmod-chk.out")" '软链接' || { echo "module dir symlink check must fail-closed got $r"; cat "$T/slmod-chk.out"; exit 1; }
+ok "模块目录本身是软链接：digest 与 check 均 fail-closed 退 2" $?
+
+# 19. T03：v 严格整数（JSON true 不放行）与 severity 低 按 轻 放行
+printf '{"v":true,"module":"m","source":"map.md","goals":[{"id":"G1","system":"s","role":"r","action":"a","handoff":"h","in_scope":true,"entry_pages":["p"],"feature_maps":["f"]}],"glossary":{}}' > "$T/vtrue-trace.json"
+bash "$F" ui ux validate-trace "$T/vtrue-trace.json" --json > "$T/vtrue-trace.out" 2>&1
+r=$?
+[ "$r" = 2 ] && has "$(cat "$T/vtrue-trace.out")" 'v 必须为 1' || { echo "goal-trace v:true must fail got $r"; cat "$T/vtrue-trace.out"; exit 1; }
+w_design "$REV/vtrue.json" "$DIG" '{"v":true}'
+bash "$F" ui ux check "$REV/vtrue.json" --stage design --mod-dir "$MOD" --json > "$T/vtrue-rev.out" 2>&1
+r=$?
+[ "$r" = 2 ] && has "$(cat "$T/vtrue-rev.out")" 'v 必须为 1' || { echo "review v:true must fail got $r"; cat "$T/vtrue-rev.out"; exit 1; }
+w_design "$REV/sev-low.json" "$DIG" '{"findings":[{"severity":"低"}]}'
+bash "$F" ui ux check "$REV/sev-low.json" --stage design --mod-dir "$MOD" >/dev/null 2>&1
+r=$?
+[ "$r" = 0 ] || { echo "severity 低 should pass got $r"; exit 1; }
+ok "v:true 在 goal-trace 与 review 均退 2；severity 低 按轻放行" $?
+
+# 20. T05：漏答 Q10 点名 Q10；设计期未找到有效 goal-trace 排最前且不连带误报 STALE_DIGEST
+w_design "$REV/no-q10.json" "$DIG" '{"questions_answered":{"Q1":{"answer":"a"},"Q2":{"answer":"a"},"Q3":{"answer":"a"},"Q4":{"answer":"a"},"Q5":{"answer":"a"},"Q6":{"answer":"a"},"Q7":{"answer":"a"},"Q8":{"answer":"a"},"Q9":{"answer":"a"}}}'
+bash "$F" ui ux check "$REV/no-q10.json" --stage design --mod-dir "$MOD" --json > "$T/no-q10.out" 2>&1
+r=$?
+[ "$r" = 2 ] && has "$(cat "$T/no-q10.out")" '缺少必答题或答案为空：Q10' || { echo "missing Q10 must name Q10 got $r"; cat "$T/no-q10.out"; exit 1; }
+NT="$T/no-trace-dir"; mkdir -p "$NT"
+w_design "$NT/ux-review.json" "$DIG"
+bash "$F" ui ux check "$NT/ux-review.json" --stage design --json > "$T/no-trace.out" 2>&1
+r=$?
+[ "$r" = 2 ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("reasons", [None])[0] == "设计期必须提供有效的 goal-trace.json", d.get("reasons"); assert "STALE_DIGEST" not in " ".join(d.get("reasons", [])); assert d.get("stale_digest") is False, d.get("stale_digest")' "$T/no-trace.out" || { echo "missing goal-trace should rank first without STALE_DIGEST got $r"; cat "$T/no-trace.out"; exit 1; }
+ok "漏答 Q10 报错点名 Q10；设计期缺 goal-trace 排最前且不误报 STALE_DIGEST" $?

@@ -353,7 +353,7 @@ bad(['form', 'item', 'A2', 'PASS', '--got', 'x', '--evidence', '_tmp/evidence/no
 bad(['form', 'item', 'A2', 'PASS', '--got', 'x', '--evidence', '_tmp/evidence/../x.txt'], '爬出工作树')
 bad(['form', 'item', 'A1', 'PASS', '--got', '我跑了'], '是[测试]', 'form check A1')
 bad(['form', 'finding', 'F1', '--criterion', 'A9', '--severity', '轻', '--category', '界面', '--where', 'x', '--what', 'x', '--expect', 'x'], 'criterion', 'A1')
-bad(['form', 'finding', 'F1', '--criterion', 'A1', '--severity', '低', '--category', '界面', '--where', 'x', '--what', 'x', '--expect', 'x'], 'severity', '阻断|中|轻')
+bad(['form', 'finding', 'F1', '--criterion', 'A1', '--severity', '极低', '--category', '界面', '--where', 'x', '--what', 'x', '--expect', 'x'], 'severity', '阻断|中|轻')
 bad(['form', 'finding', 'F1', '--criterion', 'A1', '--severity', '轻', '--category', '别的', '--where', 'x', '--what', 'x', '--expect', 'x'], 'category', '界面|逻辑|缺功能|交互|文案|安全')
 bad(['form', 'finding', 'F1', '--criterion', 'A1', '--severity', '轻', '--category', '界面', '--where', 'x'], '缺', '--what')
 rc, out = run('form', 'check', 'A1', '--', 'false')
@@ -1058,3 +1058,54 @@ PYFORMPRIO
 case "$fprio_out" in *FORMPRIOOK*) b=0;; (*) b=1;; esac
 [ "$a$b" = 00 ] || { echo "--f16 write_rework prior_findings 核销--"; printf '%s\n' "$fprio_out" | tail -35; }
 ok "真实 write_rework 的「## 没过的问题」节生成 form.json：prior_findings 含 F1/F2；只核销 F1 漏 F2 时 submit PASS 退 2 并提示 form resolve F2；补齐后 submit PASS 退 0、collect valid=true 且 resolutions 含 F1/F2；普通任务书无 prior_findings 照旧 PASS 退 0 $a$b" $(( a | b ))
+
+# f17. T03：严重度别名 低 -> 轻
+python3 - "$H" <<'PYLOW'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import forms
+assert forms.canonical_severity("低") == "轻", forms.canonical_severity("低")
+assert forms.canonical_severity("轻") == "轻"
+PYLOW
+ok "canonical_severity(\"低\") == \"轻\"" $?
+
+# f18. T06：_tmp 或 _tmp/evidence 本身是软链接时 norm_evidence 拒绝并返回清晰错误
+python3 - "$H" "$T" <<'PYFEVID'
+import os, shutil, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import forms
+# 1) _tmp/evidence 指向工作树外
+wt = tempfile.mkdtemp(dir=T)
+outside = tempfile.mkdtemp(dir=T)
+open(os.path.join(outside, "a.txt"), "w", encoding="utf-8").write("x")
+os.makedirs(os.path.join(wt, "_tmp"), exist_ok=True)
+os.symlink(outside, os.path.join(wt, "_tmp", "evidence"))
+rel, real, why = forms.norm_evidence("_tmp/evidence/a.txt", wt)
+assert rel is None and real is None and "软链接" in why and "工作树外" in why, (rel, real, why)
+# 2) _tmp 本身是软链接
+wt2 = tempfile.mkdtemp(dir=T)
+outside2 = tempfile.mkdtemp(dir=T)
+os.makedirs(os.path.join(outside2, "evidence"))
+open(os.path.join(outside2, "evidence", "a.txt"), "w", encoding="utf-8").write("x")
+os.symlink(outside2, os.path.join(wt2, "_tmp"))
+rel, real, why = forms.norm_evidence("_tmp/evidence/a.txt", wt2)
+assert rel is None and real is None and "软链接" in why, (rel, real, why)
+# 3) _tmp/evidence 指向工作树内也仍按软链接拒绝
+wt3 = tempfile.mkdtemp(dir=T)
+os.makedirs(os.path.join(wt3, "_tmp", "real-evidence"))
+open(os.path.join(wt3, "_tmp", "real-evidence", "a.txt"), "w", encoding="utf-8").write("x")
+os.symlink(os.path.join(wt3, "_tmp", "real-evidence"), os.path.join(wt3, "_tmp", "evidence"))
+rel, real, why = forms.norm_evidence("_tmp/evidence/a.txt", wt3)
+assert rel is None and real is None and "软链接" in why, (rel, real, why)
+# 4) 正常目录照放行
+wt4 = tempfile.mkdtemp(dir=T)
+os.makedirs(os.path.join(wt4, "_tmp", "evidence"))
+open(os.path.join(wt4, "_tmp", "evidence", "a.txt"), "w", encoding="utf-8").write("x")
+rel, real, why = forms.norm_evidence("_tmp/evidence/a.txt", wt4)
+assert rel == "_tmp/evidence/a.txt" and why == "", (rel, real, why)
+print("FORMEVIDOK")
+PYFEVID
+r=$?
+[ "$r" = 0 ] || echo "--f18 norm_evidence 软链证据根--"
+ok "norm_evidence 拒绝 _tmp 或 _tmp/evidence 本身为软链接（含指到仓外及仓内），正常证据仍通过" "$r"

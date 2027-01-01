@@ -749,6 +749,9 @@ import adopt_deep_audit
 f_missing = adopt_deep_audit.inspect_ux_standard(os.path.join(uxa, "missing"))
 assert len(f_missing) == 1 and f_missing[0]["module"] == "home", f_missing
 assert set(f_missing[0]["missing_or_failed"]) == {"goal-trace.json", "ux-review.json"}, f_missing
+assert "fac ui ux init-trace" in f_missing[0]["suggestion"], f_missing[0]
+assert "fac ui ux check" in f_missing[0]["suggestion"], f_missing[0]
+assert "fac ui gate freeze" in f_missing[0]["suggestion"], f_missing[0]
 f_stale = adopt_deep_audit.inspect_ux_standard(os.path.join(uxa, "valid"))
 assert len(f_stale) == 1 and f_stale[0]["missing_or_failed"] == ["ux-review.json"], f_stale
 print("AP10OK")
@@ -757,3 +760,34 @@ r10_py=$?
 [ "$ux_rc1" = 0 ] && [ "$ux_rc2" = 0 ] && [ "$ux_rc3" = 0 ] && [ "$ux_rc4" = 0 ] && [ "$ux_rc5" = 0 ] && [ "$r10_py" = 0 ]; r10=$?
 [ "$r10" = 0 ] || { echo "--ap10 failed: rc=$ux_rc1/$ux_rc2/$ux_rc3/$ux_rc4/$ux_rc5 py=$r10_py--"; for f in "$AP_BASE"/ux_*.err; do [ -s "$f" ] && { echo "== $f"; cat "$f"; }; done; }
 ok "体验标准体检正反回归：FAC_UI=no 与无 design 模块跳过；缺 goal-trace/ux-review 报 missing；补齐合法 goal-trace 与新鲜摘要 ux-review 报 ok；改坏 tokens.css 摘要过期复现 missing（负向：任一步状态不符就红）" "$r10"
+
+# 10b. T02：模块目录本身是软链 .factory/design/escape 检出 symlink_escape 告警，建议含 fac ui ux
+UXSL="$AP_BASE/ux-symlink"; mkdir -p "$UXSL/.factory/design" "$AP_BASE/ux-escape-outside"
+printf 'FAC_UI=yes\n' > "$UXSL/.factory/config"
+ln -s "$AP_BASE/ux-escape-outside" "$UXSL/.factory/design/escape"
+UXSL_ROOT="$UXSL" python3 - "$H" <<'PYUXSL'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import adopt_deep_audit
+out = adopt_deep_audit.inspect_ux_standard(os.environ["UXSL_ROOT"])
+assert len(out) == 1 and out[0]["module"] == "escape", out
+assert out[0]["missing_or_failed"] == ["symlink_escape"], out
+assert "软链接" in out[0]["detail"], out[0]
+assert "fac ui ux" in out[0]["suggestion"], out[0]
+PYUXSL
+r10b=$?
+# .factory/design 本身为软链接同样告警
+UXDL="$AP_BASE/ux-designlink"; mkdir -p "$UXDL/.factory" "$AP_BASE/ux-design-outside/home"
+printf 'FAC_UI=yes\n' > "$UXDL/.factory/config"
+ln -s "$AP_BASE/ux-design-outside" "$UXDL/.factory/design"
+UXDL_ROOT="$UXDL" python3 - "$H" <<'PYUXDL'
+import os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts"))
+import adopt_deep_audit
+out = adopt_deep_audit.inspect_ux_standard(os.environ["UXDL_ROOT"])
+assert len(out) == 1 and out[0]["missing_or_failed"] == ["symlink_escape"], out
+assert "软链接" in out[0]["detail"] and "fac ui ux" in out[0]["suggestion"], out[0]
+PYUXDL
+r10c=$?
+[ "$r10b" = 0 ] && [ "$r10c" = 0 ]
+ok "体验标准体检·软链逃逸（模块目录与 .factory/design 本身）检出 symlink_escape 安全告警，建议含 fac ui ux" $?
