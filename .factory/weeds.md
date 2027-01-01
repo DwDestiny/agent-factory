@@ -1003,6 +1003,15 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - **`新97` 判据估时求和硬拦与校准**：`brief-check.sh` 拦单条判据串 ≥3 节或求和 >300s，并把 `common.sh:280` `wakehook` 估时由 39s 校准至实测 87s；
    - **`新117`/`新97`/`新124`/`新125`/`新122`/`新123`**：`fac add` 符号/缺省值入队核、`ci_kit.py check` 联动校验 `CI_WAIT_S` 与 `timeout-minutes`、`forms.py`/`pump_rework.py` finding 去向与返工提交数闸、`evidence.sh` 非活目录与退出码明细、及 `gates2c.sh:699` 共享 verdict 隔离。
 
+## 第五十九次巡园 2027-01-01（garden-sweep-0101-0619，pi-beam）
+
+窗口自 `2026-12-31 22:16:56` 起 `origin/main` 落 3 提交（`451eed4c` 七页地图同步、`2e1faf6f` `0.17.0-beta.2` 发版文档、`3b7ea50a` `0.17.0` 正式版同步）；主桶 `36,797/38,000 B`（余 `1,203 B`）、`plan` 桶 `14,784/16,000 B`（余 `1,216 B`），保留占用 0；3 件 9 行过程打分全过（`v015-relay-core-验收`、`v015b3-cg-real-cli`、`v015b2-qw-failover-验收`，0 差评，`fac swept` 入账）。
+
+1. **本窗无新类、无新增拦法失效、无新增地图漏项**：
+   - 3 份 0B CI 轮均为主动 `--drop` 停止，不算环境复发。
+   - 既有 `新118` 换层、`新97` 判据求和硬拦与 `wakehook` 估时校准、`新117` 符号核、`新122` `ci_kit`/`evidence.sh` 治理、`新124`/`新125` 返工提交数与 finding 去向闸已由 `v0.18.0` Wave 0 并行消化中；`新123`（`gates2c.sh` 共享 verdict 隔离）排入 Wave 1 `W1-3`。
+
+
 
 
 
