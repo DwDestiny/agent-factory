@@ -51,7 +51,7 @@ while todo:
     seen.add(s)
     todo += [d for d in files if d not in seen and cites(s, d)]
 
-watch = re.compile(r"(references|assets/(templates|examples|swimlane|commands)|scripts)/")
+watch = re.compile(r"(references|assets/(templates|examples|swimlane|commands|ux-standard)|scripts)/")
 lost = [rel[p] for p in files if p not in seen and watch.match(rel[p])]
 print("\n".join(sorted(lost)))
 sys.exit(1 if lost else 0)
