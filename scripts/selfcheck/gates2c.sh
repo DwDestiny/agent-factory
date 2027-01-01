@@ -1275,7 +1275,7 @@ has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || ft269_f3_bad="${ft2
 [ $r = 0 ] || { echo "--F1/F2/F3 第4轮 lp=$t269f12_lp/$t269f3_lp bad=$t269b_bad f3=$ft269_f3_bad--"; printf '%s\n' "$o"; }
 ok "v018 第4轮 F1/F2/F3：闭合正向领域名词白名单与平铺括号封死 absent/missed/none/lacks/omit/gone/lost/失去/匮乏/删除失败提示/按失败处理/命令失败报错/嵌套括号/双括号走私/括号前夹带私货/空子项/零宽字符/尾转折；闭合正态子句剥离与 LINE_NEG_RE 加固拦住失败重试没做/失败兜底不可用/缺失败回滚/无失败兜底/无审批失败回滚已实拍/失败回滚未实现/坏了/未测/形同虚设/通过不了，并保留 #238 并列正态子句与 tester@example.invalid、bad12345、页面无白屏、不卡死 正例；多行证据与 verdict fail-closed 结算（正反序混贴、rc=1 FAIL、0 failed, 0 passed、跳过的地图行藏断言头全降 INCONCLUSIVE，合法多行证据与好用：过 + 错误处理清楚 + 链外跳过照常 VERIFIED）" $r
 
-# 20a3. v018 返工第 9 轮：F1 组合否定补全（26 条负例）+ F2 双字否定回顾/零率/检查通过（8 条恢复正例）
+# 20a3. v018 返工第 9/10 轮：F1 组合否定补全 + F2 双字否定回顾/零率/检查通过 + 第 10 轮 R9 F1–F4 漏放与两阶段默认拒绝全矩阵
 FT9_F1_NEG=(
   'cli_exec：过，没有作用'
   'cli_exec：过，无作用'
@@ -1314,7 +1314,65 @@ FT9_F2_POS=(
   'cli_exec：过，出错率 0'
   'cli_exec：过，死循环检查通过'
 )
-python3 - "$H" "${FT9_F2_POS[@]}" -- "${FT9_F1_NEG[@]}" <<'PY9'
+# 第 10 轮 R9 F1–F4 全部 23 条漏放样本
+FT9_R9_NEG=(
+  'cli_exec：过，0 tests were run'
+  'cli_exec：过，0 tests were executed'
+  'cli_exec：过，zero tests were run'
+  'cli_exec：过，0 tests have been run'
+  'cli_exec：过，none of the tests ran'
+  'cli_exec：过，has yet to be run'
+  'cli_exec：过，0 项测试被执行'
+  'cli_exec：过，0 条用例执行'
+  'cli_exec：过，0 次实跑'
+  'cli_exec：过，未达预期'
+  'cli_exec：过，没达预期'
+  'cli_exec：过，不达预期'
+  'cli_exec：过，未达要求'
+  'cli_exec：过，达不到要求'
+  'cli_exec：过，达不到预期'
+  'cli_exec：过，达不到标准'
+  'cli_exec：过，达不到效果'
+  'cli_exec：过，无丝毫效果'
+  'cli_exec：过，无丝毫作用'
+  'cli_exec：过，没有半点效果'
+  'cli_exec：过，没半点作用'
+  'cli_exec：过，未带来丝毫效果'
+  'cli_exec：过，没有一丁点效果'
+)
+# 第 10 轮：粘连/复合词/三重否定/无否定字比较级红线 + 纯良性片段无通过词判 False
+FT9_R9_RED_NEG=(
+  'cli_exec：过，没有出错过'
+  'cli_exec：过，没有出错但没跑'
+  'cli_exec：过，没有问题但失败了'
+  'cli_exec：过，无卡点，丝毫没有作用'
+  'cli_exec：过，并非没有出错'
+  'cli_exec：过，无错误处理'
+  'cli_exec：过，no error handling'
+  'cli_exec：过，0 error handling'
+  'cli_exec：过，Ran 0 tests in 0.000s OK'
+  'cli_exec：过，低于预期'
+  'cli_exec：过，结果有误'
+  '没有出错'
+  'no errors'
+  '0 报错'
+)
+# 第 10 轮：日常正例防误伤样本
+FT9_R9_POS=(
+  'cli_exec：过，completed without error (HTTP 200, port 8080, v0.18.0, 2027-01-01 00:00:00)'
+  'cli_exec：过，0 tests failed, 12 passed, 0 skipped'
+  'cli_exec：过，体验不错、响应不慢、结果不会错、无需登录、输出非空'
+  'cli_exec：过， --no-open --no-color'
+  'cli_exec：过，Cache-Control: no-cache 与 GET /api/not-found 404 校验通过'
+  'cli_exec：过，FAC_UI=no NO_COLOR=1 无界面终端输出无乱码、结果不变'
+  'cli_exec：过，fac fulltest check=0（VERIFIED）'
+  'test_init_mock_only_file_is_pytest_not_unittest ... ok'
+  'returned exit code 0 ok'
+  '0 errors passed'
+  'nonzero passed'
+  '0.5 passed'
+)
+python3 - "$H" "${FT9_F2_POS[@]}" "${FT9_R9_POS[@]}" -- "${FT9_F1_NEG[@]}" "${FT9_R9_NEG[@]}" "${FT9_R9_RED_NEG[@]}" <<'PY9'
 import sys
 sys.path.insert(0, sys.argv[1] + "/scripts")
 import fulltest
@@ -1327,8 +1385,8 @@ if bad:
 PY9
 t9_lp=$?
 t9_bad=""
-# 端到端抽样：4 条 F1 负例在证据正文与 verdict 行都降 INCONCLUSIVE；3 条 F2 正例都 VERIFIED
-for body in 'cli_exec：过，没有作用' 'cli_exec：过，没有产生效果' 'cli_exec：过，not yet run' 'cli_exec：过，0 tests ran'; do
+# 端到端抽样：4 条 F1 负例 + 4 条第 10 轮代表性 R9 负例在证据正文与 verdict 行都降 INCONCLUSIVE；3 条 F2 正例 + 1 条第 10 轮代表性正例都 VERIFIED
+for body in 'cli_exec：过，没有作用' 'cli_exec：过，没有产生效果' 'cli_exec：过，not yet run' 'cli_exec：过，0 tests ran' 'cli_exec：过，0 tests were run' 'cli_exec：过，has yet to be run' 'cli_exec：过，未达预期' 'cli_exec：过，达不到要求'; do
   printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
   printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
   o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
@@ -1338,7 +1396,7 @@ for body in 'cli_exec：过，没有作用' 'cli_exec：过，没有产生效果
   o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
   has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$rc" -ne 0 ] || t9_bad="${t9_bad} [verdict-:${body} rc=${rc}]"
 done
-for body in 'cli_exec：过，没有出错 rc=0' 'cli_exec：过，出错率 0' 'cli_exec：过，死循环检查通过'; do
+for body in 'cli_exec：过，没有出错 rc=0' 'cli_exec：过，出错率 0' 'cli_exec：过，死循环检查通过' 'cli_exec：过，completed without error (HTTP 200, v0.18.0, 00:00:00)'; do
   printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
   printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
   o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
@@ -1351,7 +1409,7 @@ done
 printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
 [ -z "$t9_bad" ] && [ "$t9_lp" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--第9轮 F1/F2 lp=$t9_lp bad=$t9_bad--"; printf '%s\n' "$o"; }
-ok "v018 返工第 9 轮 F1/F2：组合否定补齐中文动词+效果/作用/输出/标准/要求、情态+启动/开始/通过、英文 yet/been/no tests were run/none passed、零执行计数 0 tests ran/0 of 5 passed，全部 26 条负例判 False；双字否定回顾/零率/检查通过恢复 8 条正例判 True；端到端抽样 4 负 3 正在证据正文与 verdict 行结论一致" $r
+ok "v018 返工第 9/10 轮 F1/F2/R9：组合否定补齐中文动词+效果/作用/输出/标准/要求、情态+启动/开始/通过、英文 yet/been/no tests were run/none passed、零执行计数 0 tests ran/0 of 5 passed；第 10 轮两阶段默认拒绝全矩阵（23 条 R9 漏放 + 11 条粘连/复合词/三重否定/比较级红线 + 3 条纯良性片段判 False + 12 条日常正例防误伤判 True）；端到端抽样 8 负 4 正在证据正文与 verdict 行结论一致" $r
 
 # 20b. v018 返工 F2/F3/F4/F5：任务书生成一致性——有 .factory/design/home/ 即使缺 goal-trace.json 也出环节 3 段，含真实 sha、0 处 {{SHA}}、fac ui ux check（0 处 scripts/ui/ux.py / ux.py score）
 FTBU="$T/ft-brief-ux"; mkdir -p "$FTBU/.agents/skills/verify-ux/features" "$FTBU/.factory/design/home"
