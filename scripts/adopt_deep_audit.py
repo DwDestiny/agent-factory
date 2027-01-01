@@ -167,6 +167,75 @@ def _official_exec_wrapper_target(text, official_names):
     return ""
 
 
+def _ux_module():
+    """按需导入 scripts/ui/ux.py；缺失或异常时返回 None（优雅降级）。"""
+    ui_dir = os.path.join(HERE, "ui")
+    if ui_dir not in sys.path:
+        sys.path.insert(0, ui_dir)
+    try:
+        import ux as _ux  # noqa: E402
+        return _ux
+    except Exception:
+        return None
+
+
+def inspect_ux_standard(root):
+    """只读体检界面项目体验标准：.factory/design/<模块>/ 是否补齐 goal-trace.json 与通过的设计期 ux-review.json。"""
+    if not root or not os.path.isdir(root):
+        return []
+    cfg = _kv_file(os.path.join(root, ".factory", "config"))
+    ui = os.environ.get("FAC_UI")
+    if ui is None or str(ui).strip() == "":
+        ui = cfg.get("FAC_UI", "")
+    if str(ui).strip().lower() in ("no", "off", "false", "0"):
+        return []
+    design = os.path.join(root, ".factory", "design")
+    try:
+        modules = sorted(name for name in os.listdir(design)
+                         if not name.startswith(".") and os.path.isdir(os.path.join(design, name)))
+    except OSError:
+        modules = []
+    if not modules:
+        return []
+    ux = _ux_module()
+    out = []
+    for name in modules:
+        mod_dir = os.path.join(design, name)
+        missing = []
+        trace_path = os.path.join(mod_dir, "goal-trace.json")
+        review_path = os.path.join(mod_dir, "ux-review.json")
+        gt_ok = False
+        try:
+            if ux is not None and os.path.isfile(trace_path):
+                r = ux.validate_goal_trace(trace_path=trace_path)
+                gt_ok = bool(isinstance(r, dict) and r.get("ok"))
+        except Exception:
+            gt_ok = False
+        if not gt_ok:
+            missing.append("goal-trace.json")
+        review_ok = False
+        try:
+            if ux is not None and os.path.isfile(review_path):
+                r = ux.evaluate_review(review_path=review_path, root=root, stage="design",
+                                       mod_dir=mod_dir, trace_path=trace_path,
+                                       respect_bypass=False)
+                review_ok = bool(isinstance(r, dict) and r.get("ok"))
+        except Exception:
+            review_ok = False
+        if not review_ok:
+            missing.append("ux-review.json")
+        if not missing:
+            continue
+        out.append({
+            "kind": "ux_standard",
+            "module": _safe(name),
+            "missing_or_failed": [_safe(x) for x in missing],
+            "detail": "模块 {} 体验标准未齐：{}".format(_safe(name), "、".join(missing)),
+            "suggestion": "照 assets/ux-standard/README.md 补齐 goal-trace.json 并跑 /factory-ux 落盘 ux-review.json，再用 fac ui gate freeze <模块> 核验",
+        })
+    return out
+
+
 def inspect_engine_drift(fac_home, skill_dir=None):
     """只读对比 <FAC_HOME>/engines/* 与官方 scripts/engines/*，检测能力标记缺失与脚本漂移。绝不改动任何文件。"""
     if not fac_home:

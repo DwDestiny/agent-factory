@@ -650,3 +650,110 @@ r9a_py=$?
 [ "$r9a_rc" = 0 ] && [ "$r9a_py" = 0 ]; r9a=$?
 [ "$r9a" = 0 ] || { echo "--ap9 failed: rc=$r9a_rc py=$r9a_py--"; cat "$AP_BASE/v17_t05.txt" 2>/dev/null | tail -20; cat "$AP_BASE/v17_t05.err" 2>/dev/null; }
 ok "v017 新用户文案：T05 有 ui_design 缺口的临时仓 fac adopt --patch 输出保留缺口 ID 并提示“运行 fac adopt 查看各项说明与补齐方式，补齐后执行 fac adopt --done”；T06 override 引擎漂移建议含 scripts/engines/README.md" "$r9a"
+
+# 10. 体验标准只读体检正反回归：
+#     FAC_UI=no 跳过；无 .factory/design/ 跳过；有模块但缺 goal-trace.json/ux-review.json 报 missing；
+#     补齐合法 goal-trace.json + 新鲜摘要 ux-review.json 报 ok；改坏 tokens.css 致摘要过期复现 missing。
+UXA="$AP_BASE/ux"; HUX="$AP_BASE/hux"
+mkdir -p "$HUX/dispatch"
+printf 'ask\n' > "$HUX/issue-report-mode"
+ux_adopt() {  # ux_adopt <repo> <out.json> [env...]
+  local repo="$1" out="$2"; shift 2
+  env FAC_HOME="$HUX" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" "$@" \
+    bash "$F" adopt --root "$repo" --json > "$out" 2> "${out%.json}.err"
+}
+
+ap_mkrepo "$UXA/skip_env"
+printf 'FAC_UI=yes\n' > "$UXA/skip_env/.factory/config"
+ux_adopt "$UXA/skip_env" "$AP_BASE/ux_skip_env.json" FAC_UI=no; ux_rc1=$?
+
+ap_mkrepo "$UXA/skip_none"; rm -rf "$UXA/skip_none/.factory/design"
+printf 'FAC_UI=yes\n' > "$UXA/skip_none/.factory/config"
+ux_adopt "$UXA/skip_none" "$AP_BASE/ux_skip_none.json"; ux_rc2=$?
+
+ap_mkrepo "$UXA/missing"
+printf 'FAC_UI=yes\n' > "$UXA/missing/.factory/config"
+ux_adopt "$UXA/missing" "$AP_BASE/ux_missing.json"; ux_rc3=$?
+
+ap_mkrepo "$UXA/valid"
+printf 'FAC_UI=yes\n' > "$UXA/valid/.factory/config"
+printf ':root{--c:1}\n' > "$UXA/valid/.factory/design/home/tokens.css"
+python3 - "$H" "$UXA/valid" <<'PYUXSET'
+import json, os, sys
+H, root = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts", "ui"))
+import ux
+mod = os.path.join(root, ".factory", "design", "home")
+trace = {"v": 1, "module": "home", "source": "map.md",
+         "goals": [{"id": "G1", "system": "web", "role": "主管", "action": "看首页",
+                    "handoff": "看板交回主管", "in_scope": True,
+                    "entry_pages": ["/home"], "feature_maps": ["/home 概览"]}],
+         "glossary": {}}
+with open(os.path.join(mod, "goal-trace.json"), "w", encoding="utf-8") as f:
+    json.dump(trace, f, ensure_ascii=False)
+dg = ux.compute_design_digest(mod_dir=mod)
+assert dg["ok"] and dg["digest"], dg
+review = {
+    "v": 1, "stage": "design", "target_digest": dg["digest"],
+    "dimensions": {
+        "D1_goal": {"max": 18, "score": 17, "evidence": "e"},
+        "D2_flow": {"max": 16, "score": 15, "evidence": "e"},
+        "D3_copy": {"max": 16, "score": 15, "evidence": "e"},
+        "D4_ux": {"max": 15, "score": 14, "evidence": "e"},
+        "D5_visual": {"max": 15, "score": 14, "evidence": "e"},
+        "D6_reality": {"max": 20, "score": 17, "evidence": "e"},
+    },
+    "vetos": [], "veto_triggered": False, "findings": [],
+    "goals_checked": ["G1"], "goals_missing": [],
+    "questions_answered": {q: {"answer": "a"} for q in
+                           ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10")},
+}
+with open(os.path.join(mod, "ux-review.json"), "w", encoding="utf-8") as f:
+    json.dump(review, f, ensure_ascii=False)
+PYUXSET
+ux_adopt "$UXA/valid" "$AP_BASE/ux_ok.json"; ux_rc4=$?
+
+printf ':root{--c:2}\n' > "$UXA/valid/.factory/design/home/tokens.css"
+ux_adopt "$UXA/valid" "$AP_BASE/ux_stale.json"; ux_rc5=$?
+
+python3 - "$H" "$AP_BASE" "$UXA" <<'PYUXCHK'
+import json, os, sys
+H, base, uxa = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def load(name):
+    p = os.path.join(base, name)
+    d = json.load(open(p, encoding="utf-8"))
+    err = open(p[:-5] + ".err", encoding="utf-8").read()
+    assert "Traceback" not in err, (name, err)
+    return d, {x["id"]: x for x in d.get("audit") or []}
+
+want = {
+    "ux_skip_env.json": "skip",
+    "ux_skip_none.json": "skip",
+    "ux_missing.json": "missing",
+    "ux_ok.json": "ok",
+    "ux_stale.json": "missing",
+}
+for fn, status in want.items():
+    d, a = load(fn)
+    assert "ux_standard" in a, (fn, sorted(a))
+    assert a["ux_standard"]["status"] == status, (fn, a["ux_standard"])
+for fn in ("ux_missing.json", "ux_stale.json"):
+    d, a = load(fn)
+    assert "goal-trace.json" in a["ux_standard"]["title"], (fn, a["ux_standard"])
+    assert "home" in a["ux_standard"]["fix"], (fn, a["ux_standard"])
+    assert any(x["id"] == "ux_standard" for x in d.get("missing") or []), (fn, d.get("missing"))
+
+sys.path.insert(0, os.path.join(H, "scripts"))
+import adopt_deep_audit
+f_missing = adopt_deep_audit.inspect_ux_standard(os.path.join(uxa, "missing"))
+assert len(f_missing) == 1 and f_missing[0]["module"] == "home", f_missing
+assert set(f_missing[0]["missing_or_failed"]) == {"goal-trace.json", "ux-review.json"}, f_missing
+f_stale = adopt_deep_audit.inspect_ux_standard(os.path.join(uxa, "valid"))
+assert len(f_stale) == 1 and f_stale[0]["missing_or_failed"] == ["ux-review.json"], f_stale
+print("AP10OK")
+PYUXCHK
+r10_py=$?
+[ "$ux_rc1" = 0 ] && [ "$ux_rc2" = 0 ] && [ "$ux_rc3" = 0 ] && [ "$ux_rc4" = 0 ] && [ "$ux_rc5" = 0 ] && [ "$r10_py" = 0 ]; r10=$?
+[ "$r10" = 0 ] || { echo "--ap10 failed: rc=$ux_rc1/$ux_rc2/$ux_rc3/$ux_rc4/$ux_rc5 py=$r10_py--"; for f in "$AP_BASE"/ux_*.err; do [ -s "$f" ] && { echo "== $f"; cat "$f"; }; done; }
+ok "体验标准体检正反回归：FAC_UI=no 与无 design 模块跳过；缺 goal-trace/ux-review 报 missing；补齐合法 goal-trace 与新鲜摘要 ux-review 报 ok；改坏 tokens.css 摘要过期复现 missing（负向：任一步状态不符就红）" "$r10"

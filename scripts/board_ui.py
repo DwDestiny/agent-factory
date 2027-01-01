@@ -940,6 +940,17 @@ def _quality(snap):
         out.append('<p class="small">真绕闸按闸：{}</p>'.format(
             esc("、".join("{} {} 次".format(x.get("gate"), x.get("count")) for x in byg[:3]))))
     out.append('<p class="small">园丁待拔根：{} 条</p>'.format(int(_safe_float(ql.get("weeds_open")))))
+    ux = (snap.get("quality") or {}).get("ux") or {}
+    if ux and (int(_safe_float(ux.get("design_modules"))) > 0 or str(ux.get("product_score") or "").strip()):
+        dm = int(_safe_float(ux.get("design_modules")))
+        dp = int(_safe_float(ux.get("design_passed")))
+        avg = ux.get("design_avg_score")
+        avg_txt = ("%.1f" % avg) if isinstance(avg, (int, float)) else "—"
+        prod = str(ux.get("product_score") or "").strip()
+        line = "体验审查：设计通过 {}/{}（均分 {}）".format(dp, dm, avg_txt)
+        if prod:
+            line += " · 成品分 {}".format(prod)
+        out.append('<p class="small">{}</p>'.format(esc(line)))
     grades = ql.get("grades") or {}
     gparts = []
     for dim in ("要求", "效率", "规矩"):
@@ -1638,7 +1649,19 @@ JS = r"""
     else out+='<p class="small muted">闸门拦截：无记录</p>';
     var byg=ql.bypass_by_gate||[];
     if(byg.length)out+='<p class="small">真绕闸按闸：'+esc(byg.slice(0,3).map(function(x){return x.gate+' '+x.count+' 次';}).join('、'))+'</p>';
-    out+='<p class="small">园丁待拔根：'+num(ql.weeds_open)+' 条</p><div class="grades">';
+    out+='<p class="small">园丁待拔根：'+num(ql.weeds_open)+' 条</p>';
+    var ux=(snap.quality||{}).ux||{};
+    var uxProd=String(ux.product_score===null||ux.product_score===undefined?'':ux.product_score).trim();
+    var uxDm=Math.trunc(num(ux.design_modules));
+    if(ux&&(uxDm>0||uxProd)){
+      var uxDp=Math.trunc(num(ux.design_passed));
+      var uxAvg=ux.design_avg_score;
+      var uxAvgTxt=(typeof uxAvg==='number'&&isFinite(uxAvg))?uxAvg.toFixed(1):'—';
+      var uxLine='体验审查：设计通过 '+uxDp+'/'+uxDm+'（均分 '+uxAvgTxt+'）';
+      if(uxProd)uxLine+=' · 成品分 '+uxProd;
+      out+='<p class="small">'+esc(uxLine)+'</p>';
+    }
+    out+='<div class="grades">';
     ['要求','效率','规矩'].forEach(function(dim){
       var g=(ql.grades||{})[dim]||{},p=num(g.pass),f=num(g.fail),pctv=(p+f)?(100*p/(p+f)):null;
       out+='<span class="badge '+(pctv!==null&&pctv>=80?'ok':(pctv!==null?'warn':''))+'">'+esc(dim)+' '+(pctv!==null?pct(pctv):'—')+'（过 '+p+' / 不过 '+f+'）</span>';

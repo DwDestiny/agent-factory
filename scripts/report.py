@@ -946,6 +946,158 @@ def _deliveries(project, rows_all, tally_rows, size_rows, acc_rows, landed, land
     return out
 
 
+def _ux_module():
+    ui_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
+    if ui_dir not in sys.path:
+        sys.path.insert(0, ui_dir)
+    try:
+        import ux as _ux  # noqa: E402
+        return _ux
+    except Exception:
+        return None
+
+
+def _read_json_object(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _numeric_dim_scores(dims):
+    if not isinstance(dims, dict) or not dims:
+        return []
+    out = []
+    for item in dims.values():
+        if not isinstance(item, dict):
+            return []
+        score = item.get("score")
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            return []
+        out.append(score)
+    return out
+
+
+def _product_score_from_review(evdir, root, ux):
+    """从 fulltest.tsv 证据目录里的 ux-review.json 安全读取成品分（8/11 列旧记录回退）。"""
+    ev = str(evdir or "").strip()
+    if not ev:
+        return ""
+    if not os.path.isabs(ev) and not os.path.isdir(ev):
+        candidate = os.path.join(root, ev)
+        if os.path.isdir(candidate):
+            ev = candidate
+    review_path = os.path.join(ev, "ux-review.json")
+    data = _read_json_object(review_path)
+    if data is None:
+        return ""
+    score = None
+    if ux is not None:
+        try:
+            r = ux.evaluate_review(review_path=review_path, root=root, stage="product",
+                                   respect_bypass=False)
+        except Exception:
+            r = None
+        if isinstance(r, dict) and _numeric_dim_scores(r.get("dimensions")):
+            score = r.get("total_score")
+    if not (isinstance(score, (int, float)) and not isinstance(score, bool)):
+        vals = _numeric_dim_scores(data.get("dimensions"))
+        if vals:
+            score = sum(vals)
+        else:
+            raw = data.get("total_score")
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                score = raw
+    if not (isinstance(score, (int, float)) and not isinstance(score, bool)):
+        return ""
+    return str(score)
+
+
+def _ux_summary(root):
+    """只读汇总项目体验分：设计期 ux-review.json 分数 + fulltest.tsv 第 12 列成品分（旧记录回退证据目录）。"""
+    out = {
+        "design_modules": 0,
+        "design_passed": 0,
+        "design_invalid": 0,
+        "design_scores": [],
+        "design_avg_score": None,
+        "product_score": "",
+        "product_verdict": "",
+    }
+    design = os.path.join(root, ".factory", "design")
+    try:
+        modules = sorted(name for name in os.listdir(design)
+                         if not name.startswith(".") and os.path.isdir(os.path.join(design, name)))
+    except OSError:
+        modules = []
+    out["design_modules"] = len(modules)
+    ux = _ux_module()
+    scores = []
+    passed = 0
+    invalid = 0
+    for name in modules:
+        mod_dir = os.path.join(design, name)
+        review_path = os.path.join(mod_dir, "ux-review.json")
+        trace_path = os.path.join(mod_dir, "goal-trace.json")
+        if not os.path.isfile(review_path):
+            continue
+        data = _read_json_object(review_path)
+        if data is None:
+            invalid += 1
+            continue
+        r = None
+        try:
+            if ux is not None:
+                r = ux.evaluate_review(review_path=review_path, root=root, stage="design",
+                                       mod_dir=mod_dir, trace_path=trace_path,
+                                       respect_bypass=False)
+        except Exception:
+            r = None
+        if not isinstance(r, dict):
+            vals = _numeric_dim_scores(data.get("dimensions"))
+            if vals:
+                scores.append(sum(vals))
+            else:
+                invalid += 1
+            continue
+        vals = _numeric_dim_scores(r.get("dimensions"))
+        if not vals:
+            invalid += 1
+            continue
+        score = r.get("total_score")
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            score = sum(vals)
+        scores.append(score)
+        if r.get("ok"):
+            passed += 1
+    out["design_scores"] = scores
+    out["design_passed"] = passed
+    out["design_invalid"] = invalid
+    sc = [s for s in scores if isinstance(s, (int, float)) and not isinstance(s, bool)]
+    out["design_avg_score"] = (sum(sc) / len(sc)) if sc else None
+
+    # fulltest.tsv 末尾非空行
+    tsv = os.path.join(root, "_tmp", "factory", "fulltest.tsv")
+    try:
+        with open(tsv, encoding="utf-8", errors="replace") as f:
+            lines = [ln.rstrip("\n") for ln in f if ln.strip()]
+    except OSError:
+        lines = []
+    if lines:
+        cols = lines[-1].split("\t")
+        prod = str(cols[11]).strip() if len(cols) >= 12 else ""
+        if prod:
+            out["product_score"] = prod
+        else:
+            evdir = str(cols[7]).strip() if len(cols) >= 8 else ""
+            out["product_score"] = _product_score_from_review(evdir, root, ux)
+        if out["product_score"] and len(cols) >= 5:
+            out["product_verdict"] = str(cols[4]).strip()
+    return out
+
+
 def project_snapshot(root, t0, t1, now, tz="local", ver=""):
     """一个项目的窗口快照：只读账本，不改文件。"""
     fd = os.path.join(root, "_tmp", "factory")
@@ -1092,6 +1244,7 @@ def project_snapshot(root, t0, t1, now, tz="local", ver=""):
         "diff_size_rows": size_rows,
         "diff_size": _diff_size_summary(size_rows, project=root),
         "versions_seen": sorted(versions, key=_version_key),
+        "ux": _ux_summary(root),
     }
 
 def _engine_names(projects, acc_raw_by_project, now):
@@ -1431,6 +1584,32 @@ def _analyze_core(roots, now, t0, t1, tz="local", ver="", pricing=None):
         "weeds_open": weeds_open,
         "grades": grades,
     }
+    ux_scores = []
+    ux_design_modules = 0
+    ux_design_passed = 0
+    ux_design_invalid = 0
+    ux_product_score = ""
+    ux_product_verdict = ""
+    for p in ps:
+        u = p.get("ux") or {}
+        ux_design_modules += int(u.get("design_modules") or 0)
+        ux_design_passed += int(u.get("design_passed") or 0)
+        ux_design_invalid += int(u.get("design_invalid") or 0)
+        for s in (u.get("design_scores") or []):
+            if isinstance(s, (int, float)):
+                ux_scores.append(s)
+        if not ux_product_score and u.get("product_score"):
+            ux_product_score = u.get("product_score")
+        if not ux_product_verdict and u.get("product_verdict"):
+            ux_product_verdict = u.get("product_verdict")
+    ux_agg = {
+        "design_modules": ux_design_modules,
+        "design_passed": ux_design_passed,
+        "design_invalid": ux_design_invalid,
+        "design_avg_score": (sum(ux_scores) / len(ux_scores)) if ux_scores else None,
+        "product_score": ux_product_score,
+        "product_verdict": ux_product_verdict,
+    }
     versions = sorted({v for p in ps for v in (p.get("versions_seen") or []) if v}, key=_version_key)
     # 逐笔交付明细：几个项目的合起来按合入时间倒序（新的在上）；merged_t 只用来排序，不往外输出
     deliveries = []
@@ -1448,6 +1627,7 @@ def _analyze_core(roots, now, t0, t1, tz="local", ver="", pricing=None):
         "efficiency": {"cache": cache_block, "incremental": incr_block},
         "diff_size": diff_size_block, "reminders": reminders,
         "quality_loop": quality_loop, "versions": versions,
+        "quality": {"ux": ux_agg},
         "first_entries": first_entries,
     }
 
@@ -1760,6 +1940,7 @@ def snapshot(roots, now=None, days=7.0, project=None, period=None, ver=None, tz=
         "diff_size": core["diff_size"],
         "reminders": core.get("reminders") or [],
         "quality_loop": core["quality_loop"],
+        "quality": core.get("quality") or {"ux": {}},
         "versions": core["versions"],
         "compare": compare_block,
     }
