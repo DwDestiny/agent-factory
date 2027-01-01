@@ -20,6 +20,12 @@ since = now - 3 * 86400
 def age(ts):
     m = int(max(0, now - ts) // 60)
     return ("%d 小时" % (m // 60)) if m >= 120 else ("%d 分钟" % m) if m else "刚"
+def hashable(v):
+    try:
+        hash(v)
+        return v
+    except TypeError:
+        return json.dumps(v, ensure_ascii=False, sort_keys=True, default=str)
 say("本机运行证据摘要（最近 3 天；主幕僚身份只读汇总，已脱敏：只有计数、活名和状态）")
 # 1. cost.jsonl：最近 3 天收工行里 rc=73/75/76/124/255 各多少（额度用完 / 环境失败 / 没结论 / 超时 / 被停），坏行跳过
 WATCH = (73, 75, 76, 124, 255)
@@ -54,9 +60,22 @@ else:
     for d in ends:
         k = d.get("fail_kind")
         if k:
+            k = hashable(k)
             kinds[k] = kinds.get(k, 0) + 1
+    other_dist = {}
+    for d in ends:
+        rc = d.get("rc")
+        if rc == 0 or rc in WATCH:
+            continue
+        rc = hashable(rc)
+        other_dist[rc] = other_dist.get(rc, 0) + 1
+    if other > 0:
+        detail = "、".join("rc=%s %d 件" % (rc, n) for rc, n in sorted(other_dist.items(), key=lambda x: (-x[1], str(x[0]))))
+        other_text = "其他退出码 %d 件（%s）" % (other, detail)
+    else:
+        other_text = "其他退出码 0 件"
     say("cost.jsonl：最近 3 天 %d 行（收工 %d 行）：rc=0 %d 件；" % (len(rows), len(ends), ok_n)
-          + "；".join("rc=%d %d 件" % (rc, dist[rc]) for rc in WATCH if dist[rc]) + "；其他退出码 %d 件" % other)
+          + "；".join("rc=%d %d 件" % (rc, dist[rc]) for rc in WATCH if dist[rc]) + "；" + other_text)
     if kinds:
         say("  收工原因：" + "、".join("%s %d" % (k, n) for k, n in sorted(kinds.items(), key=lambda x: -x[1])))
 # 2. 文字节：和 scripts/selfcheck/text.sh 同一算法。主桶 = SKILL.md + references/ + assets/templates/ 的 .md（plan/、trial、issue、visibility-checklist 不占）；开工前几步那份 = plan/ 下的 .md
@@ -142,12 +161,14 @@ if os.path.isdir(running):
                 alive[job] = alive.get(job, 0) + 1
             except OSError:
                 pass
-skipd = {"queue", "pump", "holds", "quota-wait", "running", "evidence", "cost.jsonl", "accepts.tsv", "landed.tsv", "tally.jsonl", "bypass.tsv", "scope.tsv"}
+skipd = {"queue", "pump", "holds", "quota-wait", "running", "evidence", "cost.jsonl", "accepts.tsv", "landed.tsv", "tally.jsonl", "bypass.tsv", "scope.tsv", "receipts", "cg-cache", "sessions", "start-m2"}
 jobs = []
 if os.path.isdir(fd):
     for name in os.listdir(fd):
         p = os.path.join(fd, name)
         if name in skipd or name.startswith(".") or not os.path.isdir(p):
+            continue
+        if name == "fulltest" and not (os.path.isfile(os.path.join(p, "brief.md")) or os.path.isfile(os.path.join(p, "brief.run.md")) or any(os.path.isdir(x) for x in glob.glob(os.path.join(p, "out-*")))):
             continue
         try:
             mt = os.path.getmtime(p)
