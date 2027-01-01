@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # 设计冻结核验：tokens、states.md 六态、参考样板与 .factory/ui.tsv 定稿记录。
+import json
 import os
 import re
 import sys
@@ -56,11 +57,26 @@ def discover_modules(root, only_module):
 def has_reference(mod_dir):
     if not mod_dir.is_dir():
         return False
-    for p in mod_dir.rglob("*"):
-        if not p.is_file():
-            continue
-        if p.suffix.lower() in REF_EXTS or p.name.startswith("reference."):
-            return True
+    base_real = os.path.realpath(str(mod_dir))
+    for dirpath, _dirnames, filenames in os.walk(mod_dir, followlinks=False):
+        for fn in filenames:
+            p = Path(dirpath) / fn
+            if not (p.suffix.lower() in REF_EXTS or p.name.startswith("reference.")):
+                continue
+            if p.is_symlink():
+                if not p.exists():
+                    continue
+                real = os.path.realpath(str(p))
+                try:
+                    if os.path.commonpath([base_real, real]) != base_real:
+                        continue
+                except ValueError:
+                    continue
+            try:
+                if p.is_file() and p.stat().st_size > 0:
+                    return True
+            except OSError:
+                continue
     return False
 
 
@@ -94,20 +110,63 @@ def ui_tsv_has_final(root, module):
 
 def check_freeze_module(root, module):
     r = Path(root)
-    mod_dir = r / ".factory" / "design" / module
+    design_dir = r / ".factory" / "design"
+    mod_dir = design_dir / module
     missing = []
+    if os.path.islink(str(design_dir)) or os.path.islink(str(mod_dir)):
+        if os.path.islink(str(design_dir)):
+            detail = "设计目录 .factory/design 是软链接，模块目录按 fail-closed 拒绝：%s" % mod_dir
+        else:
+            detail = "模块目录是软链接，按 fail-closed 拒绝：%s" % mod_dir
+        missing.append({
+            "item": "design_dir",
+            "detail": detail,
+            "fix": "把 .factory/design/%s/ 换回真实目录（不要用软链接）并放齐 tokens、states.md、参考样板" % module,
+        })
+        return {
+            "module": module,
+            "ok": False,
+            "missing": missing,
+            "ux": {"ok": False, "total_score": 0, "min_score": 85, "stale_digest": False},
+        }
     if not mod_dir.is_dir():
         missing.append({
             "item": "design_dir",
             "detail": "缺 .factory/design/%s/ 设计冻结目录" % module,
             "fix": "建 .factory/design/%s/ 并放齐 tokens、states.md、参考样板" % module,
         })
-    if not ((mod_dir / "tokens.json").is_file() or (mod_dir / "tokens.css").is_file()):
+    tj = mod_dir / "tokens.json"
+    tc = mod_dir / "tokens.css"
+    if not (tj.is_file() or tc.is_file()):
         missing.append({
             "item": "tokens",
             "detail": "缺 tokens.json 或 tokens.css（.factory/design/%s/）" % module,
             "fix": "把设计令牌写到 .factory/design/%s/tokens.json 或 tokens.css" % module,
         })
+    else:
+        tok_bad = ""
+        if tj.is_file():
+            try:
+                obj = json.loads(tj.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                tok_bad = "tokens.json 无法解析为非空 JSON 对象：%s" % exc
+            else:
+                if not (isinstance(obj, dict) and len(obj) > 0):
+                    tok_bad = "tokens.json 必须是非空 JSON 对象（.factory/design/%s/）" % module
+        else:
+            try:
+                css = tc.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                tok_bad = "tokens.css 读取失败：%s" % exc
+            else:
+                if css.strip() == "":
+                    tok_bad = "tokens.css 为空（去空白后无内容，.factory/design/%s/）" % module
+        if tok_bad:
+            missing.append({
+                "item": "tokens",
+                "detail": tok_bad,
+                "fix": "把非空设计令牌写到 .factory/design/%s/tokens.json（非空 JSON 对象）或 tokens.css（非空）" % module,
+            })
     states = mod_dir / "states.md"
     if not states.is_file():
         missing.append({
@@ -151,7 +210,7 @@ def check_freeze_module(root, module):
         missing.append({
             "item": "goal_trace",
             "detail": "缺 .factory/design/%s/goal-trace.json" % module,
-            "fix": "照 assets/ux-standard/goal-trace.md 补齐 goal-trace.json 并用 python3 scripts/ui/ux.py validate-trace <goal-trace.json> 校验",
+            "fix": "照 assets/ux-standard/goal-trace.md 补齐 goal-trace.json 并用 fac ui ux validate-trace <goal-trace.json> 校验",
         })
     else:
         try:
@@ -164,7 +223,14 @@ def check_freeze_module(root, module):
             missing.append({
                 "item": "goal_trace",
                 "detail": "goal-trace.json 校验失败：" + ("；".join(str(e) for e in errs) if errs else "未知错误"),
-                "fix": "照 assets/ux-standard/goal-trace.md 补齐 goal-trace.json 并用 python3 scripts/ui/ux.py validate-trace <goal-trace.json> 校验",
+                "fix": "照 assets/ux-standard/goal-trace.md 补齐 goal-trace.json 并用 fac ui ux validate-trace <goal-trace.json> 校验",
+            })
+        elif gtr.get("has_placeholder"):
+            ux_ok = False
+            missing.append({
+                "item": "goal_trace",
+                "detail": "goal-trace.json 仍是 init-trace 默认占位模板，请改写成真实泳道目标后再冻结",
+                "fix": "把 .factory/design/%s/goal-trace.json 的占位目标改写成真实泳道目标，并用 fac ui ux validate-trace <goal-trace.json> 校验" % module,
             })
 
     # ux-review.json 设计期对抗审查硬核验
@@ -174,7 +240,7 @@ def check_freeze_module(root, module):
         missing.append({
             "item": "ux_review",
             "detail": "缺 .factory/design/%s/ux-review.json" % module,
-            "fix": "用 /factory-ux 与 python3 scripts/ui/ux.py check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root . 补齐设计期 ux-review.json",
+            "fix": "用 /factory-ux 与 fac ui ux check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root . 补齐设计期 ux-review.json",
         })
     else:
         try:
@@ -221,7 +287,7 @@ def check_freeze_module(root, module):
             else:
                 if "总分" not in detail:
                     detail += "（总分 %d / 最低 %d）" % (ux_total, ux_min)
-            fix = "用 /factory-ux 与 python3 scripts/ui/ux.py check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root . 补齐设计期 ux-review.json"
+            fix = "用 /factory-ux 与 fac ui ux check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root . 补齐设计期 ux-review.json"
             missing.append({
                 "item": "ux_review",
                 "detail": detail,

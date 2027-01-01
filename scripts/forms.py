@@ -23,7 +23,7 @@ SEVERITIES = ("阻断", "中", "轻")
 SEVERITY_ALIASES = {
     "高": "阻断", "严重": "阻断", "blocker": "阻断", "block": "阻断", "critical": "阻断", "high": "阻断",
     "中危": "中", "medium": "中", "med": "中", "major": "中",
-    "建议": "轻", "minor": "轻", "low": "轻", "轻微": "轻",
+    "建议": "轻", "minor": "轻", "low": "轻", "轻微": "轻", "低": "轻",
 }
 CATEGORIES = ("界面", "逻辑", "缺功能", "交互", "文案", "安全")
 SOURCES = ("form", "prose", "factory", "none")   # factory：没有工人的那一道（CI），由工厂自己写同样的一份
@@ -249,6 +249,18 @@ def norm_evidence(path, wt):
         return None, None, "证据路径没写"
     if "\0" in path or "\n" in path or "\r" in path:
         return None, None, "证据路径不能带控制字符"
+    tmp_dir = os.path.join(wt, "_tmp")
+    ev_base = evidence_dir(wt)
+    if os.path.islink(tmp_dir) or os.path.islink(ev_base):
+        return None, None, "证据目录 _tmp/evidence 是软链接或指到了工作树外"
+    wt_real = os.path.realpath(wt)
+    ev_real = os.path.realpath(ev_base)
+    try:
+        ev_inside = os.path.commonpath([wt_real, ev_real]) == wt_real and ev_real != wt_real
+    except ValueError:
+        ev_inside = False
+    if not ev_inside:
+        return None, None, "证据目录 _tmp/evidence 是软链接或指到了工作树外"
     rel = path.strip()
     if rel == "/dev/null" or os.path.realpath(rel) == os.path.realpath("/dev/null"):
         return None, None, "证据路径不能是 /dev/null：不是普通文件"
@@ -265,7 +277,7 @@ def norm_evidence(path, wt):
     if not rel.startswith("_tmp/evidence/"):
         return None, None, "证据要放在 _tmp/evidence/ 里（远程、沙箱、本机都只靠这个目录取回）"
     full = os.path.join(wt, *rel.split("/"))
-    base = os.path.realpath(evidence_dir(wt))
+    base = ev_real
     real = os.path.realpath(full)
     devnull = os.path.realpath("/dev/null")
     if real == devnull or real == "/dev/null" or path.strip() == "/dev/null":

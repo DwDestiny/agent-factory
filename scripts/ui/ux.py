@@ -65,12 +65,14 @@ def resolve_min_score(*, root=None, explicit=None):
 
 def compute_design_digest(*, mod_dir):
     mod = Path(mod_dir)
+    if os.path.islink(str(mod)):
+        return {"ok": False, "digest": "", "files": [], "errors": ["模块目录本身是软链接，按 fail-closed 拒绝：%s" % mod_dir]}
+    if not mod.parent.exists() or not mod.exists() or not mod.is_dir():
+        return {"ok": False, "digest": "", "files": [], "errors": ["模块目录不存在或不是目录：%s" % mod_dir]}
     try:
         mod_res = mod.resolve()
     except OSError:
         mod_res = mod
-    if not mod.exists() or not mod.is_dir():
-        return {"ok": False, "digest": "", "files": [], "errors": ["模块目录不存在或不是目录：%s" % mod_dir]}
 
     def _outside(path):
         try:
@@ -150,7 +152,7 @@ def compute_design_digest(*, mod_dir):
 
 
 def validate_goal_trace(*, trace_path):
-    result = {"ok": False, "module": "", "source": "", "goal_ids": [], "in_scope_ids": [], "glossary": {}, "errors": []}
+    result = {"ok": False, "module": "", "source": "", "goal_ids": [], "in_scope_ids": [], "glossary": {}, "errors": [], "has_placeholder": False, "warnings": []}
     errors = []
     try:
         data = json.loads(Path(trace_path).read_text(encoding="utf-8"))
@@ -162,7 +164,7 @@ def validate_goal_trace(*, trace_path):
         errors.append("必须是 JSON 对象")
         result["errors"] = errors
         return result
-    if data.get("v") != 1:
+    if not (type(data.get("v")) is int and data.get("v") == 1):
         errors.append("v 必须为 1")
     module = data.get("module")
     if not isinstance(module, str) or module.strip() == "":
@@ -179,6 +181,7 @@ def validate_goal_trace(*, trace_path):
     ids = []
     seen = set()
     in_scope_ids = []
+    has_placeholder = False
     for idx, g in enumerate(goals):
         if not isinstance(g, dict):
             errors.append("goals[%d] 必须是对象" % idx)
@@ -199,6 +202,9 @@ def validate_goal_trace(*, trace_path):
         in_scope = g.get("in_scope", True)
         if in_scope is not False:
             in_scope_ids.append(gid)
+            if (g.get("system") == "系统" and g.get("role") == "用户"
+                    and g.get("action") == "完成核心任务" and g.get("handoff") == "下一步"):
+                has_placeholder = True
             ep = g.get("entry_pages")
             fm = g.get("feature_maps")
             if not (isinstance(ep, list) and ep and all(isinstance(x, str) and x.strip() for x in ep)):
@@ -213,12 +219,17 @@ def validate_goal_trace(*, trace_path):
         glossary = {}
     if not in_scope_ids:
         errors.append("goals 中必须至少包含一条 in_scope 目标")
+    warnings = []
+    if has_placeholder:
+        warnings.append("goal-trace.json 仍是 init-trace 默认占位模板，请把占位目标改写成真实泳道目标（system/role/action/handoff）")
     result["module"] = module
     result["source"] = source
     result["goal_ids"] = ids
     result["in_scope_ids"] = in_scope_ids
     result["glossary"] = glossary
     result["errors"] = errors
+    result["has_placeholder"] = has_placeholder
+    result["warnings"] = warnings
     result["ok"] = len(errors) == 0
     return result
 
@@ -275,7 +286,7 @@ def evaluate_review(*, review_path, root=None, stage=None, min_score=None, mod_d
         data = {}
 
     # v
-    if data.get("v") != 1:
+    if not (type(data.get("v")) is int and data.get("v") == 1):
         reasons.append("v 必须为 1")
 
     rstage = data.get("stage")
@@ -370,6 +381,8 @@ def evaluate_review(*, review_path, root=None, stage=None, min_score=None, mod_d
 
     # trace validation for design
     in_scope_ids = []
+    design_trace_invalid = False
+    design_trace_missing = False
     if trace_path is not None or (effective_stage == "design"):
         # infer trace path
         tp = trace_path
@@ -383,6 +396,8 @@ def evaluate_review(*, review_path, root=None, stage=None, min_score=None, mod_d
         if tp is not None and Path(tp).exists():
             tr = validate_goal_trace(trace_path=tp)
             if not tr["ok"]:
+                if effective_stage == "design":
+                    design_trace_invalid = True
                 for e in tr["errors"]:
                     reasons.append("goal-trace: " + e)
             in_scope_ids = tr.get("in_scope_ids", [])
@@ -391,9 +406,15 @@ def evaluate_review(*, review_path, root=None, stage=None, min_score=None, mod_d
                 if gid not in goals_checked:
                     reasons.append("目标未检查：%s" % gid)
         elif effective_stage == "design":
-            reasons.append("设计期必须提供有效的 goal-trace.json")
+            design_trace_invalid = True
+            design_trace_missing = True
     if trace_path is not None and not Path(trace_path).exists():
         reasons.append("trace_path 不存在")
+        if effective_stage == "design":
+            design_trace_invalid = True
+            design_trace_missing = True
+    if design_trace_invalid:
+        reasons.insert(0, "设计期必须提供有效的 goal-trace.json")
 
     # questions
     qa = data.get("questions_answered", {})
@@ -405,7 +426,7 @@ def evaluate_review(*, review_path, root=None, stage=None, min_score=None, mod_d
         if not (isinstance(val, str) and val.strip() != ""):
             missing_questions.append(q)
     if missing_questions:
-        reasons.append("缺少必答题或答案为空")
+        reasons.append("缺少必答题或答案为空：%s" % ",".join(missing_questions))
 
     # vetos empty required
     if vetos:
@@ -454,36 +475,37 @@ def evaluate_review(*, review_path, root=None, stage=None, min_score=None, mod_d
     if estage == "design":
         if not (isinstance(target_digest, str) and re.fullmatch(r"[0-9a-fA-F]{64}", target_digest)):
             reasons.append("target_digest 必须是 64 位十六进制")
-        # determine mod_dir for digest; must fail-closed if none
-        md = mod_dir
-        if md is None:
-            # same dir contains design files?
-            try:
-                if any((rp.parent / f).exists() for f in _DESIGN_FILES) or (rp.parent / "golden").is_dir():
-                    md = rp.parent
-            except OSError:
-                md = None
-        real_digest = None
-        if md is not None:
-            dg = compute_design_digest(mod_dir=md)
-            if dg.get("ok") and dg.get("files"):
-                real_digest = str(dg["digest"])
+        if not design_trace_missing:
+            # determine mod_dir for digest; must fail-closed if none
+            md = mod_dir
+            if md is None:
+                # same dir contains design files?
+                try:
+                    if any((rp.parent / f).exists() for f in _DESIGN_FILES) or (rp.parent / "golden").is_dir():
+                        md = rp.parent
+                except OSError:
+                    md = None
+            real_digest = None
+            if md is not None:
+                dg = compute_design_digest(mod_dir=md)
+                if dg.get("ok") and dg.get("files"):
+                    real_digest = str(dg["digest"])
+                else:
+                    stale_digest = True
+                    reasons.append("STALE_DIGEST")
+                    for e in dg.get("errors", []):
+                        reasons.append("design digest: " + e)
             else:
                 stale_digest = True
                 reasons.append("STALE_DIGEST")
-                for e in dg.get("errors", []):
-                    reasons.append("design digest: " + e)
-        else:
-            stale_digest = True
-            reasons.append("STALE_DIGEST")
-            reasons.append("设计期缺少包含设计文件的模块目录，无法核对摘要")
-        if real_digest is not None:
-            if not target_digest or target_digest.lower() != real_digest.lower():
-                stale_digest = True
-                reasons.append("STALE_DIGEST")
-            if expected_digest is not None and target_digest.lower() != str(expected_digest).lower():
-                stale_digest = True
-                reasons.append("STALE_DIGEST")
+                reasons.append("设计期缺少包含设计文件的模块目录，无法核对摘要")
+            if real_digest is not None:
+                if not target_digest or target_digest.lower() != real_digest.lower():
+                    stale_digest = True
+                    reasons.append("STALE_DIGEST")
+                if expected_digest is not None and target_digest.lower() != str(expected_digest).lower():
+                    stale_digest = True
+                    reasons.append("STALE_DIGEST")
     elif estage == "product":
         if not (isinstance(head_sha, str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", head_sha)):
             reasons.append("head_sha 必须是 7-40 位十六进制")
@@ -608,6 +630,8 @@ def cmd_validate_trace(args):
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
         print("ok=%s module=%s goals=%d" % (res["ok"], res["module"], len(res["goal_ids"])))
+        for w in res.get("warnings", []):
+            print("warning: " + w)
         for e in res.get("errors", []):
             print("error: " + e)
     return 0 if res.get("ok") else 2
@@ -637,6 +661,13 @@ def cmd_init_trace(args):
     text = json.dumps(out, ensure_ascii=False, indent=2)
     if args.out:
         p = Path(args.out)
+        if os.path.lexists(str(p)) and not getattr(args, "force", False):
+            msg = "目标文件已存在：%s（为防覆盖手工填写的目标链路已拒绝；确认覆盖请加 --force）" % args.out
+            if args.json:
+                print(json.dumps({"ok": False, "error": msg, "out": str(p)}, ensure_ascii=False))
+            else:
+                print(msg)
+            return 2
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text + "\n", encoding="utf-8")
         if args.json:
@@ -725,6 +756,7 @@ def main(argv=None):
     p_it.add_argument("module")
     p_it.add_argument("--out", default=None)
     p_it.add_argument("--source", choices=["map.md", "goal.md"], default="map.md")
+    p_it.add_argument("--force", action="store_true")
     p_it.add_argument("--root", default=None)
     p_it.add_argument("--json", action="store_true")
 

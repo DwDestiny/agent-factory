@@ -703,10 +703,10 @@ cat > "$fmod/goal-trace.json" <<'EOF'
   "goals": [
     {
       "id": "G1",
-      "system": "系统",
-      "role": "用户",
-      "action": "完成核心任务",
-      "handoff": "下一步",
+      "system": "s",
+      "role": "r",
+      "action": "a",
+      "handoff": "h",
       "in_scope": true,
       "entry_pages": ["index"],
       "feature_maps": ["main"]
@@ -818,9 +818,9 @@ fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
 [ "$frc" = 2 ] && has "$fo" 'goal-trace.json'
 ugr=$?
 ok "界面硬闸·freeze 缺 goal-trace.json 退 2 并点名 goal-trace.json" $ugr
-[ "$frc" = 2 ] && has "$fo" 'validate-trace' && ! has "$fo" 'ux.py trace'
+[ "$frc" = 2 ] && has "$fo" 'fac ui ux validate-trace' && ! has "$fo" 'python3 scripts/ui/ux.py'
 ugr=$?
-ok "界面硬闸·freeze 缺 goal-trace.json 报错指引给真实 validate-trace 子命令" $ugr
+ok "界面硬闸·freeze 缺 goal-trace.json 报错指引给可直接执行的 fac ui ux validate-trace" $ugr
 mv "$ug/goal-trace.bak" "$fmod/goal-trace.json"
 # 非法 goal-trace.json
 cp "$fmod/goal-trace.json" "$ug/gt.valid"
@@ -836,9 +836,9 @@ fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
 [ "$frc" = 2 ] && has "$fo" 'ux-review.json'
 ugr=$?
 ok "界面硬闸·freeze 缺 ux-review.json 退 2 并点名 ux-review.json" $ugr
-[ "$frc" = 2 ] && has "$fo" 'ux.py check' && ! has "$fo" 'ux.py score'
+[ "$frc" = 2 ] && has "$fo" 'fac ui ux check' && ! has "$fo" 'python3 scripts/ui/ux.py'
 ugr=$?
-ok "界面硬闸·freeze 缺 ux-review.json 报错指引给真实 ux.py check 子命令" $ugr
+ok "界面硬闸·freeze 缺 ux-review.json 报错指引给可直接执行的 fac ui ux check" $ugr
 mv "$ug/uxr.bak" "$fmod/ux-review.json"
 # 总分 84
 python3 - "$fmod/ux-review.json" <<'PY'
@@ -934,6 +934,51 @@ fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
 [ "$frc" = 0 ] && has "$fo" 'goal-trace.json' && has "$fo" 'ux-review.json'
 ugr=$?
 ok "界面硬闸·freeze 通过文案点名 goal-trace.json 与设计期 ux-review.json 已核验" $ugr
+# T05：freeze 拒未编辑占位模板、0 字节 tokens.json/tokens.css/样板文件
+cp "$fmod/goal-trace.json" "$ug/gt.saved"
+cat > "$fmod/goal-trace.json" <<'EOF'
+{"v":1,"module":"home","source":"map.md","goals":[{"id":"G1","system":"系统","role":"用户","action":"完成核心任务","handoff":"下一步","in_scope":true,"entry_pages":["index"],"feature_maps":["main"]}],"glossary":{}}
+EOF
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'goal-trace.json 仍是 init-trace 默认占位模板，请改写成真实泳道目标后再冻结'
+ugr=$?
+ok "界面硬闸·freeze 拒未编辑的 init-trace 默认中文占位 goal-trace.json" $ugr
+cp "$ug/gt.saved" "$fmod/goal-trace.json"
+cp "$fmod/tokens.json" "$ug/tok.saved"
+: > "$fmod/tokens.json"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'tokens.json' && has "$fo" '非空'
+ugr=$?
+ok "界面硬闸·freeze 拒 0 字节 tokens.json" $ugr
+rm -f "$fmod/tokens.json"
+printf '   \n' > "$fmod/tokens.css"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'tokens.css' && has "$fo" '为空'
+ugr=$?
+ok "界面硬闸·freeze 拒仅空白 tokens.css" $ugr
+rm -f "$fmod/tokens.css"
+cp "$ug/tok.saved" "$fmod/tokens.json"
+cp "$fmod/reference.html" "$ug/ref.saved"
+: > "$fmod/reference.html"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" '参考样板'
+ugr=$?
+ok "界面硬闸·freeze 拒 0 字节样板文件" $ugr
+cp "$ug/ref.saved" "$fmod/reference.html"
+# T02：模块目录本身（或 .factory/design）为软链接 fail-closed 拒绝
+srm="$ug/symlink-mod"; srp="$ug/symlink-pkg"; mkdir -p "$srm/.factory/design" "$srp"
+ln -s "$srp" "$srm/.factory/design/home"
+fo="$(uig freeze home --root "$srm" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" '软链接' && has "$fo" 'fail-closed'
+ugr=$?
+ok "界面硬闸·freeze 模块目录本身是软链接按 fail-closed 拒绝退 2" $ugr
+sdr="$ug/symlink-design"; sdt="$ug/symlink-design-target"; mkdir -p "$sdr/.factory" "$sdt/home"
+printf '{"ink":"#111"}\n' > "$sdt/home/tokens.json"
+ln -s "$sdt" "$sdr/.factory/design"
+fo="$(uig freeze home --root "$sdr" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" '软链接' && has "$fo" 'fail-closed'
+ugr=$?
+ok "界面硬闸·freeze .factory/design 本身是软链接按 fail-closed 拒绝退 2" $ugr
 # bypass
 bp="$ug/bp"; mkdir -p "$bp/.factory/design/home" "$bp/.factory"
 printf 'FAC_UI=no\n' > "$bp/.factory/config"

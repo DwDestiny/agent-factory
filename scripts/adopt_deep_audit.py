@@ -190,9 +190,17 @@ def inspect_ux_standard(root):
     if str(ui).strip().lower() in ("no", "off", "false", "0"):
         return []
     design = os.path.join(root, ".factory", "design")
+    if os.path.islink(design):
+        return [{
+            "kind": "ux_standard",
+            "module": "design",
+            "missing_or_failed": ["symlink_escape"],
+            "detail": "安全告警：设计目录 .factory/design 是软链接，按 fail-closed 拒绝（可能指向仓外）",
+            "suggestion": "安全提示：把 .factory/design 换回真实目录后，用 fac ui ux init-trace <模块> --out .factory/design/<模块>/goal-trace.json、fac ui ux check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root . 与 fac ui gate freeze <模块> 重新核验",
+        }]
     try:
         modules = sorted(name for name in os.listdir(design)
-                         if not name.startswith(".") and os.path.isdir(os.path.join(design, name)))
+                         if not name.startswith(".") and (os.path.islink(os.path.join(design, name)) or os.path.isdir(os.path.join(design, name))))
     except OSError:
         modules = []
     if not modules:
@@ -201,6 +209,15 @@ def inspect_ux_standard(root):
     out = []
     for name in modules:
         mod_dir = os.path.join(design, name)
+        if os.path.islink(mod_dir):
+            out.append({
+                "kind": "ux_standard",
+                "module": _safe(name),
+                "missing_or_failed": ["symlink_escape"],
+                "detail": "安全告警：模块目录 .factory/design/{} 是软链接，按 fail-closed 拒绝（可能指向仓外）".format(_safe(name)),
+                "suggestion": "安全提示：把 .factory/design/{} 换回真实目录（不要用软链接），再跑 fac ui ux init-trace {} --out .factory/design/{}/goal-trace.json、fac ui ux check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root . 与 fac ui gate freeze {}".format(_safe(name), _safe(name), _safe(name), _safe(name)),
+            })
+            continue
         missing = []
         trace_path = os.path.join(mod_dir, "goal-trace.json")
         review_path = os.path.join(mod_dir, "ux-review.json")
@@ -231,7 +248,7 @@ def inspect_ux_standard(root):
             "module": _safe(name),
             "missing_or_failed": [_safe(x) for x in missing],
             "detail": "模块 {} 体验标准未齐：{}".format(_safe(name), "、".join(missing)),
-            "suggestion": "照 assets/ux-standard/README.md 补齐 goal-trace.json 并跑 /factory-ux 落盘 ux-review.json，再用 fac ui gate freeze <模块> 核验",
+            "suggestion": "照 assets/ux-standard/README.md 补齐：fac ui ux init-trace <模块> --out .factory/design/<模块>/goal-trace.json，按 /factory-ux 落盘 ux-review.json 后跑 fac ui ux check <ux-review.json> --stage design --mod-dir .factory/design/<模块> --trace .factory/design/<模块>/goal-trace.json --root . 核验，再用 fac ui gate freeze <模块>",
         })
     return out
 

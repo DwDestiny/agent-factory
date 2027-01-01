@@ -52,7 +52,7 @@
   - CLI 精简模式（命令行 `--cli-mode` 开关触发，3 维）：`D1_goal` (35)、`D2_flow` (35)、`D3_copy` (30)。
 - `vetos`：合法否决码列表（空列表 `[]` 才通过）。
 - `veto_triggered`：`false`（通过时必须为 `false`）。
-- `findings`：对象列表（推荐规范填 `阻断`/`中`/`轻`；`轻` 级允许，阻断/中危级须为 0 条）。内核同时兼容识别 `中危`/`高`/`严重`/`blocker`/`critical`/`high`/`medium`/`major` 为不放行级别（不区分大小写，命中任一即计入阻断/中危 finding 并拦截），`轻`/`minor`/`low`/`建议` 放行。
+- `findings`：对象列表（推荐规范填 `阻断`/`中`/`轻`，`低` 是 `轻` 的别名；`轻`/`低` 级允许，阻断/中危级须为 0 条）。内核同时兼容识别 `中危`/`高`/`严重`/`blocker`/`critical`/`high`/`medium`/`major` 为不放行级别（不区分大小写，命中任一即计入阻断/中危 finding 并拦截），`轻`/`低`/`minor`/`low`/`建议` 放行。
 - `goals_checked`：非空目标 ID 字符串列表（如 `["G1"]`），对应 `goal-trace.json` 的 `goals[].id`；设计期须覆盖 `goal-trace.json` 中全部 `in_scope` 目标。
 - `goals_missing`：`[]`（本期目标须全覆盖）。
 - `questions_answered`：**JSON 对象**（键为 `Q1`–`Q10` 或 CLI 的 `Q1`/`Q2`/`Q3`/`Q8`/`Q9`，值为非空字符串或 `{"answer": "<非空串>"}`），或 `[{"id": "Q1", "answer": "<非空串>"}, ...]` 对象数组（**不能是纯字符串数组**）。
@@ -130,7 +130,7 @@ CLI 精简模式由命令行 `--cli-mode` 开关触发，而不是靠 JSON 内�
 
 - `scripts/ui/ux.py` **完全忽略** JSON 内自填的 `total_score`、`pass`、`verdict`，一律按 `dimensions` 重算总分与单维得分率。
 - `FAC_UX_MIN_SCORE`（或命令行 `--min-score`）：默认 `85`，仅允许提档（`85..100`）；低于 `85` 自动告警并钳位为 `85`（只能提档，不能降档）。
-- `findings` 级别：推荐规范填 `阻断`/`中`/`轻`；内核同时兼容识别 `中危`/`高`/`严重`/`blocker`/`critical`/`high`/`medium`/`major` 为不放行级别（不区分大小写），`轻`/`minor`/`low`/`建议` 放行。
+- `findings` 级别：推荐规范填 `阻断`/`中`/`轻`（`低` 映射为 `轻`）；内核同时兼容识别 `中危`/`高`/`严重`/`blocker`/`critical`/`high`/`medium`/`major` 为不放行级别（不区分大小写），`轻`/`低`/`minor`/`low`/`建议` 放行。
 - `stage == "design"`：
   - 校验 `target_digest` 为 64 位十六进制（不区分大小写 `[0-9a-fA-F]{64}`），并**强制对模块目录重算 `digest` 并比对相等**；不一致或缺有效设计模块目录即报 `STALE_DIGEST` 判 FAIL（`--expect-digest` 为额外约束，不能替代实算摘要）。
   - 同目录或 `--mod-dir` 下的 `goal-trace.json` 为必填且须至少包含 1 条 `in_scope != false` 的目标；`ux-review.json` 不仅要满足 `goals_missing == []` 且 `goals_checked` 非空，还必须让 `goals_checked` **覆盖 `goal-trace.json` 中全部 `in_scope` 目标的 `id`**，漏掉任一 `in_scope` 目标均判 FAIL（报 `目标未检查：<id>`）。
