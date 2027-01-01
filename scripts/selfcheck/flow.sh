@@ -1349,7 +1349,8 @@ import flow
 trues = ["src/pages/Home.tsx", "a.css", "pages/a.ts", "board_ui.py", "x.tsx", "foo.test.tsx",
          "src/App.test.tsx", "src/**", "src/", "frontend/**", "web/**", "site/**", "app/**", "**/*"]
 falses = ["scripts/flow.py", "scripts/ui/ux.py", "server/api.ts", "README.md",
-          "src/utils/format.ts", "src/types/api.ts", "test/foo.ts", "scripts/**", "tests/**", "docs/**", "src/**/*.py"]
+          "src/utils/format.ts", "src/types/api.ts", "test/foo.ts", "scripts/**", "tests/**", "docs/**", "src/**/*.py",
+          "src/utils/**", "src/types/**", "src/lib/**", "src/server/**", "src/backend/**", "src/api/**"]
 bad = False
 for t in trues:
     if not flow.is_ui_territory(t):
@@ -1360,13 +1361,22 @@ for f in falses:
 r = pathlib.Path(tempfile.mkdtemp())
 (r/"src"/"utils").mkdir(parents=True)
 (r/"src"/"utils"/"format.ts").write_text("", encoding="utf-8")
-if flow.is_ui_territory("src/**", root=str(r)):
-    bad = True; print("ROOT_MATCH_NON_UI_SHOULD_FALSE")
+if not flow.is_ui_territory("src/**", root=str(r)):
+    bad = True; print("ROOT_BROAD_SRC_NON_UI_SHOULD_FAIL_CLOSED_TRUE")
+if flow.is_ui_territory("src/utils/**", root=str(r)):
+    bad = True; print("ROOT_NARROW_UTILS_SHOULD_FALSE")
+if flow.is_ui_territory("src/utils/**"):
+    bad = True; print("NO_ROOT_NARROW_UTILS_SHOULD_FALSE")
+(r/"src"/"backend.py").write_text("", encoding="utf-8")
+if not flow.is_ui_territory("src/**", root=str(r)):
+    bad = True; print("ROOT_SRC_WITH_BACKEND_PY_SHOULD_TRUE")
 (r/"src"/"pages").mkdir(parents=True)
 (r/"src"/"pages"/"Home.tsx").write_text("", encoding="utf-8")
 if not flow.is_ui_territory("src/**", root=str(r)):
     bad = True; print("ROOT_MATCH_UI_SHOULD_TRUE")
 empty = pathlib.Path(tempfile.mkdtemp())
+if flow.is_ui_territory("src/utils/**", root=str(empty)):
+    bad = True; print("ROOT_EMPTY_NARROW_UTILS_SHOULD_FALSE")
 if not flow.is_ui_territory("src/**", root=str(empty)):
     bad = True; print("ROOT_NO_MATCH_SHOULD_FAIL_CLOSED")
 shutil.rmtree(r); shutil.rmtree(empty)
@@ -1374,7 +1384,7 @@ print("ALL_OK" if not bad else "FAIL")
 PY
 )"
 echo "$fUX1out" | tail -3
-has "$fUX1out" "ALL_OK"; ok "fUX1 is_ui_territory 正反用例（含 tsx 测试文件、宽目录/通配 fail-closed、root 展开）" $?
+has "$fUX1out" "ALL_OK"; ok "fUX1 is_ui_territory 正反用例（含 tsx 测试文件、宽目录/通配 fail-closed、src/** 仅非界面文件也拦、src/utils/** 放行）" $?
 
 # fUX2. check_ux_design_ready 与 brief_context.goal_trace_summary 基础回归
 fUX2out="$(python3 - "$H" <<'PY' 2>&1
@@ -1391,6 +1401,12 @@ r_cli = flow.check_ux_design_ready(root=str(d), spec=spec, env={"FAC_UI":"no"})
 assert (not r["ok"]) and r["errors"], r
 assert r_be["ok"], r_be
 assert r_cli["ok"], r_cli
+# FAC_UI 环境变量优先于 .factory/config：env=yes 压过 config=no，闸仍生效
+(d/".factory" / "config").write_text("FAC_UI=no\n", encoding="utf-8")
+r_cfg = flow.check_ux_design_ready(root=str(d), spec=spec, env={})
+r_cfg_env = flow.check_ux_design_ready(root=str(d), spec=spec, env={"FAC_UI":"yes"})
+assert r_cfg["ok"] and r_cfg["bypass"] == "FAC_UI/FAC_UI_DESIGN 关闭", r_cfg
+assert (not r_cfg_env["ok"]) and r_cfg_env["errors"], r_cfg_env
 # role design / need no ui / urgent
 assert flow.check_ux_design_ready(root=str(d), spec=dict(spec, role="设计"), env={})["ok"]
 assert flow.check_ux_design_ready(root=str(d), spec=dict(spec, urgent=True), env={})["ok"]
@@ -1465,7 +1481,12 @@ has "$fUX3out" "ALL_OK"; ok "fUX3 split_gate_result 接线：宽通配/界面地
 #       正文转述/界面验收+无界面仍退 2，仅行首 需要： 无界面 退 0；非界面地盘放行、foo.test.tsx 照拦；
 #       补齐合法 goal-trace.json + 新鲜 ux-review.json 后退 0
 fux4_add() { local job="$1" terr="$2" txt="${3:-}"
-  { printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：%s\n预估：25 分 200 行\n\n# %s\n' "$terr" "$job"; [ -z "$txt" ] || printf '%s\n' "$txt"; } | e1b "$job"
+  { printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：%s\n预估：25 分 200 行\n' "$terr"; [ -z "$txt" ] || printf '%s\n' "$txt"; printf '\n# %s\n' "$job"; } | e1b "$job"
+  bash "$F" add "$job" > "$T/fux4-$job.out" 2>&1
+  printf '%s' "$?" > "$T/fux4-$job.rc"
+}
+fux4_body() { local job="$1" terr="$2" body="$3"
+  { printf '角色：作者\n引擎：enga 自检\n资源：cpu=0.5 mem=1\n地盘：%s\n预估：25 分 200 行\n\n# %s\n%s\n' "$terr" "$job" "$body"; } | e1b "$job"
   bash "$F" add "$job" > "$T/fux4-$job.out" 2>&1
   printf '%s' "$?" > "$T/fux4-$job.rc"
 }
@@ -1490,14 +1511,16 @@ PY
 if [ "$(cat "$T/fux4-fux1.rc")" = 2 ] && has "$(cat "$T/fux4-fux1.out")" '没过拆活硬闸' && has "$(cat "$T/fux4-fux1.out")" 'goal-trace.json' && [ ! -e .factory/queue/fux1 ] \
   && [ "$(cat "$T/fux4-fux2.rc")" = 2 ] && has "$(cat "$T/fux4-fux2.out")" '没过拆活硬闸' && has "$(cat "$T/fux4-fux2.out")" 'goal-trace.json' && [ ! -e .factory/queue/fux2 ] \
   && has "$fUX4sg" 'SG_OK'; then fUX4a=0; else fUX4a=1; fi
-fux4_add fux3 "src/pages/Home.tsx" "正文提到 需要：无界面 不算"
+fux4_body fux3 "src/pages/Home.tsx" "正文提到 需要：无界面 不算"
 fux4_add fux4 "src/pages/Home.tsx" $'需要：界面验收\n需要：无界面'
 fux4_add fux5 "src/pages/Home.tsx" "需要：无界面 界面验收"
 fux4_add fux6 "src/pages/Home.tsx" "需要： 无界面"
+fux4_body fux13 "src/pages/Home.tsx" "需要：无界面"
 if [ "$(cat "$T/fux4-fux3.rc")" = 2 ] && [ ! -e .factory/queue/fux3 ] \
   && [ "$(cat "$T/fux4-fux4.rc")" = 2 ] && [ ! -e .factory/queue/fux4 ] \
   && [ "$(cat "$T/fux4-fux5.rc")" = 2 ] && [ ! -e .factory/queue/fux5 ] \
-  && [ "$(cat "$T/fux4-fux6.rc")" = 0 ] && [ -f .factory/queue/fux6/brief.md ]; then fUX4b=0; else fUX4b=1; fi
+  && [ "$(cat "$T/fux4-fux6.rc")" = 0 ] && [ -f .factory/queue/fux6/brief.md ] \
+  && [ "$(cat "$T/fux4-fux13.rc")" = 2 ] && has "$(cat "$T/fux4-fux13.out")" '没过拆活硬闸' && [ ! -e .factory/queue/fux13 ]; then fUX4b=0; else fUX4b=1; fi
 rm -rf .factory/queue/fux6
 fux4_add fux7 "src/utils/format.ts"
 fux4_add fux8 "src/types/api.ts"
@@ -1547,5 +1570,5 @@ printf '%s\n' "$orig_cfg_ux" > .factory/config
 rm -rf .factory/design
 commit_factory
 [ "$fUX4a$fUX4b$fUX4c$fUX4d" = 0000 ]; fUX4r=$?
-[ "$fUX4r" = 0 ] || { echo "--fUX4 a=$fUX4a b=$fUX4b c=$fUX4c d=$fUX4d--"; for f in fux1 fux2 fux3 fux4 fux5 fux6 fux7 fux8 fux9 fux10 fux11 fux12; do echo "[$f] rc=$(cat "$T/fux4-$f.rc" 2>/dev/null) out=$(head -c 240 "$T/fux4-$f.out" 2>/dev/null)"; done; echo "sg=$fUX4sg"; }
-ok "fUX4 端到端 fac add×设计闸：缺审查的 src/pages/Home.tsx 与 src/** 退 2 且 split_gate_result 报错；正文转述/界面验收+无界面仍拦，行首 需要： 无界面 放行；utils/types/test ts 放行、foo.test.tsx 照拦；补齐 goal-trace+新鲜 ux-review 后退 0" $fUX4r
+[ "$fUX4r" = 0 ] || { echo "--fUX4 a=$fUX4a b=$fUX4b c=$fUX4c d=$fUX4d--"; for f in fux1 fux2 fux3 fux4 fux5 fux6 fux7 fux8 fux9 fux10 fux11 fux12 fux13; do echo "[$f] rc=$(cat "$T/fux4-$f.rc" 2>/dev/null) out=$(head -c 240 "$T/fux4-$f.out" 2>/dev/null)"; done; echo "sg=$fUX4sg"; }
+ok "fUX4 端到端 fac add×设计闸：缺审查的 src/pages/Home.tsx 与 src/** 退 2 且 split_gate_result 报错；正文转述/界面验收+无界面仍拦，头部行首 需要： 无界面 放行但正文行首夹写仍拦；utils/types/test ts 放行、foo.test.tsx 照拦；补齐 goal-trace+新鲜 ux-review 后退 0" $fUX4r
