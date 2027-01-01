@@ -2309,6 +2309,56 @@ case "$p57_out" in *P57OK*) p57_ok=0;; (*) p57_ok=1;; esac
 [ "$p57_rc$p57_ok" = 00 ] || { echo "--57 #226 抓图注入--"; printf '%s\n' "$p57_out" | tail -25; }
 ok "#226 已接入界面仓（design/ui.tsv/ui-host.json/FAC_UI_DESIGN=on）自动生成验收/走查任务书注入真实存在的 fac ui shots（含 --list/--out）与 manifest.json、measure.json、双宽截图；未接入/off/无界面/审查不注入" $(( p57_rc | p57_ok ))
 
+# 57b. 设计目标链路注入：项目有 .factory/design/*/goal-trace.json 且当前活涉及界面（或 uigate_design_active 为 True）时，
+#      gen_brief 生成的验收/走查/审查任务书正文末尾附「## 设计目标链路与术语表（来自 .factory/design/*/goal-trace.json）」；
+#      无文件、坏 JSON、FAC_UI=no（项目配置或环境）不注入也不崩，且不破坏头部字段。
+p57b_out="$(python3 - "$H" "$T" <<'PY57B' 2>&1
+import json, os, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump
+os.environ.pop("FAC_UI_DESIGN", None)
+os.environ.pop("FAC_UI", None)
+HEAD = "## 设计目标链路与术语表（来自 .factory/design/*/goal-trace.json）"
+with tempfile.TemporaryDirectory(prefix="p57b-", ignore_cleanup_errors=True) as base:
+    def mk(name, trace=None, cfg=None):
+        d = os.path.join(base, name)
+        os.makedirs(os.path.join(d, ".factory"), exist_ok=True)
+        if cfg is not None:
+            open(os.path.join(d, ".factory", "config"), "w", encoding="utf-8").write(cfg)
+        if trace is not None:
+            os.makedirs(os.path.join(d, ".factory", "design", "board"), exist_ok=True)
+            open(os.path.join(d, ".factory", "design", "board", "goal-trace.json"), "w", encoding="utf-8").write(trace)
+        return d
+    good = {"v": 1, "module": "board", "source": "map.md", "goals": [{"id": "G1", "system": "web", "role": "主管", "action": "查看未跟进", "handoff": "名单交回主管", "in_scope": True, "entry_pages": ["/board"], "feature_maps": ["/board 未跟进列表"]}], "glossary": {"跟进": "对客户的回访动作"}}
+    brief = "角色：作者\n资源：cpu=0.5 mem=1\n时限：25 分钟\n# 任务：ui\n## 判据\n- A1 [测试] 跑 → 过\n"
+    acc = {"mode": "full", "reason": "影响面为全量", "original": False}
+    d_ok = mk("ok", json.dumps(good, ensure_ascii=False))
+    for step in ("审查", "验收", "走查"):
+        b = pump.gen_brief(root=d_ok, thing="ui", step=step, brief=brief, files=["site/index.html"], wt=d_ok, out="", ui=True, round_no=1, accept=acc if step == "验收" else None)
+        assert HEAD in b and "G1" in b and "跟进=对客户的回访动作" in b, (step, b)
+        assert b.startswith("角色："), (step, b[:80])
+    assert HEAD in pump.goal_trace_context(root=d_ok, wt=d_ok, ui=False), "设计已接入时作者/非界面活也应带目标链路"
+    d_none = mk("none")
+    b_none = pump.gen_brief(root=d_none, thing="ui", step="验收", brief=brief, files=["site/index.html"], wt=d_none, out="", ui=True, round_no=1, accept=acc)
+    assert HEAD not in b_none and "G1" not in b_none, b_none
+    d_bad = mk("bad", "{bad json")
+    b_bad = pump.gen_brief(root=d_bad, thing="ui", step="验收", brief=brief, files=["site/index.html"], wt=d_bad, out="", ui=True, round_no=1, accept=acc)
+    assert HEAD not in b_bad and b_bad.startswith("角色："), b_bad
+    d_no = mk("no", json.dumps(good, ensure_ascii=False), "FAC_UI=no\n")
+    b_no = pump.gen_brief(root=d_no, thing="ui", step="验收", brief=brief, files=["site/index.html"], wt=d_no, out="", ui=True, round_no=1, accept=acc)
+    assert HEAD not in b_no and "G1" not in b_no, b_no
+    os.environ["FAC_UI"] = "no"
+    b_env = pump.gen_brief(root=d_ok, thing="ui", step="验收", brief=brief, files=["site/index.html"], wt=d_ok, out="", ui=True, round_no=1, accept=acc)
+    os.environ.pop("FAC_UI", None)
+    assert HEAD not in b_env, b_env
+    print("P57BOK")
+PY57B
+)"; p57b_rc=$?
+case "$p57b_out" in *P57BOK*) p57b_ok=0;; (*) p57b_ok=1;; esac
+[ "$p57b_rc$p57b_ok" = 00 ] || { echo "--57b 设计目标链路注入--"; printf '%s\n' "$p57b_out" | tail -25; }
+ok "设计目标链路注入：有 .factory/design/*/goal-trace.json 时生成任务书末尾附设计目标链路与术语表（含 G1 与术语）；无文件、坏 JSON、FAC_UI=no（项目配置或环境）不注入且不崩、头部字段不变" $(( p57b_rc | p57b_ok ))
+
 # 58. 瞬态/永久 stuck_key：瞬态只按阻塞活名、永久只按阻塞活名与永久原因类别排序，容量/负载数字微抖不重置计时；
 #     永久判定与“只剩永久出局原因”一致（混有永久+动态资源不算永久）；瞬态到阈值只 notify 一次，换阻塞活才重置。
 p58_out="$(python3 - "$H" "$T" <<'PY58' 2>&1
