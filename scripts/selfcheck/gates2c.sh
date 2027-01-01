@@ -1372,6 +1372,67 @@ FT9_R9_POS=(
   'nonzero passed'
   '0.5 passed'
 )
+# 第 11 轮 R11 F1/F2：剩余数值零与零百分比 + 英文 un* 否定前缀与空/假执行状态默认拒绝
+FT11_NEG=(
+  # R11 F1 零数值负例
+  'cli_exec：过，0.0 tests were run'
+  'cli_exec：过，0.00 tests passed'
+  'cli_exec：过，.0 tests passed'
+  'cli_exec：过，0 out of five passed'
+  'cli_exec：过，0 of ten passed'
+  'cli_exec：过，0 out of all passed'
+  'cli_exec：过，0.0/5 passed'
+  'cli_exec：过，0/0 passed'
+  'cli_exec：过，0 percent passed'
+  'cli_exec：过，0.0 percent passed'
+  'cli_exec：过，0 pct passed'
+  'cli_exec：过，0% pass rate'
+  'cli_exec：过，0.0% pass rate'
+  'cli_exec：过，pass rate: 0'
+  'cli_exec：过，0 endpoints hit'
+  'cli_exec：过，exit 0, 0.0 tests were run'
+  'cli_exec：过，exit 0.0 ok'
+  'cli_exec：过，0% error handling'
+  # R11 F2 空/未执行状态负例
+  'cli_exec：过，empty test suite passed'
+  'cli_exec：过，tests empty'
+  'cli_exec：过，tests remain unrun'
+  'cli_exec：过，tests unexecuted'
+  'cli_exec：过，checks uncalled'
+  'cli_exec：过，assertions unvalidated'
+  'cli_exec：过，work undone'
+  'cli_exec：过，blank test suite passed'
+  'cli_exec：过，void test run ok'
+  'cli_exec：过，hollow check passed'
+  'cli_exec：过，dummy test passed'
+  'cli_exec：过，mocked pass'
+  'cli_exec：过，faked pass'
+  'cli_exec：过，bypassed check ok'
+  'cli_exec：过，tests ignored, passed'
+  'cli_exec：过，tests disabled, passed'
+  'cli_exec：过，tests to be run, ok'
+  'cli_exec：过，awaiting execution, ok'
+  'cli_exec：过，空测试套件通过'
+  'cli_exec：过，测试为空，通过'
+  'cli_exec：过，空跑通过'
+  'cli_exec：过，空白结果，通过'
+)
+FT11_POS=(
+  'cli_exec：过，0.0 errors, 12 passed'
+  'cli_exec：过，error rate 0.0% passed'
+  'cli_exec：过，error rate 0 percent passed'
+  'cli_exec：过，0% error rate, 100% pass rate OK'
+  'cli_exec：过，ran 5 tests in 0.000s OK'
+  'cli_exec：过，用时 0 秒，全部通过'
+  'cli_exec：过，必须改 0 项，退出 0'
+  'cli_exec：过，non-empty response ok'
+  'cli_exec：过，unblocked flow passed'
+  'cli_exec：过，unchanged config verified'
+  'cli_exec：过，unittest suite passed'
+  'cli_exec：过，unclaim ok'
+  'cli_exec：过，listening on 0.0.0.0:8080 OK'
+  'cli_exec：过，返回码 0，通过'
+)
 python3 - "$H" "${FT9_F2_POS[@]}" "${FT9_R9_POS[@]}" -- "${FT9_F1_NEG[@]}" "${FT9_R9_NEG[@]}" "${FT9_R9_RED_NEG[@]}" <<'PY9'
 import sys
 sys.path.insert(0, sys.argv[1] + "/scripts")
@@ -1410,6 +1471,46 @@ printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好�
 [ -z "$t9_bad" ] && [ "$t9_lp" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--第9轮 F1/F2 lp=$t9_lp bad=$t9_bad--"; printf '%s\n' "$o"; }
 ok "v018 返工第 9/10 轮 F1/F2/R9：组合否定补齐中文动词+效果/作用/输出/标准/要求、情态+启动/开始/通过、英文 yet/been/no tests were run/none passed、零执行计数 0 tests ran/0 of 5 passed；第 10 轮两阶段默认拒绝全矩阵（23 条 R9 漏放 + 11 条粘连/复合词/三重否定/比较级红线 + 3 条纯良性片段判 False + 12 条日常正例防误伤判 True）；端到端抽样 8 负 4 正在证据正文与 verdict 行结论一致" $r
+
+# 第 11 轮 R11 F1/F2：剩余数值零/零百分比与英文 un* 否定前缀/空假执行状态默认拒绝全矩阵 + 端到端抽样
+python3 - "$H" "${FT11_POS[@]}" -- "${FT11_NEG[@]}" <<'PY11'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+args = sys.argv[2:]
+i = args.index("--")
+pos, neg = args[:i], args[i + 1:]
+bad = [s for s in pos if not fulltest.line_proves_pass(s)] + [s for s in neg if fulltest.line_proves_pass(s)]
+if bad:
+    raise SystemExit("R11 line_proves_pass 判错：%r" % bad)
+PY11
+t11_lp=$?
+t11_bad=""
+# 端到端抽样：5 条代表性 R11 负例在证据正文与 verdict 行都降 INCONCLUSIVE；1 条代表性 R11 正例都 VERIFIED
+for body in 'cli_exec：过，0.0 tests were run' 'cli_exec：过，0 out of five passed' 'cli_exec：过，0% pass rate' 'cli_exec：过，empty test suite passed' 'cli_exec：过，tests remain unrun'; do
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" 'cli_exec-pay-test.txt 正文没有实跑/通过信号' && [ "$rc" -ne 0 ] || t11_bad="${t11_bad} [证据-:${body} rc=${rc}]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：INCONCLUSIVE' && has "$o" '机械断言没有实跑记录' && [ "$rc" -ne 0 ] || t11_bad="${t11_bad} [verdict-:${body} rc=${rc}]"
+done
+for body in 'cli_exec：过，0% error rate, 100% pass rate, non-empty response, ran 5 tests in 0.000s OK'; do
+  printf '%s\n' "$body" > "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || t11_bad="${t11_bad} [证据+:${body} rc=${rc}]"
+  rm -f "$FT269/ev/cli_exec-pay-test.txt"
+  printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n%s\n' "$body" > "$FT269/ev/verdict"
+  o="$(ftfx "$FT269" check "$FT269/ev" --round tok-269 --must-walk "$T/ft-mw-t1.json" 2>&1)"; rc=$?
+  has "$o" '完整测试核验：VERIFIED' && [ "$rc" = 0 ] || t11_bad="${t11_bad} [verdict+:${body} rc=${rc}]"
+done
+printf 'VERIFIED\n轮次：tok-269\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT269/ev/verdict"
+[ -z "$t11_bad" ] && [ "$t11_lp" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--第11轮 R11 lp=$t11_lp bad=$t11_bad--"; printf '%s\n' "$o"; }
+ok "v018 返工第 11 轮 R11：F1 剩余数值零/零百分比（0.0/0.00/.0/0 out of five/0 of ten/0.0 分数/0 pct/0%/pass rate:0/0 endpoints/exit 0.0）与 F2 英文 un* 否定前缀/空假执行状态（unrun/unexecuted/uncalled/unvalidated/undone/empty/blank/void/hollow/dummy/mocked/faked/bypassed/ignored/disabled/to be run/awaiting execution/空测试套件/为空/空跑/空白结果）40 条负例全拦；18 条零错误率/零坏状态/耗时 0 秒/必须改 0 项/non-empty/unblocked/unchanged/unittest/unclaim/0.0.0.0/返回码 0 正例全放；端到端抽样 5 负 1 正在证据正文与 verdict 行结论一致" $r
 
 # 20b. v018 返工 F2/F3/F4/F5：任务书生成一致性——有 .factory/design/home/ 即使缺 goal-trace.json 也出环节 3 段，含真实 sha、0 处 {{SHA}}、fac ui ux check（0 处 scripts/ui/ux.py / ux.py score）
 FTBU="$T/ft-brief-ux"; mkdir -p "$FTBU/.agents/skills/verify-ux/features" "$FTBU/.factory/design/home"
