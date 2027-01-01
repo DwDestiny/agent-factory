@@ -28,6 +28,10 @@ try:
     import adopt_migrations  # noqa: E402
 except ImportError:
     adopt_migrations = None
+try:
+    import adopt_deep_audit  # noqa: E402
+except ImportError:
+    adopt_deep_audit = None
 
 USAGE = "用法：fac adopt [--root <项目根>] [--patch [--dry-run] | --done [--force --reason <理由>] | --summary-all] [--json]"
 REREAD = ("SKILL.md、references/principles.md 及对应变更章节")
@@ -415,6 +419,35 @@ def audit_project(root, fac_home=None):
         else:
             missing("ui_design", "设计冻结 .factory/design/<模块>/tokens.json|tokens.css",
                     "按 assets/design-team/dual-track.md 在 .factory/design/<模块>/ 建好冻结包（tokens.json/tokens.css、states.md 等），再跑 fac ui gate freeze <模块> 校验")
+
+    # 体验标准只读体检（FAC_UI=no 或无 .factory/design/<模块>/ 自动跳过）
+    cfg2 = cfg
+    ui2 = str(cfg2.get("FAC_UI", "")).strip().lower()
+    env_ui = os.environ.get("FAC_UI")
+    if env_ui is not None and str(env_ui).strip() != "":
+        ui2 = str(env_ui).strip().lower()
+    design_dir = os.path.join(root, ".factory", "design")
+    has_modules = False
+    try:
+        has_modules = any(not n.startswith(".") and os.path.isdir(os.path.join(design_dir, n))
+                          for n in os.listdir(design_dir))
+    except OSError:
+        has_modules = False
+    if ui2 in ("no", "off", "false", "0") or not has_modules:
+        add("ux_standard", "skip", "体验标准 .factory/design/<模块>/goal-trace.json 与 ux-review.json（FAC_UI=no 或无模块，跳过）", "")
+    else:
+        findings = []
+        if adopt_deep_audit is not None:
+            try:
+                findings = adopt_deep_audit.inspect_ux_standard(root) or []
+            except Exception:
+                findings = []
+        if not findings:
+            ok("ux_standard", "体验标准 .factory/design/<模块>/goal-trace.json 与 ux-review.json")
+        else:
+            mods = ", ".join(f.get("module", "") for f in findings if f.get("module"))
+            missing("ux_standard", "体验标准 .factory/design/<模块>/goal-trace.json 与 ux-review.json",
+                    "模块 {} 缺体验标准；照 assets/ux-standard/README.md 补齐 goal-trace.json 并跑 /factory-ux 落盘 ux-review.json，再用 fac ui gate freeze <模块> 核验".format(mods))
 
     try:
         import hook

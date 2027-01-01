@@ -2198,3 +2198,208 @@ FAC_HOME="$E2E/cf" bash "$F" board --out "$T/e2e-board.html" > "$T/e2e-board.out
 has "$(cat "$T/e2e-board.html")" '巡检：调度室失活' && has "$(cat "$T/e2e-board.html")" '待确认工厂 Bug 草稿 1 条' && has "$(cat "$T/e2e-board.html")" 'fac issue-report list'; e_bg=$?
 [ "$e_pr" = 0 ] && [ "$e_py" = 0 ] && [ "$e_rec" = 0 ] && [ "$e_ls" = 0 ] && [ "$e_ld" = 0 ] && [ "$e_h" = 0 ] && [ "$e_hg" = 0 ] && [ "$e_b" = 0 ] && [ "$e_bo" = 0 ] && [ "$e_bg" = 0 ]
 ok "PT1/PT2 真脚本端到端：临时 FAC_HOME 真调 fac patrol --once --json、fac issue-report record/list --json、fac health、board.collect/api_payload/静态页与 fac board --out；告警读 title/detail/action、草稿数一致且引导命令为 fac patrol / fac issue-report list（负向：任一步退出非 0 或计数/字段对不上就红）" $?
+
+# ===== 体验分回归：report.project_snapshot/_analyze_core 的 ux 字段（有效设计审查、坏 JSON 不拉低均分、
+# 12 列 fulltest.tsv 与 8/11 列证据目录 ux-review.json 回退、无数据 0/None）及 board_ui 服务端+JS 渲染转义 =====
+UXB="$T/uxboard"; mkdir -p "$UXB"
+python3 - "$H" "$UXB" "$ANCHOR" <<'PYUXFIX'
+import copy, json, os, sys
+H, base, now = sys.argv[1], sys.argv[2], float(sys.argv[3])
+sys.path.insert(0, os.path.join(H, "scripts"))
+sys.path.insert(0, os.path.join(H, "scripts", "ui"))
+import board_ui, report, ux
+
+def mkroot(name):
+    root = os.path.join(base, name)
+    os.makedirs(os.path.join(root, "_tmp", "factory"), exist_ok=True)
+    return root
+
+def write_trace(mod, module):
+    os.makedirs(mod, exist_ok=True)
+    trace = {"v": 1, "module": module, "source": "map.md",
+             "goals": [{"id": "G1", "system": "web", "role": "主管", "action": "看首页",
+                        "handoff": "看板交回主管", "in_scope": True,
+                        "entry_pages": ["/home"], "feature_maps": ["/home 概览"]}],
+             "glossary": {}}
+    with open(os.path.join(mod, "goal-trace.json"), "w", encoding="utf-8") as f:
+        json.dump(trace, f, ensure_ascii=False)
+
+DIM_MAX = {"D1_goal": 18, "D2_flow": 16, "D3_copy": 16, "D4_ux": 15, "D5_visual": 15, "D6_reality": 20}
+
+def review_obj(scores, stage, **extra):
+    dims = {k: {"max": DIM_MAX[k], "score": v, "evidence": "e"} for k, v in scores.items()}
+    d = {"v": 1, "stage": stage, "dimensions": dims, "vetos": [], "veto_triggered": False,
+         "findings": [], "goals_checked": ["G1"], "goals_missing": [],
+         "questions_answered": {q: {"answer": "a"} for q in
+                                ("Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10")}}
+    d.update(extra)
+    return d
+
+def write_design(root, module, scores):
+    mod = os.path.join(root, ".factory", "design", module)
+    os.makedirs(mod, exist_ok=True)
+    with open(os.path.join(mod, "tokens.json"), "w", encoding="utf-8") as f:
+        f.write('{"color":"ok"}\n')
+    write_trace(mod, module)
+    dg = ux.compute_design_digest(mod_dir=mod)
+    assert dg["ok"] and dg["digest"], dg
+    with open(os.path.join(mod, "ux-review.json"), "w", encoding="utf-8") as f:
+        json.dump(review_obj(scores, "design", target_digest=dg["digest"]), f, ensure_ascii=False)
+
+def write_product(evdir, scores):
+    os.makedirs(evdir, exist_ok=True)
+    with open(os.path.join(evdir, "ux-review.json"), "w", encoding="utf-8") as f:
+        json.dump(review_obj(scores, "product", head_sha="abcdef1234567", round="r1"), f, ensure_ascii=False)
+
+def write_tsv(root, cols):
+    p = os.path.join(root, "_tmp", "factory", "fulltest.tsv")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write("\t".join(cols) + "\n")
+
+S92 = {"D1_goal": 17, "D2_flow": 15, "D3_copy": 15, "D4_ux": 14, "D5_visual": 14, "D6_reality": 17}
+S90 = {"D1_goal": 17, "D2_flow": 15, "D3_copy": 14, "D4_ux": 14, "D5_visual": 13, "D6_reality": 17}
+S91 = {"D1_goal": 17, "D2_flow": 15, "D3_copy": 15, "D4_ux": 14, "D5_visual": 14, "D6_reality": 16}
+S93 = {"D1_goal": 17, "D2_flow": 15, "D3_copy": 15, "D4_ux": 15, "D5_visual": 14, "D6_reality": 17}
+S77 = {"D1_goal": 15, "D2_flow": 13, "D3_copy": 13, "D4_ux": 12, "D5_visual": 12, "D6_reality": 12}
+
+r_none = mkroot("none")
+r_valid = mkroot("valid")
+write_design(r_valid, "home", S92)
+ev12 = os.path.join(r_valid, "_tmp", "factory", "ev12")
+write_product(ev12, S77)  # 12 列非空时必须以第 12 列为准
+write_tsv(r_valid, ["2027-01-01T00:00:00Z", "v1", "abc1234", "eng", "VERIFIED",
+                    "能通=过;能用=过;好用=过;好看=过", "acct", ev12, "L3", "", "{}", "88.5"])
+
+r_bad = mkroot("bad")
+os.makedirs(os.path.join(r_bad, ".factory", "design", "home"), exist_ok=True)
+with open(os.path.join(r_bad, ".factory", "design", "home", "ux-review.json"), "w", encoding="utf-8") as f:
+    f.write("{坏 JSON")
+
+r_mixed = mkroot("mixed")
+write_design(r_mixed, "good", S90)
+os.makedirs(os.path.join(r_mixed, ".factory", "design", "bad"), exist_ok=True)
+with open(os.path.join(r_mixed, ".factory", "design", "bad", "ux-review.json"), "w", encoding="utf-8") as f:
+    f.write("{坏")
+
+r_fb8 = mkroot("fb8")
+ev8 = os.path.join(r_fb8, "_tmp", "factory", "ev8")
+write_product(ev8, S91)
+write_tsv(r_fb8, ["2027-01-01T00:00:00Z", "v1", "abc1234", "eng", "VERIFIED",
+                  "能通=过;能用=过;好用=过;好看=过", "acct", ev8])
+
+r_fb11 = mkroot("fb11")
+ev11_rel = os.path.join("_tmp", "factory", "ev11")
+write_product(os.path.join(r_fb11, ev11_rel), S93)
+write_tsv(r_fb11, ["2027-01-01T00:00:00Z", "v1", "abc1234", "eng", "INCONCLUSIVE",
+                   "能通=过;能用=过;好用=过;好看=过", "acct", ev11_rel, "L3", "chains", "{}"])
+
+t0, t1 = now - 7 * 86400.0, now + 1.0
+
+def ux_of(root):
+    return report.project_snapshot(root, t0, t1, now)["ux"]
+
+u_none = ux_of(r_none)
+assert u_none["design_modules"] == 0 and u_none["design_passed"] == 0 and u_none["design_invalid"] == 0, u_none
+assert u_none["design_scores"] == [] and u_none["design_avg_score"] is None, u_none
+assert u_none["product_score"] == "" and u_none["product_verdict"] == "", u_none
+
+u_valid = ux_of(r_valid)
+assert u_valid["design_modules"] == 1 and u_valid["design_passed"] == 1 and u_valid["design_invalid"] == 0, u_valid
+assert u_valid["design_scores"] == [92] and u_valid["design_avg_score"] == 92, u_valid
+assert u_valid["product_score"] == "88.5" and u_valid["product_verdict"] == "VERIFIED", u_valid
+
+u_bad = ux_of(r_bad)
+assert u_bad["design_modules"] == 1 and u_bad["design_passed"] == 0 and u_bad["design_invalid"] == 1, u_bad
+assert u_bad["design_scores"] == [] and u_bad["design_avg_score"] is None, u_bad
+
+u_mixed = ux_of(r_mixed)
+assert u_mixed["design_modules"] == 2 and u_mixed["design_passed"] == 1 and u_mixed["design_invalid"] == 1, u_mixed
+assert u_mixed["design_scores"] == [90] and u_mixed["design_avg_score"] == 90, u_mixed
+
+u_fb8 = ux_of(r_fb8)
+assert u_fb8["product_score"] == "91" and u_fb8["product_verdict"] == "VERIFIED", u_fb8
+u_fb11 = ux_of(r_fb11)
+assert u_fb11["product_score"] == "93" and u_fb11["product_verdict"] == "INCONCLUSIVE", u_fb11
+
+roots = sorted([r_none, r_valid, r_bad, r_mixed, r_fb8, r_fb11],
+               key=lambda r: (os.path.basename(os.path.normpath(r)), r))
+core = report._analyze_core(roots, now, t0, t1)
+uxa = core["quality"]["ux"]
+assert uxa["design_modules"] == 4 and uxa["design_passed"] == 2 and uxa["design_invalid"] == 2, uxa
+assert uxa["design_avg_score"] == 91.0, uxa
+assert uxa["product_score"] == "93" and uxa["product_verdict"] == "INCONCLUSIVE", uxa
+snap_all = report.snapshot(roots, now=now, days=7.0)
+assert snap_all["quality"]["ux"] == uxa, (snap_all["quality"]["ux"], uxa)
+
+# 服务端 qualityHtml 对应函数 _quality：有数据展示、XSS 转义、无数据零输出
+snap = report.snapshot([r_valid], now=now, days=7.0)
+live = {"now": now, "summary": {"running": 0, "waiting": 0, "done24": 0, "merged24": 0},
+        "alerts": [], "machines": [], "pending_issues": 0, "running": [], "waiting": [],
+        "disp_alive": True}
+snap_xss = copy.deepcopy(snap)
+snap_xss["quality"]["ux"] = {"design_modules": 2, "design_passed": 1, "design_avg_score": 91.5,
+                             "product_score": "88<img src=x onerror=alert(1)>", "product_verdict": "VERIFIED"}
+srv = board_ui._quality(snap_xss)
+assert "体验审查：设计通过 1/2（均分 91.5） · 成品分 88&lt;img src=x onerror=alert(1)&gt;" in srv, srv
+assert "<img" not in srv, srv
+snap_prod = copy.deepcopy(snap)
+snap_prod["quality"]["ux"] = {"design_modules": 0, "design_passed": 0, "design_avg_score": None,
+                              "product_score": "77", "product_verdict": "VERIFIED"}
+assert "体验审查：设计通过 0/0（均分 —） · 成品分 77" in board_ui._quality(snap_prod)
+snap_none = copy.deepcopy(snap)
+snap_none["quality"]["ux"] = {"design_modules": 0, "design_passed": 0, "design_invalid": 0,
+                              "design_avg_score": None, "product_score": "", "product_verdict": ""}
+srv_none = board_ui._quality(snap_none)
+assert "体验审查" not in srv_none, srv_none
+
+def page_for(snap_obj, name):
+    payload = {
+        "mode": "static", "schema": 2, "now": now,
+        "project_names": snap_obj.get("project_names") or [],
+        "versions": snap_obj.get("versions") or [],
+        "snapshots": {"1": snap_obj, "7": snap_obj, "30": snap_obj},
+        "version_snapshots": {}, "version_compares": {},
+        "project_snapshots": {}, "project_version_snapshots": {}, "project_version_compares": {},
+        "compare_prev": {}, "project_compare_prev": {},
+        "markdowns": {"all:7": "# 工厂复盘报告\n"},
+        "cache_modes": {"7": {}}, "live": live, "project_live": {},
+        "empty_snapshot": report.snapshot([], now=now, days=30),
+    }
+    page = board_ui.render_page(snap_obj, live, payload, extra={"cache_modes": {}})
+    with open(os.path.join(base, name), "w", encoding="utf-8") as f:
+        f.write(page)
+    return page
+
+page_xss = page_for(snap_xss, "ux-xss.html")
+pre_xss = page_xss.split("<script", 1)[0]
+assert "体验审查：设计通过 1/2（均分 91.5） · 成品分 88&lt;img src=x onerror=alert(1)&gt;" in pre_xss
+assert "<img" not in pre_xss
+page_none = page_for(snap_none, "ux-none.html")
+pre_none = page_none.split("<script", 1)[0]
+assert "体验审查" not in pre_none, pre_none[:500]
+print("UXFIXOK")
+PYUXFIX
+r_uxfix=$?
+
+if command -v node >/dev/null 2>&1; then
+  node "$T/f1_node.cjs" "$UXB/ux-xss.html" "" > "$UXB/ux-xss.json" 2> "$UXB/ux-xss.err"; r_n1=$?
+  node "$T/f1_node.cjs" "$UXB/ux-none.html" "" > "$UXB/ux-none.json" 2> "$UXB/ux-none.err"; r_n2=$?
+  python3 - "$UXB" <<'PYUXJS'
+import json, os, sys
+base = sys.argv[1]
+t = json.load(open(os.path.join(base, "ux-xss.json"), encoding="utf-8")).get("trends") or ""
+want = "体验审查：设计通过 1/2（均分 91.5） · 成品分 88&lt;img src=x onerror=alert(1)&gt;"
+assert want in t, t[:1200]
+assert "<img" not in t, t[:1200]
+t2 = json.load(open(os.path.join(base, "ux-none.json"), encoding="utf-8")).get("trends") or ""
+assert "体验审查" not in t2, t2[:1200]
+print("UXJSOK")
+PYUXJS
+  r_uxjs=$?
+else
+  echo "  （本机没有 node，跳过 JS qualityHtml 实跑断言）"
+  r_n1=0; r_n2=0; r_uxjs=0
+fi
+[ "$r_uxfix" = 0 ] && [ "$r_n1" = 0 ] && [ "$r_n2" = 0 ] && [ "$r_uxjs" = 0 ]; r_ux1=$?
+[ "$r_ux1" = 0 ] || { echo "--ux1 failed: fix=$r_uxfix n1=$r_n1 n2=$r_n2 js=$r_uxjs--"; cat "$UXB/ux-xss.err" "$UXB/ux-none.err" 2>/dev/null; }
+ok "体验分 report/board 正反回归：有效设计审查计均分、坏 JSON 记 design_invalid 不拉低为 0.0、无数据 0/None；12 列 fulltest.tsv 与 8/11 列 evidence_dir/ux-review.json 回退都能出成品分；board_ui 服务端与 JS qualityHtml 均展示且 esc 转义 XSS、无数据零噪音（负向：漏渲染、漏转义或坏 JSON 拉低均分就红）" "$r_ux1"
