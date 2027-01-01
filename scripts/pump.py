@@ -2144,6 +2144,10 @@ def launch(root, job, spec, st, children, step_mode=False):
     os.makedirs(fd, exist_ok=True)
     src_orig = read_text(spec["brief"])
     src = read_text(effective_brief(root, spec)) or src_orig
+    if GOAL_TRACE_HEADING not in src:
+        _gt = goal_trace_context(root=root, wt=wt, ui=(placing.UI_LABEL in brief_need_words(src)))
+        if _gt:
+            src = src.rstrip() + _gt + "\n"
     with open(os.path.join(fd, "brief.md"), "w", encoding="utf-8") as f:
         f.write(src)
     before_head = ""
@@ -3326,6 +3330,25 @@ def brief_task_summary(brief, limit=1200):
     return out
 
 
+GOAL_TRACE_HEADING = "## 设计目标链路与术语表（来自 .factory/design/*/goal-trace.json）"
+
+
+def goal_trace_context(root, wt="", ui=False):
+    """把 .factory/design/*/goal-trace.json 的目标链路与术语表摘要拼到任务书正文末尾；
+    无 goal-trace.json、坏文件、FAC_UI=no 或当前活不涉及界面且未接入界面设计时返回空串。"""
+    if not root or proj_config(root, "FAC_UI").strip().lower() in UI_OFF_VALUES:
+        return ""
+    if not (ui or brief_context.uigate_design_active(root=root, wt=wt)):
+        return ""
+    try:
+        summary = brief_context.goal_trace_summary(root=root, wt=wt)
+    except Exception:
+        return ""
+    if not summary.strip():
+        return ""
+    return "\n\n" + GOAL_TRACE_HEADING + "\n" + summary
+
+
 def _check_resource(step, ui=False):
     """自动生成的下游检查任务书按角色/界面给轻量默认资源档，不照抄作者任务书的重档。"""
     if step == "审查":
@@ -3420,6 +3443,9 @@ def gen_brief(root, thing, step, brief, files, wt, out, ui, author="", round_no=
     lines += ["", "## 改了哪些文件"] + (["- " + f for f in files] or ["- 没取到（按 origin/主线到 HEAD 的差）"])
     if judge:
         lines += ["", "## 照样要能用的", "没有收紧：作者没说要收紧什么。逐条对功能地图核，有收紧的写进问题里"]
+    _gt = goal_trace_context(root=root, wt=wt, ui=bool(ui or has_ui_files or (judge and need == "界面验收")))
+    if _gt:
+        lines.append(_gt)
     return "\n".join(lines) + "\n"
 
 

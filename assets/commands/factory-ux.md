@@ -4,7 +4,7 @@ argument-hint: "[init-trace|validate-trace|digest|check|schema] [--root <目录>
 disable-model-invocation: true
 ---
 <!-- agent-factory -->
-先读 `<skill>/SKILL.md`。真源在 `<skill>/assets/ux-standard/README.md`、`<skill>/assets/ux-standard/goal-trace.md`、`<skill>/assets/ux-standard/adversarial.md`、`<skill>/assets/ux-standard/review-schema.md`，按需读取。
+先读 `<skill>/SKILL.md`。真源在 `<skill>/assets/ux-standard/README.md`、`<skill>/assets/ux-standard/goal-trace.md`、`<skill>/assets/ux-standard/adversarial.md`、`<skill>/assets/ux-standard/review-schema.md`，按需读取。本命令也可用快捷命令 `fac ui ux <子命令>` 调用（等价于 `python3 scripts/ui/ux.py <子命令>` / `python3 "$UX_PY" <子命令>`，两者转发同一实现）。
 
 若当前尚未安装含 `scripts/ui/ux.py` 的工厂版本，请先升级 `agent-factory` 至 `0.18+`；在项目根先定位它（优先用已安装工厂命令 `fac` 的真实路径，等价于 `readlink -f "$(command -v fac)" 2>/dev/null || command -v fac`；找不到 `fac` 时回退标准安装目录 `$HOME/.claude/skills/factory/scripts/ui/ux.py`、`$HOME/.agents/skills/factory/scripts/ui/ux.py`、`$HOME/.agent/skills/factory/scripts/ui/ux.py`；在 agent-factory 仓内回退 `scripts/ui/ux.py`）：
 
@@ -34,7 +34,7 @@ fi
 
 - 初始化目标追踪：`python3 "$UX_PY" init-trace <模块名> --out .factory/design/<模块名>/goal-trace.json --source map.md --root .`
 - 校验目标追踪：`python3 "$UX_PY" validate-trace .factory/design/<模块名>/goal-trace.json --root .`
-- 计算设计冻结包摘要：`python3 "$UX_PY" digest .factory/design/<模块名> --root . --json`（或 `python3 "$UX_PY" digest --mod-dir .factory/design/<模块名> --root . --json`）——计算 `.factory/design/<模块>` 设计冻结包的防篡改 SHA256 摘要（覆盖 `tokens.json`/`tokens.css`/`states.md`/`goal-trace.json`/`host.json`、`golden/**` 与参考样板，自动排除 `ux-review.json` 与隐藏文件），填入 `ux-review.json` 的 `target_digest`
+- 计算设计冻结包摘要：`python3 "$UX_PY" digest .factory/design/<模块名> --root . --json`（或 `python3 "$UX_PY" digest --mod-dir .factory/design/<模块名> --root . --json`）——计算 `.factory/design/<模块>` 设计冻结包的防篡改 SHA256 摘要：覆盖整模块目录普通文件与内部软链（含 `tokens.json`/`tokens.css`/`states.md`/`goal-trace.json`/`host.json`、`golden/**` 与参考样板等），仅排除顶层 `ux-review.json`、`.git`、`__pycache__`、`.DS_Store`（软链断链或指向模块外判失败），填入 `ux-review.json` 的 `target_digest`
 - 设计期体验检查：`python3 "$UX_PY" check .factory/design/<模块名>/ux-review.json --stage design --mod-dir .factory/design/<模块名> --root . --json`
 - 交工期成品终验：`python3 "$UX_PY" check _tmp/evidence/ux-review.json --stage product --expect-sha <HEAD提交> --expect-round <轮次> --root . --json`（CLI/API 精简模式在命令末尾加 `--cli-mode`）
 - 查看回执结构：`python3 "$UX_PY" schema --kind all --json`

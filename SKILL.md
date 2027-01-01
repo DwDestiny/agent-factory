@@ -15,6 +15,7 @@ description: 工厂：定义/梳理业务/方案设计(可跳过)，主幕僚带
 | 可选 必要性 | `/factory-worth` | `references/plan/worth.md` |
 | 2 梳理业务 | `/factory-map` | `references/plan/map.md` |
 | 3 方案设计 | `/factory-design` | `references/plan/design.md` |
+| 体验标准 | `/factory-ux`（`fac ui ux`） | `assets/commands/factory-ux.md` |
 | 4 开发 | `/factory` | 下面流程 |
 | 每版发前 | `/factory-trial` | `references/trial.md` |
 

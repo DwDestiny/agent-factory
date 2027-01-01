@@ -9,7 +9,7 @@
 3. **写 `.factory/goal.md` 初稿**：“给谁用、现在怎么办、怎么算成、不做什么”抄前面，“走一遍”抄主场景，“走歪了”抄出错场景，其余第 8 步补。
 4. **列依赖**：域名、服务、账号、审批，谁办、几天、多少钱。**办得慢的现在申请**，花钱先问。
 5. **前端和交互方案**：有界面先定方向：每页一卡（`assets/ui/page-card.md`）配导演稿与概念图（`assets/ui/direction.md`），新做先选、改版复用；成熟壳加新功能走 `host-extend`，复用宿主设计系统与组件库、不另造第二套样式；主幕僚带 `assets/design-team/` 子代理照 `assets/design-team/dual-track.md` 出 `.factory/design/` 冻结包与 Mock 契约，审美不交给纯代码工人；新做页照 `assets/ui/polish.md` 做真页面加 Mock 定稿，再拆后端。
-6. **挑刺**：换一家（有界面用 `assets/design-team/ui-critic.md`）扮页卡“走查的人”纸面走一遍，这批人用到发版。每条写在哪步、看见什么、怎么办不成，照 `references/review.md` 定级；没卡点停，两次没进步想原因；改到业务流程回改 `map.md`。
+6. **挑刺**：换一家（有界面用 `assets/design-team/ui-critic.md`）扮页卡“走查的人”纸面走一遍，这批人用到发版。每条写在哪步、看见什么、怎么办不成，照 `references/review.md` 定级；没卡点停，两次没进步想原因；改到业务流程回改 `map.md`。设计期须落 `.factory/design/<模块>/goal-trace.json` 并过 `/factory-ux` 对抗审查（`ux-review.json` 达标后方可 `fac ui gate freeze` 冻结与派前端开发）。
 7. **搭架构**：盘点系统、机器、账号归属与可用性；定每块职责、数据以谁为准、依赖谁、坏了怎么办、上线退回。**第 5 步数据拿不拿得到、多慢，逐个过**；难回头过第二道审查（`references/feature.md`）。
    **并行解耦四项自查**：① **Wave-0 契约先行**：数据/接口/UI 令牌/目录边界先冻结；② **消灭热点神文件**：一功能一文件/目录，分文件注册；新源码 ≤600 行、单向依赖禁成环；③ **垂直切片优先**：公共入口注册抽末端薄接线件；④ `fac repo --arch` 核查热点文件与耦合。
 8. **出施工单、排版本**：拆成可合并几件，首件是主场景最薄一条走通；用 `fac split --graph` 校验并行波次与热点冲突。按 `assets/templates/plan/versions.md` 写范围表（缺省 `.factory/versions.md`）分进几版。新需求照 `references/replan.md` 重评。
