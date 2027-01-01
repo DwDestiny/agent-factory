@@ -898,15 +898,22 @@ LINE_NEG_RE = re.compile("|".join([
     r"跳过|未跑|没跑|尚未|待完成|计划|无法|失败|不过|报错|与否|不是执行记录|not an execution record",
     # 真实失败状态词：不能被当功能名短语盲剔，出现在哪都算否定（缺少/缺乏/不支持/未能/没有生效/不生效/未生效/没生效/失效/缺失/忘了/漏了/未触发/未保住…）
     r"未能|没有生效|不生效|未生效|没生效|失效|缺失|缺漏|缺少|缺乏|不支持|忘了|漏了|没出来|未触发|没触发|未拦截|没拦截|未保住|丢失|无效|错误|异常|崩溃",
+    # F2 纵深加固：补齐失败/未做/未测/占位/损坏等真实否定状态；卡死/白屏/闪退 保留前导否定保护（页面无白屏、不卡死）
+    r"尚无|匮乏|欠缺|未支持|没支持|遗漏|漏掉|漏测|忘测|忘做|失去|没做|未做|没有做|没实现|未实现|没有实现"
+    r"|不可用|不能用|用不了|不工作|不起作用|没起作用|形同虚设|坏了|挂了|崩了|假的|假实现|假数据|伪造|空壳|桩代码"
+    r"|(?<![无不没未零])(?:卡死|白屏|闪退)"
+    r"|待补|待做|待修|待实现|待开发|待测|待测试|待验|待验证|待核验|待处理|待完善|待解决"
+    r"|没测|未测|没有测|未测试|没测试|未验|没验|没有验|未覆盖|没覆盖|没有覆盖",
     r"(?:没|没有|未|不是|并非|绝非|不|非|零)\s*(?:核验|验证|检查)?\s*(?:执行|通过|成功|完成|实跑|跑通|过)",
     _EW + r"(?:FAIL(?:ED|URES?)?|ERRORS?|SKIP(?:PED)?|TIMEOUT|TIMED\s+OUT|PENDING)(?![A-Za-z])",
+    _EW + r"(?:ABSENT|MISSING|MISSED|OMITTED|OMIT|LACKS?|LACKING|BROKEN|WRONG|UNTEST(?:ED)?|UNMADE|UNVERIFIED|UNIMPLEMENTED|INCOMPLETE|UNAVAILABLE|INEFFECTIVE|TODO|FIXME|WIP)(?![A-Za-z])",
     _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*", _EW + r"exit(?:\s+|\s*[:=：]\s*)[\"']?[1-9]\d*", r"退出(?:\s*[\"']?[1-9]\d*|非\s*0)",
     # exit code 1 / returned exit code 1 / return code 2：冒号、等号、空格都认
     _EW + r"(?:exit|return)[_ ]?code[\"']?\s*(?:[:=]\s*|\s+)[\"']?[1-9]\d*",
     # 同行混着 PASS/exit 0 的终结否定词：exit 0; NOT_VERIFIED、PASS INCONCLUSIVE、BLOCKED exit 0、exit 0 判不了
     _EW + r"(?:NOT_VERIFIED|INCONCLUSIVE|BLOCKED)(?![A-Za-z])", r"判不了",
-    # 英文否定：not passed、tests not passed、not verified
-    _EW + r"not\s+(?:passed|verified|succeeded|ok)(?![A-Za-z])",
+    # 英文否定：not passed、tests not passed、not verified、not implemented/tested/supported/working/available
+    _EW + r"not\s+(?:passed|verified|succeeded|ok|implemented|tested|supported|working|available)(?![A-Za-z])",
     _WP + r"[\"']?(?:ok|passed|success)[\"']?\s*[:=]\s*[\"']?false" + _WN,
 ]), re.IGNORECASE)
 # 正向只认两种：机器记录（退出码 0、ok/passed/success 为 true、整词的 PASS/OK/VERIFIED），
@@ -926,8 +933,6 @@ LINE_BENIGN_RES = [
     re.compile(r"[\"']?(?:error|err|errors|failure|failures)[\"']?\s*[:=]\s*(?:(?:null|none|false)(?![A-Za-z0-9_])|\"\"|''|\{\}|\[\]|0(?![\d.]))", re.IGNORECASE),
     # 明确零计数表达：0 报错/0 错误/0 失败/0 failed/0 errors/0 failures（10 failed、1.0 errors 这类前面的数字挡住了）
     re.compile(r"(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:报错|错误|失败|failed|failures?|errors?)(?![A-Za-z])", re.IGNORECASE),
-    # 常见异常恢复/提示能力名短语：只剔复合功能名词本身，行里另有 失败/跳过/未通过 等照样判 False
-    re.compile(r"(?:失败(?:回滚|重试|兜底|降级|恢复|保护)|报错(?:提示|拦截|兜底)|错误(?:处理|提示|恢复|兜底))")
 ]
 # Issue #269：负向用例功能描述短语（失败不兜底/失败保草稿/失败回退/失败提示/失败报错/失败拦截/失败处理/失败告警…）
 # 换层收口：严格结构白名单。仅当整行括号前已有明确正向通过结论（过/通过/全过/PASS/OK/VERIFIED），
@@ -971,6 +976,25 @@ UX269_EN_NEG_RE = re.compile(
     r"(?<![A-Za-z])(?:no|not|lack|miss(?:ing)?|without|skip(?:ped)?|fail(?:ed|ure)?|err(?:or)?s?)(?![A-Za-z])",
     re.IGNORECASE)
 ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+_UNPAREN_ANCHOR_RE = re.compile(
+    r"(?<![\u4e00-\u9fff])(?:全过|过|通过)(?:了)?(?![\u4e00-\u9fff])"
+    r"|(?:核验通过|验证通过|检查通过|实跑通过)(?![\u4e00-\u9fff])"
+    r"|退出\s*0(?!\d)"
+    r"|" + _WP + r"rc\s*[=:：]?\s*0(?!\d)"
+    r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN,
+    re.IGNORECASE)
+_UNPAREN_PREFIX_RE = re.compile(
+    r"^[ \t]*[+＋，,；;、][ \t]*(?:(?:含|覆盖|包括|涵盖)[ \t]*)?"
+    r"(?:" + _UX269_DOMAIN_NOUN + r"){0,2}$"
+)
+_UNPAREN_POS_PRED_RE = re.compile(
+    r"(?:功能|逻辑|机制|路径|分支|流程|用例|场景)?"
+    r"(?:(?:单测|测试|实测|实跑|验证|核验|检查|校验|截图|录屏)?"
+    r"(?:已实拍|已截图|已留证|已验证|已核验|已实测|已实跑|已通过|已覆盖|实拍|截图留证|留证|通过|全过|均过|生效|正常))"
+)
+_UNPAREN_CAP_RE = re.compile(_UX269_CAP_NON_ERR)
+
+
 def _parens_clean_flat(line):
     """整行括号成对闭合、全半角不混配、最大嵌套深度 ≤ 1；不合规整行不做括号剥离（封死嵌套/混配绕过）。"""
     stack = []
@@ -1046,11 +1070,61 @@ def _strip_issue269_paren_desc(line):
     return out
 
 
+def _unparen_tail_ok(tail):
+    if CONTRAST_TAIL_RE.match(tail):
+        return False
+    if tail == "":
+        return True
+    if re.match(r"^[ \t]*[。；;，,、+＋]", tail):
+        return True
+    return bool(re.match(r"^[ \t]+(?:退出\s*0(?!\d)|rc\s*[=:：]?\s*0(?!\d)|exit\s*0(?!\d))", tail))
+
+
+def _strip_unparen_benign_cap(line):
+    """#238 并列正态子句：明确正向结论 + 分隔符 + 可选引导词/领域名词 + 能力短语 + 必须紧跟的闭合正态核验谓词 + 合法行尾，
+    才剥掉能力短语；任一条件不满足整条不剥，交否定检测拦截。"""
+    anchors = [m.end() for m in _UNPAREN_ANCHOR_RE.finditer(line)]
+    prev_clause_end = None
+    strip_spans = []
+    last_consumed = -1
+    for m in _UNPAREN_CAP_RE.finditer(line):
+        start, end = m.start(), m.end()
+        if start < last_consumed:
+            continue
+        anchor_ok = False
+        for a in anchors + ([prev_clause_end] if prev_clause_end is not None else []):
+            if a is None or a > start:
+                continue
+            if _UNPAREN_PREFIX_RE.match(line[a:start]):
+                anchor_ok = True
+                break
+        if not anchor_ok:
+            continue
+        pm = _UNPAREN_POS_PRED_RE.match(line, end)
+        if not pm:
+            continue
+        if not _unparen_tail_ok(line[pm.end():]):
+            continue
+        strip_spans.append((start, end))
+        prev_clause_end = pm.end()
+        last_consumed = pm.end()
+    if not strip_spans:
+        return line
+    out = []
+    pos = 0
+    for a, b in strip_spans:
+        out.append(line[pos:a])
+        pos = b
+    out.append(line[pos:])
+    return "".join(out)
+
+
 def _clean_line_for_verdict(line):
-    """line_proves_pass 的待判副本：先剥终端颜色转义与 BOM，再按 Issue #269 规则剥括号里的负向用例功能描述短语，
+    """line_proves_pass 的待判副本：先剥终端颜色转义与 BOM，再按 Issue #269 规则剥括号/并列正态子句里的负向用例功能描述短语，
     然后去掉零宽字符（在未去零宽的原文上先做剥离，使（\u200b失败提示）拒剥），最后剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
     line = ANSI_RE.sub("", line).lstrip("\ufeff")
     line = _strip_issue269_paren_desc(line)
+    line = _strip_unparen_benign_cap(line)
     line = ZERO_WIDTH_RE.sub("", line)
     for pat in LINE_BENIGN_RES:
         line = pat.sub("", line)
