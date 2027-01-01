@@ -192,6 +192,22 @@ def resolve_ui(root):
     return True, False
 
 
+def _has_design_modules(root):
+    """项目根下 .factory/design 是否存在至少一个非隐藏子目录（界面模块）。"""
+    d = os.path.join(root, ".factory", "design")
+    if not os.path.isdir(d):
+        return False
+    try:
+        for name in os.listdir(d):
+            if name.startswith("."):
+                continue
+            if os.path.isdir(os.path.join(d, name)):
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def resolve_account(root, explicit):
     a = (explicit or "").strip()
     if a:
@@ -909,7 +925,7 @@ LINE_BENIGN_RES = [
     # 明确零计数表达：0 报错/0 错误/0 失败/0 failed/0 errors/0 failures（10 failed、1.0 errors 这类前面的数字挡住了）
     re.compile(r"(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:报错|错误|失败|failed|failures?|errors?)(?![A-Za-z])", re.IGNORECASE),
     # 常见异常恢复/提示能力名短语：只剔复合功能名词本身，行里另有 失败/跳过/未通过 等照样判 False
-    re.compile(r"(?:失败(?:回滚|重试|兜底|降级|恢复|保护)|报错(?:提示|拦截|兜底)|错误(?:处理|提示|恢复|兜底))")
+    re.compile(r"(?:失败(?:不兜底|保草稿|回退|回滚|重试|兜底|降级|恢复|保护|提示|报错|拦截|处理|告警)|报错(?:提示|拦截|兜底|处理|校验)|错误(?:处理|提示|恢复|兜底|拦截|校验))")
 ]
 
 
@@ -1186,6 +1202,29 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
         missing_note = "无缺失兄弟仓。"
     brief_maps = payload["maps"]
     maps_text = "\n".join("- " + m for m in brief_maps) if brief_maps else "- 无（L1 局部范围；以 must-walk.json 为准）"
+    import glob as _glob
+    _design_traces = []
+    for _p in sorted(_glob.glob(os.path.join(root, ".factory", "design", "*", "goal-trace.json"))):
+        if os.path.basename(os.path.dirname(_p)).startswith("."):
+            continue
+        _design_traces.append(_p)
+    if _design_traces:
+        _rels = [os.path.relpath(x, root).replace(os.sep, "/") for x in _design_traces]
+        ux_acceptance_note = (
+            "成品体验对抗验收（环节 3 硬闸）：本项目启用 `.factory/design/`，交付前必须提交 `_tmp/evidence/ux-review.json`，"
+            "`stage=\"product\"`，绑定当前 `head_sha`（{{SHA}}）与 `round` 令牌，总分 ≥ 85、6 维均 ≥ 75%、0 票否决、0 阻断/中 finding、Q1–Q10 全答。\n"
+            "体验标准入口：`assets/ux-standard/{README,adversarial,review-schema}.md`。\n"
+            "各模块 goal-trace：\n" + "\n".join("- " + r for r in _rels) + "\n"
+            "自检命令：`python3 scripts/ui/ux.py score _tmp/evidence/ux-review.json --stage product --expect-sha {{SHA}} --expect-round <令牌>`"
+        )
+    elif not ui:
+        ux_acceptance_note = (
+            "成品体验对抗验收（环节 3，CLI 轻量口径）：纯命令行项目（FAC_UI=no）可按 `--cli-mode` 3 维轻量口径"
+            "（D1_goal:35 / D2_flow:35 / D3_copy:30 + Q1/Q2/Q3/Q8/Q9 + V1–V10）自查，并可选落盘 `_tmp/evidence/ux-review.json`（`--cli-mode`）。"
+        )
+    else:
+        ux_acceptance_note = ""
+
     body = tpl
     repl = {
         "VER": ver,
@@ -1202,6 +1241,7 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
         "ASSERTIONS": assertions_text,
         "MUST_WALK_PATH": MUST_WALK_REL.replace(os.sep, "/"),
         "MISSING_PEERS_NOTE": missing_note,
+        "UX_ACCEPTANCE_NOTE": ux_acceptance_note,
     }
     for k, v in repl.items():
         body = body.replace("{{" + k + "}}", v)
@@ -1443,13 +1483,15 @@ def read_tsv(root):
         ncol = len(c)
         if ncol < 8:
             c += [""] * (8 - ncol)
-        tier, chains, peer_shas, tier_raw = "L3", "", "{}", ""
+        tier, chains, peer_shas, tier_raw, ux_score = "L3", "", "{}", "", ""
         if ncol == 8:
             tier = "L3"
         elif ncol >= 11:
             tier_raw = c[8]
             tier = c[8] if c[8] in TIER_ORDER else ""
             chains, peer_shas = c[9], c[10] or "{}"
+            if ncol >= 12:
+                ux_score = c[11] or ""
         else:
             # 7 列以内连档位列都没有：tier_raw 留空，tier 置空由下游 fail-closed 拦
             tier_raw = c[8] if ncol > 8 else ""
@@ -1458,6 +1500,7 @@ def read_tsv(root):
             "ts": c[0], "ver": c[1], "sha": c[2], "engine": c[3],
             "verdict": c[4], "dims": c[5], "account": c[6], "evidence_dir": c[7],
             "tier": tier, "tier_raw": tier_raw, "chains": chains, "peer_shas": peer_shas,
+            "ux_score": ux_score,
         })
     return rows
 
@@ -1476,7 +1519,7 @@ def sha_matches(a, b):
 
 
 def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
-              must_walk=None, tier=None, chains=None, peer_shas=None):
+              must_walk=None, tier=None, chains=None, peer_shas=None, require_ux=False):
     root = os.path.abspath(root)
     ev = evdir
     if not os.path.isabs(ev) and not os.path.isdir(ev) and os.path.isdir(os.path.join(root, ev)):
@@ -1519,6 +1562,46 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
             return die("--peer-shas 不是合法 JSON 对象：%s" % e, 2)
     else:
         peer_rec = compact_json(mw_data.get("peer_shas") or {})
+    ux_score = ""
+    ux_path = os.path.join(ev, "ux-review.json")
+    design_ui = ui and _has_design_modules(root)
+    ux_needed = bool(require_ux) or design_ui or os.path.isfile(ux_path)
+    if ux_needed:
+        if not os.path.isfile(ux_path):
+            msg = "缺少成品体验对抗审查报告 ux-review.json（含 .factory/design/ 的界面项目交付前必交）"
+            res["why"] = (res["why"] + "；" if res["why"] else "") + msg
+            if res["verdict"] == "VERIFIED":
+                res["verdict"] = "NOT_VERIFIED"
+        else:
+            try:
+                import sys as _sys
+                _ui_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
+                if _ui_dir not in _sys.path:
+                    _sys.path.insert(0, _ui_dir)
+                import ux as _uxmod
+            except Exception as e:
+                msg = "体验审查引擎读不了：%s" % e
+                res["why"] = (res["why"] + "；" if res["why"] else "") + msg
+                if res["verdict"] == "VERIFIED":
+                    res["verdict"] = "NOT_VERIFIED"
+                _uxmod = None
+            if _uxmod is not None:
+                ux_res = _uxmod.evaluate_review(review_path=ux_path, root=root, stage="product",
+                                                expected_sha=sha, expected_round=round_tok,
+                                                cli_mode=(not ui), respect_bypass=False)
+                if not ux_res.get("ok"):
+                    msg = "成品体验对抗审查未通过（总分=%s，弱维度=%s，veto=%s，阻断/中 finding=%d，缺题=%s）：%s" % (
+                        ux_res.get("total_score"), ",".join(ux_res.get("weak_dims") or []) or "无",
+                        ",".join(ux_res.get("vetos") or []) or "无", ux_res.get("blocking_findings", 0),
+                        ",".join(ux_res.get("missing_questions") or []) or "无",
+                        "；".join(ux_res.get("reasons") or []))
+                    res["why"] = (res["why"] + "；" if res["why"] else "") + msg
+                    if res["verdict"] == "VERIFIED":
+                        res["verdict"] = "NOT_VERIFIED"
+                else:
+                    ux_score = "%d/100" % int(ux_res.get("total_score", 0))
+                    print("体验审查：通过（%s）" % ux_score)
+
     dims_str = format_dims(res["dims"])
     print("完整测试核验：%s" % res["verdict"])
     if res["raw"] and res["raw"] != res["verdict"]:
@@ -1544,8 +1627,10 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
         def clean(x):
             return re.sub(r"\s+", " ", str(x or "").replace("\t", " ")).strip()
         cols = [clean(res_ts()), clean(ver), clean(sha), clean(engine), clean(res["verdict"]), clean(dims_str), clean(account), clean(ev)]
-        if tier_rec != "L3" or chains_rec or peer_rec != "{}":
+        if ux_score or tier_rec != "L3" or chains_rec or peer_rec != "{}":
             cols += [clean(tier_rec), clean(chains_rec), clean(peer_rec)]
+            if ux_score:
+                cols += [clean(ux_score)]
         row = "\t".join(cols)
         with open(p, "a", encoding="utf-8") as f:
             f.write(row + "\n")
@@ -1618,6 +1703,7 @@ def cmd_status(root, sha_arg, ver_arg, as_json):
         "chains_raw": row.get("chains", "") if row else "",
         "peer_shas": peer_obj,
         "peer_shas_raw": row.get("peer_shas", "{}") if row else "{}",
+        "ux_score": row.get("ux_score", "") if row else "",
         "recorded": bool(row),
     }
     if as_json:
@@ -1631,6 +1717,9 @@ def cmd_status(root, sha_arg, ver_arg, as_json):
         print("四维：%s" % (dims_raw if dims_raw else format_dims(dims)))
         print("测试账号：%s" % (data["account"] or "未记录"))
         print("证据目录：%s" % (data["evidence_dir"] or "未记录"))
+        uxv = data.get("ux_score", "")
+        if uxv:
+            print("体验分：%s" % uxv)
         if row and row["ts"]:
             print("记录时间：%s" % row["ts"])
     return 0 if passed else 1
@@ -1949,6 +2038,12 @@ def waterline_active(root):
     if not find_skills(root):
         return False
     try:
+        ui, _ui_declared = resolve_ui(root)
+    except Exception:
+        ui = True
+    if ui and _has_design_modules(root):
+        return True
+    try:
         with open(os.path.join(root, ".factory", "impact.json"), encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, UnicodeDecodeError, ValueError):
@@ -2047,6 +2142,7 @@ def main(argv):
     c.add_argument("--chains", default=None)
     c.add_argument("--peer-shas", default=None)
     c.add_argument("--record", action="store_true")
+    c.add_argument("--require-ux", action="store_true")
     s = sub.add_parser("status")
     s.add_argument("--sha", default=None)
     s.add_argument("--ver", default=None)
@@ -2069,7 +2165,7 @@ def main(argv):
         return cmd_generate(root, args.ver, args.account, args.engine, args.dry_run, args.tier, args.base)
     if args.cmd == "check":
         return cmd_check(root, args.evdir, args.round, args.sha, args.ver, args.account, args.engine, args.record,
-                         args.must_walk, args.tier, args.chains, args.peer_shas)
+                         args.must_walk, args.tier, args.chains, args.peer_shas, args.require_ux)
     if args.cmd == "status":
         return cmd_status(root, args.sha, args.ver, args.json)
     if args.cmd == "gate":
