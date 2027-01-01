@@ -994,11 +994,17 @@ ok "完整测试 F8：SKILL.md 保留开工厂/用工厂推进/画业务图/值�
 
 
 ftfx() { local d="$1"; shift; ( cd "$d" && env -u FAC_UI -u FAC_TEST_ACCOUNT -u FAC_UI_DESIGN bash "$F" fulltest "$@" ); }
-# 20a. v018 返工 F1/F5：Issue #269 括号负例边界（F1 全部 6 条正反样本 + 真实失败状态词/括号内失败词边界，正反机核与端到端）
+# 20a. v018 返工 F1/F5：Issue #269 括号负例边界（F1 结构白名单正反样本 + 真实失败状态词/括号内失败词边界，正反机核与端到端）
 FT269_POS=(
-  'cli_exec：过，实跑通过（含选址失败不兜底本机、提交失败保草稿、网络失败回退与失败提示、失败报错）'
+  'cli_exec：过，实跑通过（含选址失败不兜底本机、提交失败保草稿、网络失败回退与失败提示、失败报错校验）'
   'cli_exec：过（含失败提示、失败回退、失败保草稿、失败不兜底、失败报错、失败拦截、失败处理、失败告警）'
   'cli_exec：过（含失败回滚、失败重试、失败兜底、失败降级、失败恢复、失败保护）'
+  'cli_exec：过（含失败不兜底本机、提交失败保草稿）'
+  'cli_exec：过（覆盖失败保草稿/失败回退；失败提示）'
+  'cli_exec：过（含报错提示、报错拦截、报错兜底、报错处理、报错校验、错误处理、错误提示、错误恢复、错误兜底、错误拦截、错误校验）'
+  'cli_exec：PASS（含失败提示）'
+  'cli_exec：OK（含失败提示）'
+  'cli_exec：VERIFIED（含失败提示）'
 )
 FT269_NEG=(
   'cli_exec：过，失败提示缺失'
@@ -1006,6 +1012,25 @@ FT269_NEG=(
   'cli_exec：过，提交失败保草稿未生效'
   'cli_exec：选址失败'
   'cli_exec：过，rc=1 失败提示'
+  'cli_exec：过，失败提示未能生效'
+  'cli_exec：过（含失败提示，未能生效）'
+  'cli_exec：过（含失败提示，没有生效）'
+  'cli_exec：过（含失败提示，不生效）'
+  'cli_exec：过（含失败提示，未生效）'
+  'cli_exec：过（含失败提示，没生效）'
+  'cli_exec：过（含失败提示，失效）'
+  'cli_exec：过（含失败提示，缺失）'
+  'cli_exec：过（含失败提示，缺漏）'
+  'cli_exec：过（含失败提示，无效）'
+  'cli_exec：过（含失败提示，错误）'
+  'cli_exec：过（含失败提示，异常）'
+  'cli_exec：过（含失败提示，崩溃）'
+  'cli_exec：过（含失败提示，未通过）'
+  'cli_exec：过（含失败提示，不通过）'
+  'cli_exec：过（含失败提示，多一个词）'
+  'cli_exec：过（含失败提示，fail）'
+  'cli_exec：过（含失败提示，rc=1）'
+  'cli_exec：过（含失败提示，exit 1）'
   'cli_exec：过（含失败提示缺失）'
   'cli_exec：过（含失败回退未生效）'
   'cli_exec：过（含失败提示，未触发）'
@@ -1013,14 +1038,13 @@ FT269_NEG=(
   'cli_exec：过（含失败提示，没拦截）'
   'cli_exec：过（含失败提示，未保住）'
   'cli_exec：过（含失败提示，丢失）'
-  'cli_exec：过（含失败提示，不通过）'
-  'cli_exec：过（含失败提示，异常）'
-  'cli_exec：过（含失败提示，崩溃）'
   'cli_exec：过（含失败提示，exit 2）'
   'cli_exec：过（含失败提示，ERROR）'
   'cli_exec：失败（含失败提示）'
   'cli_exec：过，失败提示缺失（含失败回退）'
   'cli_exec：过，失败回退未生效（含失败提示）'
+  'cli_exec：实跑（含失败提示）'
+  'cli_exec：过（错误）'
 )
 python3 - "$H" "${FT269_POS[@]}" -- "${FT269_NEG[@]}" <<'PY269'
 import sys
@@ -1060,7 +1084,7 @@ for body in "${FT269_POS[@]}"; do
 done
 [ -z "$t269_bad" ] && [ "$t269_lp" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--F5 #269 lp=$t269_lp bad=$t269_bad--"; printf '%s\n' "$o"; }
-ok "v018 F5 #269 括号负例边界：正向括号说明（失败不兜底/失败保草稿/失败回退/失败提示/失败报错/失败拦截/失败处理/失败告警）判 True，失败提示缺失/失败回退未生效/提交失败保草稿未生效/选址失败/rc=1 失败提示及括号内真实失败词全判 False；证据正文与 verdict 行端到端一致" $r
+ok "v018 F5 #269 括号负例边界（结构白名单）：括号内每个子项严格匹配白名单且无否定/失败残词才剥离，正向括号说明全判 True；未能生效/没有生效/不生效/未生效/没生效/失效/缺失/错误/异常/无效/多一个词等任一子项不合规整段不剥、全判 False；证据正文与 verdict 行端到端一致" $r
 
 # 20b. v018 返工 F2/F3/F4/F5：任务书生成一致性——有 .factory/design/home/ 即使缺 goal-trace.json 也出环节 3 段，含真实 sha、0 处 {{SHA}}、ux.py check（0 处 ux.py score）
 FTBU="$T/ft-brief-ux"; mkdir -p "$FTBU/.agents/skills/verify-ux/features" "$FTBU/.factory/design/home"

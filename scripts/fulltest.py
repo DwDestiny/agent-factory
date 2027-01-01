@@ -896,8 +896,8 @@ _EW = r"(?<![A-Za-z])"
 # 否定优先：带这些词的一行不算执行记录，同一行里另有「过」也不算
 LINE_NEG_RE = re.compile("|".join([
     r"跳过|未跑|没跑|尚未|待完成|计划|无法|失败|不过|报错|与否|不是执行记录|not an execution record",
-    # 真实失败状态词：不能被当功能名短语盲剔，出现在哪都算否定（未生效/缺失/未触发/未保住…）
-    r"未生效|没生效|失效|缺失|缺漏|没出来|未触发|没触发|未拦截|没拦截|未保住|丢失",
+    # 真实失败状态词：不能被当功能名短语盲剔，出现在哪都算否定（未能/没有生效/不生效/未生效/缺失/未触发/未保住…）
+    r"未能|没有生效|不生效|未生效|没生效|失效|缺失|缺漏|没出来|未触发|没触发|未拦截|没拦截|未保住|丢失|无效|错误|异常|崩溃",
     r"(?:没|没有|未|不是|并非|绝非|不|非|零)\s*(?:核验|验证|检查)?\s*(?:执行|通过|成功|完成|实跑|跑通|过)",
     _EW + r"(?:FAIL(?:ED|URES?)?|ERRORS?|SKIP(?:PED)?|TIMEOUT|TIMED\s+OUT|PENDING)(?![A-Za-z])",
     _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*", _EW + r"exit(?:\s+|\s*[:=：]\s*)[\"']?[1-9]\d*", r"退出(?:\s*[\"']?[1-9]\d*|非\s*0)",
@@ -929,23 +929,51 @@ LINE_BENIGN_RES = [
     # 常见异常恢复/提示能力名短语：只剔复合功能名词本身，行里另有 失败/跳过/未通过 等照样判 False
     re.compile(r"(?:失败(?:回滚|重试|兜底|降级|恢复|保护)|报错(?:提示|拦截|兜底)|错误(?:处理|提示|恢复|兜底))")
 ]
-# Issue #269：负向用例功能描述短语（失败不兜底/失败保草稿/失败回退/失败提示/失败报错/失败拦截/失败处理/失败告警）
-# 只在明确正向结论之后的括号说明段（…）/(…) 里剥离，且括号段内不得含任何真实失败状态词；绝不整行盲剔。
-UX269_NEG_DESC_RE = re.compile(r"失败(?:不兜底|保草稿|回退|提示|报错|拦截|处理|告警)")
+# Issue #269：负向用例功能描述短语（失败不兜底/失败保草稿/失败回退/失败提示/失败报错/失败拦截/失败处理/失败告警…）
+# 换层收口：严格结构白名单。仅当整行括号前已有明确正向通过结论（过/通过/全过/PASS/OK/VERIFIED），
+# 且括号内按分隔符拆出的每个子项都严格匹配结构白名单、整段不含任何否定/失败残词时，才允许剥离括号段里的负向能力名词；
+# 任何子项多出 1 个白名单外的词（未能生效/没有生效/不生效/错误/异常/无效/缺失…），整段括号一字不剥，交否定检测拦截。
+UX269_NEG_DESC_RE = re.compile(
+    r"失败(?:不兜底(?:本机)?|保草稿|回退|回滚|重试|兜底|降级|恢复|保护|提示|报错|拦截|处理|告警)"
+    r"|报错(?:提示|拦截|兜底|处理|校验)"
+    r"|错误(?:处理|提示|恢复|兜底|拦截|校验)")
 PAREN_GROUP_RE = re.compile(r"（[^（）]*）|\([^()]*\)")
+PAREN_POS_BEFORE_RE = re.compile(
+    r"(?<![\u4e00-\u9fff])(?:全过|过|通过)(?:了)?(?![\u4e00-\u9fff])"
+    r"|(?:核验通过|验证通过|检查通过)(?![\u4e00-\u9fff])"
+    r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN,
+    re.IGNORECASE)
+UX269_ITEM_SPLIT_RE = re.compile(r"[、，,；;/与和]")
+UX269_ITEM_WHITELIST_RE = re.compile(
+    r"^(?:含|覆盖|包括|验证|实测|测试|测)?\s*"
+    r"(?:[\u4e00-\u9fffA-Za-z0-9_-]{0,8})?"
+    r"(?:失败(?:不兜底(?:本机)?|保草稿|回退|回滚|重试|兜底|降级|恢复|保护|提示|报错|拦截|处理|告警)"
+    r"|报错(?:提示|拦截|兜底|处理|校验)"
+    r"|错误(?:处理|提示|恢复|兜底|拦截|校验))"
+    r"(?:本机|校验|验证|测试|用例|路径|分支|逻辑|保护|机制|场景|功能|能力)?$")
 PAREN_REAL_FAIL_RE = re.compile(
-    r"未生效|没生效|失效|缺失|缺漏|没出来|未触发|没触发|不过|不通过|未通过|没通过|异常|崩溃"
-    r"|rc\s*[=:：]\s*[1-9]|exit\s+[1-9]|FAIL|ERROR", re.IGNORECASE)
+    r"未能|没有|没|未|不生效|无效|失效|缺失|缺漏|失败$|报错$|错误$|异常|崩溃|不过|不通过|fail|error|rc=|exit",
+    re.IGNORECASE)
+
+
+def _paren_all_whitelisted(content):
+    """括号内每个子项都必须严格匹配结构白名单，且整段不含否定/失败残词；空段不算。"""
+    if PAREN_REAL_FAIL_RE.search(content):
+        return False
+    items = [x.strip() for x in UX269_ITEM_SPLIT_RE.split(content) if x.strip()]
+    if not items:
+        return False
+    return all(UX269_ITEM_WHITELIST_RE.match(item) for item in items)
 
 
 def _strip_issue269_paren_desc(line):
     """仅在明确正向结论之后的括号说明段里剥掉 Issue #269 负向用例功能描述短语；
-    括号段里出现真实失败状态词（未生效/缺失/未通过/rc=1/FAIL…）或前面没有正向结论时，原样保留，交否定检测拦截。"""
+    括号内每个子项都必须严格匹配结构白名单，任一子项多出白名单外的词或整段含否定/失败残词时，整段一字不剥。"""
     def repl(m):
         content = m.group(0)
-        if PAREN_REAL_FAIL_RE.search(content):
+        if not PAREN_POS_BEFORE_RE.search(line[:m.start()]):
             return content
-        if not LINE_POS_RE.search(line[:m.start()]):
+        if not _paren_all_whitelisted(content[1:-1]):
             return content
         return UX269_NEG_DESC_RE.sub("", content)
     return PAREN_GROUP_RE.sub(repl, line)
