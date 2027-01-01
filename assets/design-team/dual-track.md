@@ -42,7 +42,7 @@
 - 派 `ui-critic` 在独立上下文中按 7 类极端用户 + 反“AI 塑料感”清单逐屏挑刺（不看设计师辩护）。
 - 机器量数：`fac ui shots` 同时产 `manifest.json` 与 `measure.json`（核对意见用 `fac ui check`），核对重叠、截断、对比度、没对齐、横向溢出、控制台报错、点击区域、破图、占位残渣；桌面 ≥1280px、移动 ≤430px 双宽。
 - 第 8 项 Host Parity（`host-extend`）：宿主现有核心页与新模块页同宽并排，核对 Logo 几何、页头高度与左边线、正文水平边距、主/次按钮高度与圆角、容器边框与信息密度（细则见 `assets/design-team/ui-critic.md`）；任一项脱档定为阻断。
-- 设计师按修改单与量数改到零卡点；评的人交空单也算过。没进步时回主幕僚裁，不空转。
+- 设计师按修改单与量数改到零卡点；0 条缺陷不等于交白卷——对抗审查必须完成全部 6 维实证打分、`Q1–Q10` 逐题作答、所有 `in_scope` 目标覆盖，由 `scripts/ui/ux.py` 机算通过（总分 ≥ 85、单维 ≥ 75%、0 票否决、0 阻断/中 finding、新鲜 `target_digest`）。没进步时回主幕僚裁，不空转。
 
 ### Step 3 冻结
 主幕僚把定稿落盘，并写下冻结记录与 Mock 契约：
@@ -58,8 +58,11 @@
 ├── tokens.css       # 与 tokens.json 同名的 CSS 变量（浅/深主题 + 断点），页面只引用这些变量
 ├── states.md        # 页面信息层级、操作反馈链、6 态完整矩阵、Mock 接口字段契约与五种样例
 ├── host.json        # 仅 host-extend：{"mode":"host-extend","host_tokens":[...],"brand_allow":[...],"module_dirs":[...]}；也可放 .factory/ui-host.json，非法 mode/键/路径或断链软链接退 2
+├── goal-trace.json  # 体验标准 goal-trace：对齐业务泳道目标与术语表（assets/ux-standard/goal-trace.md），`fac ui gate freeze` 强核验
+├── ux-review.json   # 设计期对抗审查报告：6 维评分、V1–V10 否决、Q1–Q10、目标覆盖与 target_digest（assets/ux-standard/review-schema.md、adversarial.md），`fac ui gate freeze` 强核验
 └── golden/          # 关键页可运行高保真样板（Golden Reference）：主场景首页 + ≥1 二级页/详情或弹窗 + ≤430px 窄屏边界，可打开实现 + 脱敏样例数据 + 状态开关 + 双宽截图与量数证据
 ```
+体验标准单一真源：`assets/ux-standard/README.md`；设计轨必交 `goal-trace.json` 与 `ux-review.json`，详见 `assets/ux-standard/{goal-trace,adversarial,review-schema}.md`。
 缺任一件不得进入工程轨；样板与 `tokens.json`/`tokens.css` 是定稿基准；`host-extend` 的 `host.json` 须登记宿主令牌与官方品牌白名单（`host_tokens`/`brand_allow`/`module_dirs` 值为字符串或列表；`host_tokens` 必须非空有效，`module_dirs` 非空时只扫这些相对项目根且不越出项目根的已存在目录）。
 
 ### Step 4 工程轨 100% 并行开发

@@ -2,7 +2,16 @@
 # 设计冻结核验：tokens、states.md 六态、参考样板与 .factory/ui.tsv 定稿记录。
 import os
 import re
+import sys
 from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE.parent) not in sys.path:
+    sys.path.insert(0, str(_HERE.parent))
+try:
+    import ux  # noqa: E402
+except Exception:  # pragma: no cover
+    ux = None
 
 from . import common
 
@@ -129,7 +138,98 @@ def check_freeze_module(root, module):
             "detail": detail,
             "fix": "在 .factory/ui.tsv 加一行定稿记录（含页面/模块名 %s 与阶段 定稿）" % module,
         })
-    return {"module": module, "ok": not missing, "missing": missing}
+
+    ux_ok = True
+    ux_total = 0
+    ux_min = 85
+    ux_stale = False
+
+    # goal-trace.json 硬核验
+    gt_path = mod_dir / "goal-trace.json"
+    if not gt_path.is_file():
+        ux_ok = False
+        missing.append({
+            "item": "goal_trace",
+            "detail": "缺 .factory/design/%s/goal-trace.json" % module,
+            "fix": "照 assets/ux-standard/goal-trace.md 补齐 goal-trace.json 并用 python3 scripts/ui/ux.py validate-trace <goal-trace.json> 校验",
+        })
+    else:
+        try:
+            gtr = ux.validate_goal_trace(trace_path=gt_path) if ux is not None else {"ok": False, "errors": ["ux 模块不可用"]}
+        except Exception as exc:
+            gtr = {"ok": False, "errors": [str(exc)]}
+        if not gtr.get("ok"):
+            ux_ok = False
+            errs = gtr.get("errors") or []
+            missing.append({
+                "item": "goal_trace",
+                "detail": "goal-trace.json 校验失败：" + ("；".join(str(e) for e in errs) if errs else "未知错误"),
+                "fix": "照 assets/ux-standard/goal-trace.md 补齐 goal-trace.json 并用 python3 scripts/ui/ux.py validate-trace <goal-trace.json> 校验",
+            })
+
+    # ux-review.json 设计期对抗审查硬核验
+    ur_path = mod_dir / "ux-review.json"
+    if not ur_path.is_file():
+        ux_ok = False
+        missing.append({
+            "item": "ux_review",
+            "detail": "缺 .factory/design/%s/ux-review.json" % module,
+            "fix": "用 /factory-ux 与 python3 scripts/ui/ux.py check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root . 补齐设计期 ux-review.json",
+        })
+    else:
+        try:
+            ev = ux.evaluate_review(
+                review_path=ur_path,
+                root=r,
+                stage="design",
+                mod_dir=mod_dir,
+                trace_path=gt_path if gt_path.is_file() else None,
+                respect_bypass=False,
+            ) if ux is not None else {"ok": False, "reasons": ["ux 模块不可用"], "total_score": 0, "min_score": 85, "stale_digest": False}
+        except Exception as exc:
+            ev = {"ok": False, "reasons": [str(exc)], "total_score": 0, "min_score": 85, "stale_digest": False}
+        ux_total = int(ev.get("total_score") or 0)
+        ux_min = int(ev.get("min_score") or 85)
+        ux_stale = bool(ev.get("stale_digest"))
+        if not ev.get("ok"):
+            ux_ok = False
+            parts = []
+            reasons = ev.get("reasons") or []
+            if reasons:
+                parts.append("；".join(str(x) for x in reasons))
+            # ensure key markers
+            extra = []
+            if ev.get("vetos"):
+                extra.append("vetos=%s" % ",".join(str(x) for x in ev.get("vetos")))
+            if ev.get("weak_dims"):
+                extra.append("weak_dims=%s" % ",".join(str(x) for x in ev.get("weak_dims")))
+            if ev.get("blocking_findings"):
+                extra.append("blocking_findings=%s" % ev.get("blocking_findings"))
+            if ev.get("missing_questions"):
+                extra.append("missing_questions=%s" % ",".join(str(x) for x in ev.get("missing_questions")))
+            if ev.get("goals_missing"):
+                extra.append("goals_missing=%s" % ",".join(str(x) for x in ev.get("goals_missing")))
+            if extra:
+                parts.append("（" + "；".join(extra) + "）")
+            if ux_stale or "STALE_DIGEST" in " ".join(str(x) for x in reasons):
+                if "STALE_DIGEST" not in " ".join(parts):
+                    parts.append("STALE_DIGEST")
+            detail = "ux-review.json 未通过：" + " ".join(parts) if parts else "ux-review.json 未通过"
+            # ensure total/min score marked
+            if "total_score" not in detail.lower() and "总分" not in detail:
+                detail += "（总分 %d / 最低 %d）" % (ux_total, ux_min)
+            else:
+                if "总分" not in detail:
+                    detail += "（总分 %d / 最低 %d）" % (ux_total, ux_min)
+            fix = "用 /factory-ux 与 python3 scripts/ui/ux.py check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root . 补齐设计期 ux-review.json"
+            missing.append({
+                "item": "ux_review",
+                "detail": detail,
+                "fix": fix,
+            })
+
+    result = {"module": module, "ok": not missing, "missing": missing, "ux": {"ok": ux_ok, "total_score": ux_total, "min_score": ux_min, "stale_digest": ux_stale}}
+    return result
 
 
 def cmd_freeze(opts, pos):
@@ -160,7 +260,7 @@ def cmd_freeze(opts, pos):
             miss_flat.append("[%s] %s" % (r["module"], m["detail"]))
     data = {"ok": ok, "bypass": None, "root": str(root), "modules": results, "missing": miss_flat}
     if ok:
-        lines = ["设计冻结核验通过：%s（tokens、states.md 6 态、参考样板、.factory/ui.tsv 定稿齐备）" % "、".join(modules)]
+        lines = ["设计冻结核验通过：%s（tokens、states.md 6 态、参考样板、goal-trace.json、设计期 ux-review.json 已核验、.factory/ui.tsv 定稿齐备）" % "、".join(modules)]
     else:
         lines = ["设计冻结核验未通过："]
         for g in glob_missing:

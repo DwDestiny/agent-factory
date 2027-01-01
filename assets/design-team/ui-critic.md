@@ -82,7 +82,12 @@
 3. 输出**结构化可执行修改单**，交主幕僚汇总：
    - 编号、对象（Page/App Screen）、位置（页面/选择器/状态/宽度）、证据（截图路径或量数条目）、现象、违反的优雅标准或排雷项、怎么改、类别（卡点/改善/点子）、级别（阻断/中/轻）、预计提升与工夫、怎么验（重跑 `fac ui shots` 并用 `fac ui check` 核对量数、走查、按需盲比）。
    - 每条必须可复现、可定位、可验证；改完说明怎么验。
-4. 允许空单：都过关就交空单，这是合格答卷；没话找话、个人口味、凑数意见不入单。
+4. 0 条缺陷不等于交白卷：允许 0 条 finding，但必须完成全部 6 维实证打分、`Q1–Q10` 逐题作答与所有 `in_scope` 目标覆盖，由 `scripts/ui/ux.py` 机算通过（总分 ≥ 85、单维 ≥ 75%、0 票否决、0 阻断/中 finding、新鲜 `target_digest`）；没话找话、个人口味、凑数意见不入单。
+
+## 设计期硬标准（环节 2：对抗审查硬闸）
+- 6 维 100 分：总分 ≥ 85 且单维 ≥ 75%（D1 目标 18、D2 流程 16、D3 文案 16、D4 交互 15、D5 视觉 15、D6 真实 20）；`V1–V10` 一票否决；`Q1–Q10` 刁钻用户必答题；0 阻断/中 finding；新鲜 `target_digest` 落盘 `ux-review.json`。
+- 对抗审查报告必须落盘 `.factory/design/<模块>/ux-review.json`，由 `python3 scripts/ui/ux.py check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root .` 机算通过；`fac ui gate freeze` 强核验（`assets/ux-standard/{adversarial,review-schema}.md`）。
+- 0 条缺陷不等于交白卷：允许 0 条 finding，但必须完成全部 6 维实证打分、`Q1–Q10` 逐题作答与目标覆盖核对。
 
 ## 边界
 - 只交修改单，不改代码；每轮只评本轮现状，上一轮修过的逐条回归。工人只采证，不自评 `VERIFIED`、不代终审。
