@@ -40,6 +40,10 @@
 ### 6. 产出落点
 - 初稿交主幕僚汇总；定稿后冻进 `.factory/design/<模块>/states.md`（目录契约见 `dual-track.md`）。
 
+## 设计期强制项（环节 1：先建 goal-trace.json）
+- 在产出页面信息层级与统一叫法表之前，先建 `.factory/design/<模块>/goal-trace.json`，对齐业务泳道目标与术语表：目标 id、系统/角色/动作/交接、`in_scope` 目标、`entry_pages`/`feature_maps`、术语表 `glossary`（叫法遵循行业常识、禁 AI 腔自造词、禁 AI 小解释废话、聚焦核心链路不堆复杂 UI）；校验见 `assets/ux-standard/goal-trace.md` 与 `python3 scripts/ui/ux.py validate-trace <goal-trace.json>`。
+- 术语表与页面叫法表保持一致；所有 `in_scope` 目标必须在后续 `ux-review.json` 的 `goals_checked` 中覆盖。
+
 ## 自检清单
 - [ ] 每个页面都有：场景编号、信息层级、反馈链、6 态矩阵、所需字段。
 - [ ] 每种状态都有可见反馈与出路；空/错/慢/无权限不只是“暂无数据”。

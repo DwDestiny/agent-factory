@@ -4,7 +4,7 @@
 
 | 形态 × 入口 | 状态 |
 |---|---|
-| 本机命令行 × `fac ui gate freeze <模块或工作树> [--module <名>] [--root <目录>] [--json]`：核验 `.factory/design/<模块>/` 的 `tokens.json`/`tokens.css`、`states.md` 六态、参考样板与 `.factory/ui.tsv` 定稿记录 | 本文件覆盖 |
+| 本机命令行 × `fac ui gate freeze <模块或工作树> [--module <名>] [--root <目录>] [--json]`：核验 `.factory/design/<模块>/` 的 `tokens.json`/`tokens.css`、`states.md` 六态、参考样板、`goal-trace.json`、设计期 `ux-review.json`（含新鲜 `target_digest`）与 `.factory/ui.tsv` 定稿记录 | 本文件覆盖 |
 | 本机命令行 × `fac ui gate tokens <工作树或目录> [--base <提交>] [--mode strict\|warn\|host-extend] [--host-tokens <路径>]… [--brand-allow <路径>]… [--root <目录>] [--json]`：静态扫描新增/修改前端样式里的野色值、写死超宽像素；宿主扩展模式追加宿主令牌覆写与手画品牌 SVG 拦截 | 本文件覆盖（#121） |
 | 本机命令行 × `fac ui gate verify <证据目录> [--require-pair] [--root <目录>] [--json]`：核验 `manifest.json`/`measure.json`、声明宽度显式 `width` 字段优先（缺省回退文件名宽度段：末尾段优先，其次两侧分隔符夹住的中间段如 `home-390-normal.png` 取 `390`，不受 `404__normal__1440.png` 开头页面编号影响）、截图真实图像头与结构尺寸（扩展名与魔数强一致，PNG 检头+`PLTE`/`tRNS` 并解压像素按视觉等效色防空白，JPEG 检 SOF+SOS+扫描载荷+EOI，WebP 检 RIFF 长度与 VP8/VP8L/VP8X 图像帧块载荷，兼容 1×/2×/3× HiDPI）、桌面 ≥1280px 与移动 ≤430px 双宽截图、拦截 1×1 过小与纯单色空白假图、0 卡点、可选盲比回执 `pair.json` | 本文件覆盖（#141） |
 | 多场景证据 × 顶层无 `manifest.json` 时递归扫描子场景目录（含 `manifest.json`/`measure.json`/`pair.json`/`shots/`/截图），逐个子场景核验并点名缺件、缺宽或卡点 | 本文件覆盖（#112） |
@@ -34,12 +34,54 @@
 
 ```bash
 [ -n "${FACTORY_ROOT:-}" ] && [ -n "${VF_EV:-}" ] || { echo '先 source <夹具>/env'; exit 1; }
-# 设计冻结包：缺件退 2，补齐 tokens/states.md/golden/ui.tsv 后放行
-T="$(mktemp -d)"; P="$T/proj"; mkdir -p "$P/.factory/design/home" "$P/.factory/design/home/golden"
+# 设计冻结包：缺件退 2，补齐 tokens/states.md/参考样板/goal-trace.json/ux-review.json/ui.tsv 后放行
+T="$(mktemp -d)"; P="$T/proj"; mkdir -p "$P/.factory/design/home"
 printf ':root{--color-bg:#fff;}\n' > "$P/.factory/design/home/tokens.css"
 printf '正常 空态 加载 出错 超长或大数据 移动或窄屏\n' > "$P/.factory/design/home/states.md"
-printf '<html>x</html>\n' > "$P/.factory/design/home/golden/reference.html"
+printf '<html>x</html>\n' > "$P/.factory/design/home/reference.html"
 printf 'home\t定稿\n' > "$P/.factory/ui.tsv"
+cat > "$P/.factory/design/home/goal-trace.json" <<'JSON'
+{
+  "v": 1,
+  "module": "home",
+  "source": "map.md",
+  "goals": [
+    {
+      "id": "G1",
+      "system": "系统",
+      "role": "用户",
+      "action": "完成核心任务",
+      "handoff": "下一步",
+      "in_scope": true,
+      "entry_pages": ["index"],
+      "feature_maps": ["main"]
+    }
+  ],
+  "glossary": {}
+}
+JSON
+DG="$(python3 "$FACTORY_ROOT/scripts/ui/ux.py" digest "$P/.factory/design/home" --json | python3 -c "import sys,json;print(json.load(sys.stdin)['digest'])")"
+cat > "$P/.factory/design/home/ux-review.json" <<JSON
+{
+  "v": 1,
+  "stage": "design",
+  "dimensions": {
+    "D1_goal": {"max": 18, "score": 18, "evidence": "目标覆盖完整"},
+    "D2_flow": {"max": 16, "score": 16, "evidence": "主流程闭环"},
+    "D3_copy": {"max": 16, "score": 16, "evidence": "叫法与术语表一致"},
+    "D4_ux": {"max": 15, "score": 15, "evidence": "6 态均有出路"},
+    "D5_visual": {"max": 15, "score": 15, "evidence": "与样板一致"},
+    "D6_reality": {"max": 20, "score": 20, "evidence": "真实数据无占位"}
+  },
+  "vetos": [],
+  "veto_triggered": false,
+  "findings": [],
+  "goals_checked": ["G1"],
+  "goals_missing": [],
+  "questions_answered": {"Q1":"a","Q2":"a","Q3":"a","Q4":"a","Q5":"a","Q6":"a","Q7":"a","Q8":"a","Q9":"a","Q10":"a"},
+  "target_digest": "$DG"
+}
+JSON
 bash "$FACTORY_ROOT/scripts/fac" ui gate freeze "$P" --root "$P" --json > "$VF_EV/ui-gate-freeze.json" 2>&1
 # 令牌扫描：野色值 strict 退 2；宿主扩展重定义宿主变量、手画品牌 SVG 也退 2
 printf '.x{color:#123456;}\n' > "$P/app.css"
@@ -50,7 +92,7 @@ bash "$FACTORY_ROOT/scripts/fac" ui gate verify "$VF_EV/ui-shots" --json > "$VF_
 bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only uimeasure > "$VF_EV/uimeasure.log" 2>&1
 ```
 
-`fac ui gate freeze` 核验 `.factory/design/<模块>/`（`tokens.json` 或 `tokens.css`、`states.md` 六态关键词“正常/空态/加载/出错/超长或大数据/移动或窄屏”、至少一份 `.html`/`.tsx`/`.vue`/`.jsx`/`.png`/`.webp` 或 `reference.*` 样板）及 `.factory/ui.tsv` 中含模块名与“定稿”的记录。`fac ui gate tokens` 默认扫相对 `--base`（缺省主线/HEAD）的新增修改行与未跟踪前端文件；`--mode strict` 有违规退 2，`--mode host-extend` 启用宿主扩展并按 strict 拦截，`--mode warn` 列出问题但退 0。`fac ui gate verify` 核验 `manifest.json` 的条目/宽度（显式 `width`/`宽`/`viewport`/`vw`/`widths` 优先，缺省才回退文件名宽度段（末尾段优先并兼容中间分隔宽度段如 `home-390-normal.png`，不受 `404__normal__1440.png` 等页面编号影响））与无 `error`/`measureError`/`consoleErrors`/`failedRequests`、截图真实图像头、结构载荷与像素尺寸（扩展名与魔数强一致，PNG 检头、索引色必检 `PLTE`/可选 `tRNS` 并流式解压像素按视觉等效色防空白（全透明也拦），JPEG 检 `SOF`+`SOS`+扫描载荷+`EOI`，WebP 检 RIFF 声明长度与 `VP8`/`VP8L`/`VP8X` 帧块载荷；兼容 1×/2×/3× HiDPI，拦 1×1 过小、纯单色空白假图与伪装/空壳）、桌面与移动两张独立非空截图文件、`measure.json` 中 0 卡点（判级与执行分两家：`overflow-x`/`console-error`/`page-error`/`broken-img` 是强制拦截集合，`placeholder` 里 `detail`/`text` 命中 `lorem ipsum`/`[object Object]` 的条目同样强制拦截，这几类即使标 `改善` 也不豁免；`overlap`/`clipped`/`contrast`/`tap-size` 与上下文占位词（`TODO:`/`FIXME:`、`undefined`/`NaN`）由 `measure.js` 判级，`verify` 按条目 `level` 分层，缺/未知 `level` 按卡点、显式 `改善` 放行只提醒；顶层 `counts` 非 0 仍硬拦）；传 `--require-pair` 时还要求 `pair.json` 结论为赢或平。
+`fac ui gate freeze` 核验 `.factory/design/<模块>/`（`tokens.json` 或 `tokens.css`、`states.md` 六态关键词“正常/空态/加载/出错/超长或大数据/移动或窄屏”、至少一份 `.html`/`.tsx`/`.vue`/`.jsx`/`.png`/`.webp` 或 `reference.*` 样板、`goal-trace.json` 经 `python3 scripts/ui/ux.py validate-trace <goal-trace.json>` 校验、设计期 `ux-review.json` 经 `python3 scripts/ui/ux.py check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root .` 机算通过且含新鲜 `target_digest`）及 `.factory/ui.tsv` 中含模块名与“定稿”的记录。`fac ui gate tokens` 默认扫相对 `--base`（缺省主线/HEAD）的新增修改行与未跟踪前端文件；`--mode strict` 有违规退 2，`--mode host-extend` 启用宿主扩展并按 strict 拦截，`--mode warn` 列出问题但退 0。`fac ui gate verify` 核验 `manifest.json` 的条目/宽度（显式 `width`/`宽`/`viewport`/`vw`/`widths` 优先，缺省才回退文件名宽度段（末尾段优先并兼容中间分隔宽度段如 `home-390-normal.png`，不受 `404__normal__1440.png` 等页面编号影响））与无 `error`/`measureError`/`consoleErrors`/`failedRequests`、截图真实图像头、结构载荷与像素尺寸（扩展名与魔数强一致，PNG 检头、索引色必检 `PLTE`/可选 `tRNS` 并流式解压像素按视觉等效色防空白（全透明也拦），JPEG 检 `SOF`+`SOS`+扫描载荷+`EOI`，WebP 检 RIFF 声明长度与 `VP8`/`VP8L`/`VP8X` 帧块载荷；兼容 1×/2×/3× HiDPI，拦 1×1 过小、纯单色空白假图与伪装/空壳）、桌面与移动两张独立非空截图文件、`measure.json` 中 0 卡点（判级与执行分两家：`overflow-x`/`console-error`/`page-error`/`broken-img` 是强制拦截集合，`placeholder` 里 `detail`/`text` 命中 `lorem ipsum`/`[object Object]` 的条目同样强制拦截，这几类即使标 `改善` 也不豁免；`overlap`/`clipped`/`contrast`/`tap-size` 与上下文占位词（`TODO:`/`FIXME:`、`undefined`/`NaN`）由 `measure.js` 判级，`verify` 按条目 `level` 分层，缺/未知 `level` 按卡点、显式 `改善` 放行只提醒；顶层 `counts` 非 0 仍硬拦）；传 `--require-pair` 时还要求 `pair.json` 结论为赢或平。
 
 ## 容易看错的地方
 

@@ -36,6 +36,10 @@
 ### 3. 修正旧思路
 旧方案“不给工人色值和高保真样板”作废：**最强模型冻结令牌与高保真样板**。工人严禁发明野色值/野字体；需要新令牌或改布局，走主幕僚评审并更新冻结包。
 
+## 设计期强制项（环节 1：先建 goal-trace.json）
+- 设计令牌与样板冻结前，先确认 `.factory/design/<模块>/goal-trace.json` 已建好并对齐业务泳道目标与术语表（`assets/ux-standard/goal-trace.md`）；叫法遵循行业常识、禁 AI 腔自造词、禁 AI 小解释废话、聚焦核心链路不堆复杂 UI。
+- 设计期对抗审查报告 `ux-review.json` 必须引用新鲜 `target_digest`（由 `python3 scripts/ui/ux.py digest <mod_dir>` 现算），总分 ≥ 85、单维 ≥ 75%、0 veto、0 阻断/中 finding、`Q1–Q10` 全答、所有 `in_scope` 目标覆盖（`assets/ux-standard/{adversarial,review-schema}.md`）。
+
 ## 自检清单
 - [ ] `tokens.json` 与 `tokens.css` 变量同名、无野值；颜色/字号/间距/圆角/阴影/断点齐全。
 - [ ] 浅/深主题、桌面/移动双宽都过对比度（正文 ≥4.5:1，大字 ≥3:1）与焦点可见。

@@ -695,6 +695,26 @@ ugr=$?
 ok "界面硬闸·非法子命令退出 2" $ugr
 
 fz="$ug/fz"; fmod="$fz/.factory/design/home"; mkdir -p "$fmod" "$fz/.factory"
+cat > "$fmod/goal-trace.json" <<'EOF'
+{
+  "v": 1,
+  "module": "home",
+  "source": "map.md",
+  "goals": [
+    {
+      "id": "G1",
+      "system": "系统",
+      "role": "用户",
+      "action": "完成核心任务",
+      "handoff": "下一步",
+      "in_scope": true,
+      "entry_pages": ["index"],
+      "feature_maps": ["main"]
+    }
+  ],
+  "glossary": {}
+}
+EOF
 cat > "$fmod/states.md" <<'EOF'
 正常
 空态
@@ -710,6 +730,28 @@ fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
 ugr=$?
 ok "界面硬闸·freeze 缺 tokens 退出 2 并指明缺项" $ugr
 printf '{"ink":"#111"}\n' > "$fmod/tokens.json"
+dg="$(python3 "$H/scripts/ui/ux.py" digest "$fmod" --json | python3 -c "import sys,json;print(json.load(sys.stdin)['digest'])")"
+cat > "$fmod/ux-review.json" <<EOF
+{
+  "v": 1,
+  "stage": "design",
+  "dimensions": {
+    "D1_goal": {"max": 18, "score": 18, "evidence": "goal"},
+    "D2_flow": {"max": 16, "score": 16, "evidence": "flow"},
+    "D3_copy": {"max": 16, "score": 16, "evidence": "copy"},
+    "D4_ux": {"max": 15, "score": 15, "evidence": "ux"},
+    "D5_visual": {"max": 15, "score": 15, "evidence": "visual"},
+    "D6_reality": {"max": 20, "score": 20, "evidence": "reality"}
+  },
+  "vetos": [],
+  "veto_triggered": false,
+  "findings": [],
+  "goals_checked": ["G1"],
+  "goals_missing": [],
+  "questions_answered": {"Q1":"a","Q2":"a","Q3":"a","Q4":"a","Q5":"a","Q6":"a","Q7":"a","Q8":"a","Q9":"a","Q10":"a"},
+  "target_digest": "$dg"
+}
+EOF
 fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
 [ "$frc" = 0 ] && has "$fo" '通过'
 ugr=$?
@@ -769,8 +811,147 @@ fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
 [ "$frc" = 0 ] && has "$fo" '通过'
 ugr=$?
 ok "界面硬闸·freeze ui.tsv 阶段精确写 定稿 通过退 0" $ugr
+# ---- UX 硬闸正反回归（goal-trace.json + ux-review.json）----
+# 缺 goal-trace.json
+mv "$fmod/goal-trace.json" "$ug/goal-trace.bak"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'goal-trace.json'
+ugr=$?
+ok "界面硬闸·freeze 缺 goal-trace.json 退 2 并点名 goal-trace.json" $ugr
+[ "$frc" = 2 ] && has "$fo" 'validate-trace' && ! has "$fo" 'ux.py trace'
+ugr=$?
+ok "界面硬闸·freeze 缺 goal-trace.json 报错指引给真实 validate-trace 子命令" $ugr
+mv "$ug/goal-trace.bak" "$fmod/goal-trace.json"
+# 非法 goal-trace.json
+cp "$fmod/goal-trace.json" "$ug/gt.valid"
+printf '{bad json' > "$fmod/goal-trace.json"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'goal-trace'
+ugr=$?
+ok "界面硬闸·freeze 非法 goal-trace.json 退 2" $ugr
+cp "$ug/gt.valid" "$fmod/goal-trace.json"
+# 缺 ux-review.json
+mv "$fmod/ux-review.json" "$ug/uxr.bak"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'ux-review.json'
+ugr=$?
+ok "界面硬闸·freeze 缺 ux-review.json 退 2 并点名 ux-review.json" $ugr
+[ "$frc" = 2 ] && has "$fo" 'ux.py check' && ! has "$fo" 'ux.py score'
+ugr=$?
+ok "界面硬闸·freeze 缺 ux-review.json 报错指引给真实 ux.py check 子命令" $ugr
+mv "$ug/uxr.bak" "$fmod/ux-review.json"
+# 总分 84
+python3 - "$fmod/ux-review.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p))
+d['dimensions']['D1_goal']['score']=18
+d['dimensions']['D2_flow']['score']=14
+d['dimensions']['D3_copy']['score']=13
+d['dimensions']['D4_ux']['score']=12
+d['dimensions']['D5_visual']['score']=12
+d['dimensions']['D6_reality']['score']=15
+json.dump(d,open(p,'w'))
+PY
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'ux-review'
+ugr=$?
+ok "界面硬闸·freeze ux-review 总分 84 退 2" $ugr
+python3 - "$fmod/ux-review.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p))
+d['dimensions']['D1_goal']['score']=18
+d['dimensions']['D2_flow']['score']=16
+d['dimensions']['D3_copy']['score']=16
+d['dimensions']['D4_ux']['score']=15
+d['dimensions']['D5_visual']['score']=15
+d['dimensions']['D6_reality']['score']=20
+json.dump(d,open(p,'w'))
+PY
+# 单维低于 75%
+python3 - "$fmod/ux-review.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['dimensions']['D1_goal']['score']=13; json.dump(d,open(p,'w'))
+PY
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'ux-review'
+ugr=$?
+ok "界面硬闸·freeze 单维低于 75% 退 2" $ugr
+python3 - "$fmod/ux-review.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['dimensions']['D1_goal']['score']=18; json.dump(d,open(p,'w'))
+PY
+# veto V3
+python3 - "$fmod/ux-review.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['vetos']=['V3']; json.dump(d,open(p,'w'))
+PY
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'ux-review'
+ugr=$?
+ok "界面硬闸·freeze 命中 veto 退 2" $ugr
+python3 - "$fmod/ux-review.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['vetos']=[]; json.dump(d,open(p,'w'))
+PY
+# [中] finding
+python3 - "$fmod/ux-review.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['findings']=[{"severity":"中","title":"x"}]; json.dump(d,open(p,'w'))
+PY
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'ux-review'
+ugr=$?
+ok "界面硬闸·freeze 含 [中] finding 退 2" $ugr
+python3 - "$fmod/ux-review.json" <<'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d['findings']=[]; json.dump(d,open(p,'w'))
+PY
+# stale digest：篡改 states.md
+cp "$fmod/states.md" "$ug/states.bak"
+printf '正常\n空态\n加载\n出错\n超长或大数据\n移动或窄屏\nextra\n' > "$fmod/states.md"
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 2 ] && has "$fo" 'STALE_DIGEST'
+ugr=$?
+ok "界面硬闸·freeze 篡改 states.md 导致 STALE_DIGEST 退 2" $ugr
+cp "$ug/states.bak" "$fmod/states.md"
+# 恢复合法 ux-review（新鲜 digest）
+dg="$(python3 "$H/scripts/ui/ux.py" digest "$fmod" --json | python3 -c "import sys,json;print(json.load(sys.stdin)['digest'])")"
+python3 - "$fmod/ux-review.json" "$dg" <<'PY'
+import json,sys
+p=sys.argv[1]; dg=sys.argv[2]; d=json.load(open(p)); d['target_digest']=dg; json.dump(d,open(p,'w'))
+PY
+# 合法后退 0 且 --json ux.total_score >=85
+fo="$(bash "$F" ui gate freeze home --root "$fz" --json 2>&1)"; frc=$?
+[ "$frc" = 0 ]
+ugr=$?
+python3 - "$fo" <<'PY'
+import json,sys
+d=json.loads(sys.argv[1]); assert d.get('ok') is True; assert d.get('modules', [{}])[0].get('ux',{}).get('total_score',0) >= 85
+PY
+ugr=$?
+ok "界面硬闸·freeze 补齐合法 goal-trace + 新鲜 ux-review 后退 0 且 --json ux.total_score>=85" $ugr
+fo="$(uig freeze home --root "$fz" 2>&1)"; frc=$?
+[ "$frc" = 0 ] && has "$fo" 'goal-trace.json' && has "$fo" 'ux-review.json'
+ugr=$?
+ok "界面硬闸·freeze 通过文案点名 goal-trace.json 与设计期 ux-review.json 已核验" $ugr
+# bypass
+bp="$ug/bp"; mkdir -p "$bp/.factory/design/home" "$bp/.factory"
+printf 'FAC_UI=no\n' > "$bp/.factory/config"
+fo="$(bash "$F" ui gate freeze home --root "$bp" 2>&1)"; frc=$?
+[ "$frc" = 0 ]
+ugr=$?
+ok "界面硬闸·FAC_UI=no 缺 goal-trace/ux-review 仍自动放行退 0" $ugr
+bp2="$ug/bp2"; mkdir -p "$bp2/.factory/design/home" "$bp2/.factory"
+printf 'FAC_UI_DESIGN=off\n' > "$bp2/.factory/config"
+fo="$(env FAC_UI_DESIGN=off bash "$F" ui gate freeze home --root "$bp2" 2>&1)"; frc=$?
+[ "$frc" = 0 ]
+ugr=$?
+ok "界面硬闸·FAC_UI_DESIGN=off 缺 goal-trace/ux-review 仍自动放行退 0" $ugr
+
 mkdir -p "$fz/admin"
 fo="$(cd "$fz" && bash "$F" ui gate freeze admin 2>&1)"; frc=$?
+
+
 [ "$frc" = 2 ] && has "$fo" 'admin' && has "$fo" '.factory/design/admin'
 ugr=$?
 ok "界面硬闸·freeze 裸模块名遇到 cwd 同名目录 admin/ 仍按模块查、缺设计包退 2" $ugr
@@ -2006,7 +2187,15 @@ mkdir -p "$uw/repo/.factory/design/home"
 printf '{"ink":"#111"}\n' > "$uw/repo/.factory/design/home/tokens.json"
 printf '正常\n空态\n加载\n出错\n超长或大数据\n移动或窄屏\n' > "$uw/repo/.factory/design/home/states.md"
 printf '<!doctype html><title>ref</title>\n' > "$uw/repo/.factory/design/home/reference.html"
+printf '{ "v":1,"module":"home","source":"map.md","goals":[{"id":"G1","system":"s","role":"r","action":"a","handoff":"h","in_scope":true,"entry_pages":["index"],"feature_maps":["main"]}],"glossary":{}}\n' > "$uw/repo/.factory/design/home/goal-trace.json"
 printf '2026-12-18 10:00\t home \t 定稿 \t abc1234\n' > "$uw/repo/.factory/ui.tsv"
+dg="$(python3 "$H/scripts/ui/ux.py" digest "$uw/repo/.factory/design/home" --json | python3 -c "import sys,json;print(json.load(sys.stdin)['digest'])")"
+python3 - "$uw/repo/.factory/design/home/ux-review.json" "$dg" <<'PY'
+import json,sys
+p=sys.argv[1]; dg=sys.argv[2]
+d={"v":1,"stage":"design","dimensions":{"D1_goal":{"max":18,"score":18,"evidence":"g"},"D2_flow":{"max":16,"score":16,"evidence":"f"},"D3_copy":{"max":16,"score":16,"evidence":"c"},"D4_ux":{"max":15,"score":15,"evidence":"u"},"D5_visual":{"max":15,"score":15,"evidence":"v"},"D6_reality":{"max":20,"score":20,"evidence":"r"}},"vetos":[],"veto_triggered":False,"findings":[],"goals_checked":["G1"],"goals_missing":[],"questions_answered":{"Q1":"a","Q2":"a","Q3":"a","Q4":"a","Q5":"a","Q6":"a","Q7":"a","Q8":"a","Q9":"a","Q10":"a"},"target_digest":dg}
+json.dump(d,open(p,'w'))
+PY
 git -C "$uw/repo" add .factory/design .factory/ui.tsv; git -C "$uw/repo" commit -qm design; git -C "$uw/repo" push -q origin main; git -C "$uw/repo" fetch -q
 lwire_add wildwarn '.w { color: #ff00aa; }'
 lwout="$(lwire_land wildwarn FAC_UI_TOKEN_GATE=warn)"; lwrc=$?
@@ -2036,7 +2225,15 @@ printf 'FAC_UI_DESIGN=on\n' > "$ul/repo/.factory/config"
 printf '{"ink":"#111"}\n' > "$ul/repo/.factory/design/home/tokens.json"
 printf '正常\n空态\n加载\n出错\n超长或大数据\n移动或窄屏\n' > "$ul/repo/.factory/design/home/states.md"
 printf '<!doctype html><title>ref</title>\n' > "$ul/repo/.factory/design/home/reference.html"
+printf '{ "v":1,"module":"home","source":"map.md","goals":[{"id":"G1","system":"s","role":"r","action":"a","handoff":"h","in_scope":true,"entry_pages":["index"],"feature_maps":["main"]}],"glossary":{}}\n' > "$ul/repo/.factory/design/home/goal-trace.json"
 printf '2026-12-18 10:00\t home \t 定稿 \t abc1234\n' > "$ul/repo/.factory/ui.tsv"
+dg="$(python3 "$H/scripts/ui/ux.py" digest "$ul/repo/.factory/design/home" --json | python3 -c "import sys,json;print(json.load(sys.stdin)['digest'])")"
+python3 - "$ul/repo/.factory/design/home/ux-review.json" "$dg" <<'PY'
+import json,sys
+p=sys.argv[1]; dg=sys.argv[2]
+d={"v":1,"stage":"design","dimensions":{"D1_goal":{"max":18,"score":18,"evidence":"g"},"D2_flow":{"max":16,"score":16,"evidence":"f"},"D3_copy":{"max":16,"score":16,"evidence":"c"},"D4_ux":{"max":15,"score":15,"evidence":"u"},"D5_visual":{"max":15,"score":15,"evidence":"v"},"D6_reality":{"max":20,"score":20,"evidence":"r"}},"vetos":[],"veto_triggered":False,"findings":[],"goals_checked":["G1"],"goals_missing":[],"questions_answered":{"Q1":"a","Q2":"a","Q3":"a","Q4":"a","Q5":"a","Q6":"a","Q7":"a","Q8":"a","Q9":"a","Q10":"a"},"target_digest":dg}
+json.dump(d,open(p,'w'))
+PY
 (cd "$ul/repo" && bash "$F" factory local --ack '自检：.factory 只放本地') >/dev/null 2>&1
 git -C "$ul/repo" worktree add -q "_tmp/wt-local" -b factory/local main
 printf '.a { color: var(--ink); }\n' > "$ul/repo/_tmp/wt-local/site.css"
