@@ -65,6 +65,10 @@ restart_persist：过 + 前后对照
 四维缺任何一维或任一维写“不过”，即使首行写了 VERIFIED 也会被降级；体检退出码必须是 0；轮次必须匹配这一轮；至少留一份非空证据（verdict、load.txt、must-real.txt 不算证据）。有界面项目（非 FAC_UI=no）必须写清 `测试账户：<实际使用的测试账户>`，空值或 `<...>` 占位不算有效账户。
 确实没走到的地图行写在 `跳过的地图行：` 后面，一行一条；但 `{{MUST_WALK_PATH}}` 里的必走地图一写跳过就降级。缺兄弟仓本地目录时，把要真机/对应仓复验的事项逐行写进 `_tmp/evidence/must-real.txt`，不得静默漏验。
 
+## 成品体验对抗验收（环节 3）
+体验标准与 JSON schema 用 `fac ui ux schema` 查（任意业务项目可直接运行）。
+{{UX_ACCEPTANCE_NOTE}}
+
 ## 证据和落盘分工（远程执行也不丢记录）
 - 工人一律把 `verdict` 和全部证据写进工作树 `_tmp/evidence/`（远程 pull 会完整带回）；不写别处，也不在远程临时目录写 `_tmp/factory/fulltest.tsv`。
 - 工人本地只跑 `fac fulltest check _tmp/evidence --round <令牌>` 自检（不加 `--record`，不依赖在远程写台账）。在远端沙箱照这条原命令跑就行：没带 `--must-walk` 时机器自动核对工作树只读参考副本 `_ref/fulltest/must-walk.json`（提交号对得上才用）；也可以附 `--must-walk _tmp/factory/fulltest/must-walk.json`，这样参考副本被删、被换成别的提交或软链接也拦。

@@ -192,6 +192,22 @@ def resolve_ui(root):
     return True, False
 
 
+def _has_design_modules(root):
+    """项目根下 .factory/design 是否存在至少一个非隐藏子目录（界面模块）。"""
+    d = os.path.join(root, ".factory", "design")
+    if not os.path.isdir(d):
+        return False
+    try:
+        for name in os.listdir(d):
+            if name.startswith("."):
+                continue
+            if os.path.isdir(os.path.join(d, name)):
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def resolve_account(root, explicit):
     a = (explicit or "").strip()
     if a:
@@ -880,15 +896,29 @@ _EW = r"(?<![A-Za-z])"
 # 否定优先：带这些词的一行不算执行记录，同一行里另有「过」也不算
 LINE_NEG_RE = re.compile("|".join([
     r"跳过|未跑|没跑|尚未|待完成|计划|无法|失败|不过|报错|与否|不是执行记录|not an execution record",
+    # 真实失败状态词：不能被当功能名短语盲剔，出现在哪都算否定（缺少/缺乏/不支持/未能/没有生效/不生效/未生效/没生效/失效/缺失/忘了/漏了/未触发/未保住…）
+    r"未能|没有生效|不生效|未生效|没生效|失效|缺失|缺漏|缺少|缺乏|不支持|忘了|漏了|没出来|未触发|没触发|未拦截|没拦截|未保住|丢失|无效|错误|异常|崩溃",
+    # F2 纵深加固：补齐失败/未做/未测/占位/损坏等真实否定状态；卡死/白屏/闪退 保留前导否定保护（页面无白屏、不卡死）
+    r"尚无|匮乏|欠缺|未支持|没支持|遗漏|漏掉|漏测|忘测|忘做|失去|没做|未做|没有做|没实现|未实现|没有实现"
+    r"|不可用|不能用|用不了|不工作|不起作用|没起作用|形同虚设|坏了|挂了|崩了|假的|假实现|假数据|伪造|空壳|桩代码"
+    r"|(?<![无不没未零])(?:卡死|白屏|闪退)"
+    r"|待补|待做|待修|待实现|待开发|待测|待测试|待验|待验证|待核验|待处理|待完善|待解决"
+    r"|没测|未测|没有测|未测试|没测试|未验|没验|没有验|未覆盖|没覆盖|没有覆盖",
+    # 返工第 6 轮 F1：待确认/未确认/仅部分生效等未收口状态一律算否定（不放裸「有问题」，免误伤「没有问题」）
+    r"待确认|未确认|没确认|仅部分|部分生效|部分通过|还有问题|存在问题|仍有问题|待排查|待核实|待复验",
     r"(?:没|没有|未|不是|并非|绝非|不|非|零)\s*(?:核验|验证|检查)?\s*(?:执行|通过|成功|完成|实跑|跑通|过)",
+    # 返工第 5 轮 F1：补「通过不了/跑不了…」与「没上线/未发布/未合入/未启用/未开启/未接入/未落盘」等未上线状态（不碰 bad/dead/invalid/none/false/disabled）
+    r"(?:通过|跑|过|走|调|点|连|起|发|提交|保存|打开|加载|登录|执行|运行|工作|生效|进入|访问|响应|完成|验证|核验)不了"
+    r"|没上线|未上线|尚未上线|没发布|未发布|未合入|没合入|未启用|没启用|未开启|没开启|未接入|没接入|未落盘|没落盘",
     _EW + r"(?:FAIL(?:ED|URES?)?|ERRORS?|SKIP(?:PED)?|TIMEOUT|TIMED\s+OUT|PENDING)(?![A-Za-z])",
+    _EW + r"(?:ABSENT|MISSING|MISSED|OMITTED|OMIT|LACKS?|LACKING|BROKEN|WRONG|UNTEST(?:ED)?|UNMADE|UNVERIFIED|UNIMPLEMENTED|INCOMPLETE|UNAVAILABLE|INEFFECTIVE|TODO|FIXME|WIP)(?![A-Za-z])",
     _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*", _EW + r"exit(?:\s+|\s*[:=：]\s*)[\"']?[1-9]\d*", r"退出(?:\s*[\"']?[1-9]\d*|非\s*0)",
     # exit code 1 / returned exit code 1 / return code 2：冒号、等号、空格都认
     _EW + r"(?:exit|return)[_ ]?code[\"']?\s*(?:[:=]\s*|\s+)[\"']?[1-9]\d*",
     # 同行混着 PASS/exit 0 的终结否定词：exit 0; NOT_VERIFIED、PASS INCONCLUSIVE、BLOCKED exit 0、exit 0 判不了
     _EW + r"(?:NOT_VERIFIED|INCONCLUSIVE|BLOCKED)(?![A-Za-z])", r"判不了",
-    # 英文否定：not passed、tests not passed、not verified
-    _EW + r"not\s+(?:passed|verified|succeeded|ok)(?![A-Za-z])",
+    # 英文否定：not passed、tests not passed、not verified、not implemented/tested/supported/working/available
+    _EW + r"not\s+(?:passed|verified|succeeded|ok|implemented|tested|supported|working|available)(?![A-Za-z])",
     _WP + r"[\"']?(?:ok|passed|success)[\"']?\s*[:=]\s*[\"']?false" + _WN,
 ]), re.IGNORECASE)
 # 正向只认两种：机器记录（退出码 0、ok/passed/success 为 true、整词的 PASS/OK/VERIFIED），
@@ -908,15 +938,222 @@ LINE_BENIGN_RES = [
     re.compile(r"[\"']?(?:error|err|errors|failure|failures)[\"']?\s*[:=]\s*(?:(?:null|none|false)(?![A-Za-z0-9_])|\"\"|''|\{\}|\[\]|0(?![\d.]))", re.IGNORECASE),
     # 明确零计数表达：0 报错/0 错误/0 失败/0 failed/0 errors/0 failures（10 failed、1.0 errors 这类前面的数字挡住了）
     re.compile(r"(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:报错|错误|失败|failed|failures?|errors?)(?![A-Za-z])", re.IGNORECASE),
-    # 常见异常恢复/提示能力名短语：只剔复合功能名词本身，行里另有 失败/跳过/未通过 等照样判 False
-    re.compile(r"(?:失败(?:回滚|重试|兜底|降级|恢复|保护)|报错(?:提示|拦截|兜底)|错误(?:处理|提示|恢复|兜底))")
 ]
+# Issue #269：负向用例功能描述短语（失败不兜底/失败保草稿/失败回退/失败提示/失败报错/失败拦截/失败处理/失败告警…）
+# 换层收口：严格结构白名单。仅当整行括号前已有明确正向通过结论（过/通过/全过/PASS/OK/VERIFIED），
+# 且括号内按分隔符拆出的每个子项都严格匹配结构白名单、整段不含任何否定/失败残词时，才允许剥离括号段里的负向能力名词；
+# 任何子项多出 1 个白名单外的词（未能生效/没有生效/不生效/错误/异常/无效/缺失…），整段括号一字不剥，交否定检测拦截；
+# 能力名词前的领域名词前缀只认闭合中文领域名词白名单（零通配符、零英文前缀），不再用黑名单打地鼠。
+_UX269_DOMAIN_NOUN = (
+    r"(?:选址|提交|网络|接口|表单|审批|开关|登录|注册|鉴权|认证|权限|账户|账号|请求|调用|连接|通信|"
+    r"拉取|推送|同步|轮询|回调|上传|下载|导入|导出|加载|保存|写入|读取|解析|渲染|页面|弹窗|按钮|"
+    r"列表|输入|字段|参数|配置|文件|目录|数据库|缓存|队列|任务|进程|脚本|命令|订单|支付|账单|结算|"
+    r"库存|服务|节点|客户端|服务端|前端|后端|远端|远程|本地|本机|沙箱|构建|部署|发布|安装|启动|"
+    r"重启|合并|派工|调度)"
+)
+_UX269_CAP_NON_ERR = (
+    r"(?:失败(?:不兜底(?:本机)?|保草稿|回退|回滚|重试|兜底|降级|恢复|保护|提示|拦截|处理|告警)"
+    r"|报错(?:提示|拦截|兜底|处理|校验)"
+    r"|错误(?:处理|提示|恢复|兜底|拦截|校验))"
+)
+_UX269_CAP_SUFFIX = r"(?:校验|验证|测试|单测|实测|实拍|用例|路径|分支|逻辑|保护|机制|场景|功能|能力|流程)"
+_UX269_ITEM_LEAD = r"(?:(?:含|覆盖|包括|涵盖|实测|已测|已验|验证|测试|测)[ \t]*)?"
+UX269_NEG_DESC_RE = re.compile(_UX269_CAP_NON_ERR + r"|失败报错")
+PAREN_GROUP_RE = re.compile(r"（[^（）]*）|\([^()]*\)")
+PAREN_POS_BEFORE_RE = re.compile(
+    r"(?<![\u4e00-\u9fff])(?:全过|过|通过)(?:了)?(?![\u4e00-\u9fff])"
+    r"|(?:核验通过|验证通过|检查通过|实跑通过)(?![\u4e00-\u9fff])"
+    r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN,
+    re.IGNORECASE)
+PAREN_POS_ADJ_RE = re.compile(r"(?:" + PAREN_POS_BEFORE_RE.pattern + r")[ \t]*$")
+CONTRAST_TAIL_RE = re.compile(r"^[ \t]*[，,；;]?[ \t]*(?:但|却|然而|可惜)")
+UX269_ITEM_SPLIT_RE = re.compile(r"[、，,；;/与和]")
+UX269_ITEM_WHITELIST_RE = re.compile(
+    _UX269_ITEM_LEAD + r"(?:" + _UX269_DOMAIN_NOUN + r"){0,2}" + _UX269_CAP_NON_ERR + _UX269_CAP_SUFFIX + r"?"
+    + r"|" + _UX269_ITEM_LEAD + r"失败报错" + _UX269_CAP_SUFFIX + r"?"
+    + r"|" + _UX269_ITEM_LEAD + r"(?:" + _UX269_DOMAIN_NOUN + r"){1,2}失败报错" + _UX269_CAP_SUFFIX
+)
+PAREN_REAL_FAIL_RE = re.compile(
+    r"不(?!兜底)|[缺少无没未非忘漏丢错坏否零]|跳过|忽略|取消|无效|失效|异常|崩溃|超时"
+    r"|失败$|报错$|错误$|不过|不通过|fail|error|rc=|exit",
+    re.IGNORECASE)
+UX269_EN_NEG_RE = re.compile(
+    r"(?<![A-Za-z])(?:no|not|lack|miss(?:ing)?|without|skip(?:ped)?|fail(?:ed|ure)?|err(?:or)?s?)(?![A-Za-z])",
+    re.IGNORECASE)
+ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]")
+_UNPAREN_ANCHOR_RE = re.compile(
+    r"(?<![\u4e00-\u9fff])(?:全过|过|通过)(?:了)?(?![\u4e00-\u9fff])"
+    r"|(?:核验通过|验证通过|检查通过|实跑通过)(?![\u4e00-\u9fff])"
+    r"|退出\s*0(?!\d)"
+    r"|" + _WP + r"rc\s*[=:：]?\s*0(?!\d)"
+    r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN,
+    re.IGNORECASE)
+_UNPAREN_PREFIX_RE = re.compile(
+    r"^[ \t]*[+＋，,；;、][ \t]*(?:(?:含|覆盖|包括|涵盖)[ \t]*)?"
+    r"(?:" + _UX269_DOMAIN_NOUN + r"){0,2}$"
+)
+_UNPAREN_POS_PRED_RE = re.compile(
+    r"(?:功能|逻辑|机制|路径|分支|流程|用例|场景)?"
+    r"(?:(?:单测|测试|实测|实跑|验证|核验|检查|校验|截图|录屏)?"
+    r"(?:(?:很|较|均|都|已)[ \t]*)?"
+    r"(?:已实拍|已截图|已留证|已验证|已核验|已实测|已实跑|已通过|已覆盖|实拍|截图留证|留证|通过|全过|均过|生效|正常"
+    r"|清楚|清晰|准确|完整|顺手|友好|到位|合规|符合预期|符合要求|无误|无异常|无问题|没问题|已就绪|可用|有效))"
+)
+_UNPAREN_CAP_RE = re.compile(_UX269_CAP_NON_ERR)
+
+
+def _parens_clean_flat(line):
+    """整行括号成对闭合、全半角不混配、最大嵌套深度 ≤ 1；不合规整行不做括号剥离（封死嵌套/混配绕过）。"""
+    stack = []
+    for ch in line:
+        if ch in "（(":
+            if stack and stack[-1] != ch:
+                return False
+            stack.append(ch)
+            if len(stack) > 1:
+                return False
+        elif ch in "）)":
+            if not stack:
+                return False
+            open_ch = stack.pop()
+            if (open_ch == "（") != (ch == "）"):
+                return False
+    return not stack
+
+
+def _paren_all_whitelisted(content):
+    """括号内每个子项都必须严格匹配结构白名单，且剔掉白名单能力短语后的残词不含否定/缺失/遗漏字或英文否定词；空段不算。"""
+    raw_items = [x.strip(" \t") for x in UX269_ITEM_SPLIT_RE.split(content)]
+    if not raw_items or any(not x for x in raw_items):
+        return False
+    if not all(UX269_ITEM_WHITELIST_RE.fullmatch(item) for item in raw_items):
+        return False
+    residue = UX269_NEG_DESC_RE.sub("", content)
+    if PAREN_REAL_FAIL_RE.search(residue) or UX269_EN_NEG_RE.search(residue):
+        return False
+    return True
+
+
+# 返工第 5 轮 F1：括号剥离后的尾部只允许为空/纯收尾标点，或分隔符 + 明确正向收尾短语的闭合组合；
+# 返工第 6 轮 F1：括号外并列正态子句剥离后的残余尾部也复用同一闭合正向白名单；
+# 其余任何尾部（通过不了/没上线/待确认/仅部分生效/但…）一律拒剥，让失败词留下交否定检测拦截。
+PAREN_POS_TAIL_ITEM = (
+    r"(?:退出\s*0(?!\d)"
+    + r"|" + _WP + r"rc\s*[=:：]?\s*0(?!\d)"
+    + r"|" + _WP + r"exit(?:\s+|\s*[:=：]\s*)0(?!\d)"
+    + r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN
+    + r"|(?:单测|测试|实测|实跑|验证|核验|检查)?(?:通过|全过|均过|已实拍|已截图|已留证|已验证|已核验|已通过|截图留证|主流程走完)"
+    + r"|(?<![\d.])0\s*(?:个|条|处|项|次)?\s*(?:报错|错误|失败|卡点)(?![A-Za-z])"
+    + r")"
+)
+PAREN_POS_TAIL_RE = re.compile(
+    r"^[ \t。；;!！]*$"
+    + r"|^[ \t，,。；;+＋:：]+" + PAREN_POS_TAIL_ITEM
+    + r"(?:[ \t，,。；;+＋:：]+" + PAREN_POS_TAIL_ITEM + r")*[ \t。；;!！]*$"
+)
+
+
+def _strip_issue269_paren_desc(line):
+    """仅在明确正向结论紧贴的括号说明段里剥掉 Issue #269 负向用例功能描述短语；
+    整行括号必须平铺闭合，从首个紧贴正向结论的括号起后续每对括号只许用分隔符隔开且全部通过结构白名单，
+    右括号后残余文本只允许为空/纯收尾标点，或分隔符后接明确正向收尾短语（闭合正向白名单）；
+    其余任何尾部文本一律拒剥，让括号内的失败词留下交否定检测拦截；任一条件不满足整行一字不剥。"""
+    if not _parens_clean_flat(line):
+        return line
+    matches = list(PAREN_GROUP_RE.finditer(line))
+    if not matches:
+        return line
+    first = None
+    for i, m in enumerate(matches):
+        if PAREN_POS_ADJ_RE.search(line[:m.start()]):
+            first = i
+            break
+    if first is None:
+        return line
+    prev_end = matches[first].end()
+    for j in range(first, len(matches)):
+        m = matches[j]
+        if j > first:
+            gap = line[prev_end:m.start()]
+            if not re.fullmatch(r"[ \t、，,；;]*", gap):
+                return line
+        if not _paren_all_whitelisted(m.group(0)[1:-1]):
+            return line
+        prev_end = m.end()
+    tail = line[prev_end:]
+    if not PAREN_POS_TAIL_RE.fullmatch(tail):
+        return line
+    out = line[:matches[first].start()]
+    for j in range(first, len(matches)):
+        m = matches[j]
+        if j > first:
+            out += line[matches[j - 1].end():m.start()]
+        content = m.group(0)
+        out += content[0] + UX269_NEG_DESC_RE.sub("", content[1:-1]) + content[-1]
+    out += line[matches[-1].end():]
+    return out
+
+
+def _unparen_tail_ok(tail):
+    if CONTRAST_TAIL_RE.match(tail):
+        return False
+    if tail == "":
+        return True
+    if re.match(r"^[ \t]*[。；;，,、+＋]", tail):
+        return True
+    return bool(re.match(r"^[ \t]+(?:退出\s*0(?!\d)|rc\s*[=:：]?\s*0(?!\d)|exit\s*0(?!\d))", tail))
+
+
+def _strip_unparen_benign_cap(line):
+    """#238 并列正态子句：明确正向结论 + 分隔符 + 可选引导词/领域名词 + 能力短语 + 必须紧跟的闭合正态核验谓词，
+    循环内允许相邻并列正态子句连续链式匹配；循环结束后最后一个命中子句之后的整段残余尾部必须匹配
+    PAREN_POS_TAIL_RE（闭合正向白名单），否则整行一字不剥，交否定检测拦截。"""
+    anchors = [m.end() for m in _UNPAREN_ANCHOR_RE.finditer(line)]
+    prev_clause_end = None
+    strip_spans = []
+    last_consumed = -1
+    for m in _UNPAREN_CAP_RE.finditer(line):
+        start, end = m.start(), m.end()
+        if start < last_consumed:
+            continue
+        anchor_ok = False
+        for a in anchors + ([prev_clause_end] if prev_clause_end is not None else []):
+            if a is None or a > start:
+                continue
+            if _UNPAREN_PREFIX_RE.match(line[a:start]):
+                anchor_ok = True
+                break
+        if not anchor_ok:
+            continue
+        pm = _UNPAREN_POS_PRED_RE.match(line, end)
+        if not pm:
+            continue
+        if not _unparen_tail_ok(line[pm.end():]):
+            continue
+        strip_spans.append((start, end))
+        prev_clause_end = pm.end()
+        last_consumed = pm.end()
+    if not strip_spans:
+        return line
+    tail = line[prev_clause_end:]
+    if not PAREN_POS_TAIL_RE.fullmatch(tail):
+        return line
+    out = []
+    pos = 0
+    for a, b in strip_spans:
+        out.append(line[pos:a])
+        pos = b
+    out.append(line[pos:])
+    return "".join(out)
 
 
 def _clean_line_for_verdict(line):
-    """line_proves_pass 的待判副本：先剥掉终端颜色转义（绿色 rc=0 这类被 ESC 序列包着的记录，不剥会把 rc=0 拆散），
-    再剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
-    line = ANSI_RE.sub("", line)
+    """line_proves_pass 的待判副本：先剥终端颜色转义与 BOM，再按 Issue #269 规则剥括号/并列正态子句里的负向用例功能描述短语，
+    然后去掉零宽字符（在未去零宽的原文上先做剥离，使（\u200b失败提示）拒剥），最后剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
+    line = ANSI_RE.sub("", line).lstrip("\ufeff")
+    line = _strip_issue269_paren_desc(line)
+    line = _strip_unparen_benign_cap(line)
+    line = ZERO_WIDTH_RE.sub("", line)
     for pat in LINE_BENIGN_RES:
         line = pat.sub("", line)
     return line
@@ -946,6 +1183,21 @@ def _zero_pass_count(line):
     return False
 
 
+def _classify_line_for_verdict(line):
+    """单行三态：fail（明确否定/失败/零通过）、pass（真跑过且过了）、neutral（其余）。
+    verdict 断言行、证据文件正文行与多行 fail-closed 结算共用这一套判法。"""
+    cleaned = _clean_line_for_verdict(line)
+    if _zero_pass_count(cleaned) or LINE_NEG_RE.search(cleaned):
+        return "fail"
+    if LINE_POS_RE.search(cleaned):
+        return "pass"
+    return "neutral"
+
+
+def line_is_explicit_fail(line):
+    return _classify_line_for_verdict(line) == "fail"
+
+
 def line_proves_pass(line):
     """一行算不算「这条断言真跑过、且过了」的记录。verdict 里的断言行和证据文件的正文行都只走这一个判法。
     否定优先：带 跳过/未跑/失败/非 0 退出码/"ok": false 这类词的，同一行里写了「过」也不算；
@@ -956,10 +1208,7 @@ def line_proves_pass(line):
     正向只认机器记录（rc=0、exit 0/EXIT:0/exit=0、退出 0、"ok": true、整词的 PASS/VERIFIED），
     或前后都不贴汉字的中文状态词（cli_exec：过，退出 0 的「过」前面是冒号、后面是逗号；视觉证据核验通过：…）。
     状态词嵌在词里的不算：测试过程、经过、四维全过、测试通过。、完成情况、通过邮件、计划实跑。"""
-    line = _clean_line_for_verdict(line)
-    if _zero_pass_count(line) or LINE_NEG_RE.search(line):
-        return False
-    return bool(LINE_POS_RE.search(line))
+    return _classify_line_for_verdict(line) == "pass"
 
 
 # 截图、录屏：扩展名在册的，文件头得是真文件的魔数；只改扩展名的纯文本伪造品不算
@@ -967,23 +1216,62 @@ MEDIA_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".mp4", ".mov", 
 MEDIA_MAGICS = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF8", b"BM", b"\x1a\x45\xdf\xa3")   # PNG/JPEG/GIF/BMP/WebM(MKV)；WEBP 看 RIFF…WEBP，MP4/MOV 看 …ftyp
 
 
+_ASSERTION_SKIP_FIELD_RE = re.compile(r"^(?:轮次|体检|测试账户|能通|能用|好用|好看)\s*[：:]")
+_SKIP_SECTION_RE = re.compile(r"^(?:跳过的地图行|跳过)\s*[：:]\s*(.*)$")
+
+
+def _is_assertion_head(s, key, detail):
+    for head in (key, detail):
+        if head and re.match(r"^" + re.escape(head) + r"(?:\s*[：:]|\s|$)", s, re.IGNORECASE):
+            return True
+    return False
+
+
 def assertion_in_verdict(text, key, detail):
+    """verdict 里的断言记录：跳过固定头/四维字段行与链外地图跳过条目（伪装成断言头的绝不跳过），
+    对其余命中断言的行按 fail-closed 结算：任一行 fail 立即 False，否则至少一行 pass 才 True。"""
     kt = assertion_token(key)
     dt = assertion_token(detail)
-    for line in (text or "").splitlines():
-        lt = assertion_token(line)
+    seen_pass = False
+    skip_active = False
+    for raw in (text or "").splitlines():
+        s = strip_field_prefix(raw).strip()
+        if _ASSERTION_SKIP_FIELD_RE.match(s):
+            continue
+        m = _SKIP_SECTION_RE.match(s)
+        if m:
+            skip_active = True
+            rest = m.group(1).strip()
+            if not rest or not _is_assertion_head(rest, key, detail):
+                continue
+            # 段头条目本身以断言头开头：绝不跳过，按断言行继续结算
+        elif skip_active:
+            if not s:
+                skip_active = False
+                continue
+            lstripped = raw.lstrip()
+            indented = raw[:1].isspace() or lstripped.startswith(("-", "*", "+", "•"))
+            if indented:
+                if not _is_assertion_head(s, key, detail):
+                    continue
+            else:
+                skip_active = False
+        lt = assertion_token(raw)
         hit = bool(kt and kt in lt)
         if not hit and dt and len(dt) >= 4 and dt in lt:
             hit = True
-        if not hit and key and key.lower() in line.lower():
+        if not hit and key and key.lower() in raw.lower():
             hit = True
-        if not hit and detail and detail in line:
+        if not hit and detail and detail in raw:
             hit = True
         if not hit:
             continue
-        if line_proves_pass(line):
-            return True
-    return False
+        state = _classify_line_for_verdict(raw)
+        if state == "fail":
+            return False
+        if state == "pass":
+            seen_pass = True
+    return seen_pass
 
 
 def assertion_file_named(files, key, detail):
@@ -1000,7 +1288,8 @@ def assertion_file_named(files, key, detail):
 
 def evidence_file_proves(path):
     """证据文件算不算真跑过的记录。查不出、读不到都算拦。
-    截图、录屏（MEDIA_EXTS）：文件头是在册的魔数才算；文本：得有一行是实跑/通过的记录（判法同 verdict 的断言行，见 line_proves_pass），纯空白不算；
+    截图、录屏（MEDIA_EXTS）：文件头是在册的魔数才算；文本：逐行三态分类，任一行 fail 立即 False，
+    否则至少有一行 pass 才 True（多行 fail-closed，判法同 verdict 的断言行，见 _classify_line_for_verdict），纯空白不算；
     既不是在册媒体、开头又带 NUL 的二进制不算（看不出内容）。"""
     try:
         with open(path, "rb") as f:
@@ -1011,10 +1300,14 @@ def evidence_file_proves(path):
         return head.startswith(MEDIA_MAGICS) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP") or head[4:8] == b"ftyp"
     if b"\x00" in head:
         return False
+    seen_pass = False
     for line in read_text(path).splitlines():
-        if line_proves_pass(line):
-            return True
-    return False
+        state = _classify_line_for_verdict(line)
+        if state == "fail":
+            return False
+        if state == "pass":
+            seen_pass = True
+    return seen_pass
 
 
 def assertion_evidence_file(files, key, detail):
@@ -1186,6 +1479,40 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
         missing_note = "无缺失兄弟仓。"
     brief_maps = payload["maps"]
     maps_text = "\n".join("- " + m for m in brief_maps) if brief_maps else "- 无（L1 局部范围；以 must-walk.json 为准）"
+    import glob as _glob
+    _design_on = bool(ui) and _has_design_modules(root)
+    _design_traces = []
+    if _design_on:
+        for _p in sorted(_glob.glob(os.path.join(root, ".factory", "design", "*", "goal-trace.json"))):
+            if os.path.basename(os.path.dirname(_p)).startswith("."):
+                continue
+            _design_traces.append(_p)
+    _ux_cmd = ("fac ui ux check _tmp/evidence/ux-review.json --stage product "
+               "--expect-sha %s --expect-round <令牌>" % sha)
+    if _design_on:
+        _rels = [os.path.relpath(x, root).replace(os.sep, "/") for x in _design_traces]
+        if _rels:
+            _trace_note = "各模块 goal-trace：\n" + "\n".join("- " + r for r in _rels) + "\n"
+        else:
+            _trace_note = ("模块目标链路：`.factory/design/` 下未找到 `goal-trace.json`，交付前请补齐/核对各模块目标链路"
+                           "（用 `fac ui ux schema` 查格式，用 `fac ui ux init-trace` 建链路）。\n")
+        ux_acceptance_note = (
+            "成品体验对抗验收（环节 3 硬闸）：本项目启用 `.factory/design/`，交付前必须提交 `_tmp/evidence/ux-review.json`，"
+            "`stage=\"product\"`，绑定当前 `head_sha`（" + sha + "）与 `round` 令牌，总分 ≥ 85、6 维均 ≥ 75%、0 票否决、0 阻断/中 finding、Q1–Q10 全答。\n"
+            "体验标准与 JSON schema 入口：`fac ui ux schema`（可在任意业务项目直接运行）。\n"
+            + _trace_note +
+            "自检命令：`" + _ux_cmd + "`"
+        )
+    elif not ui:
+        ux_acceptance_note = (
+            "成品体验对抗验收（环节 3，CLI 轻量口径）：纯命令行项目（FAC_UI=no）可按 `--cli-mode` 3 维轻量口径"
+            "（D1_goal:35 / D2_flow:35 / D3_copy:30 + Q1/Q2/Q3/Q8/Q9 + V1–V10）自查，并可选落盘 `_tmp/evidence/ux-review.json`（`--cli-mode`）。\n"
+            "体验标准与 JSON schema 查法：`fac ui ux schema`。\n"
+            "自检命令：`" + _ux_cmd + " --cli-mode`"
+        )
+    else:
+        ux_acceptance_note = ""
+
     body = tpl
     repl = {
         "VER": ver,
@@ -1202,6 +1529,7 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
         "ASSERTIONS": assertions_text,
         "MUST_WALK_PATH": MUST_WALK_REL.replace(os.sep, "/"),
         "MISSING_PEERS_NOTE": missing_note,
+        "UX_ACCEPTANCE_NOTE": ux_acceptance_note,
     }
     for k, v in repl.items():
         body = body.replace("{{" + k + "}}", v)
@@ -1443,13 +1771,15 @@ def read_tsv(root):
         ncol = len(c)
         if ncol < 8:
             c += [""] * (8 - ncol)
-        tier, chains, peer_shas, tier_raw = "L3", "", "{}", ""
+        tier, chains, peer_shas, tier_raw, ux_score = "L3", "", "{}", "", ""
         if ncol == 8:
             tier = "L3"
         elif ncol >= 11:
             tier_raw = c[8]
             tier = c[8] if c[8] in TIER_ORDER else ""
             chains, peer_shas = c[9], c[10] or "{}"
+            if ncol >= 12:
+                ux_score = c[11] or ""
         else:
             # 7 列以内连档位列都没有：tier_raw 留空，tier 置空由下游 fail-closed 拦
             tier_raw = c[8] if ncol > 8 else ""
@@ -1458,6 +1788,7 @@ def read_tsv(root):
             "ts": c[0], "ver": c[1], "sha": c[2], "engine": c[3],
             "verdict": c[4], "dims": c[5], "account": c[6], "evidence_dir": c[7],
             "tier": tier, "tier_raw": tier_raw, "chains": chains, "peer_shas": peer_shas,
+            "ux_score": ux_score,
         })
     return rows
 
@@ -1476,7 +1807,7 @@ def sha_matches(a, b):
 
 
 def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
-              must_walk=None, tier=None, chains=None, peer_shas=None):
+              must_walk=None, tier=None, chains=None, peer_shas=None, require_ux=False):
     root = os.path.abspath(root)
     ev = evdir
     if not os.path.isabs(ev) and not os.path.isdir(ev) and os.path.isdir(os.path.join(root, ev)):
@@ -1519,6 +1850,46 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
             return die("--peer-shas 不是合法 JSON 对象：%s" % e, 2)
     else:
         peer_rec = compact_json(mw_data.get("peer_shas") or {})
+    ux_score = ""
+    ux_path = os.path.join(ev, "ux-review.json")
+    design_ui = ui and _has_design_modules(root)
+    ux_needed = bool(require_ux) or design_ui or os.path.isfile(ux_path)
+    if ux_needed:
+        if not os.path.isfile(ux_path):
+            msg = "缺少成品体验对抗审查报告 ux-review.json（含 .factory/design/ 的界面项目交付前必交）"
+            res["why"] = (res["why"] + "；" if res["why"] else "") + msg
+            if res["verdict"] == "VERIFIED":
+                res["verdict"] = "NOT_VERIFIED"
+        else:
+            try:
+                import sys as _sys
+                _ui_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
+                if _ui_dir not in _sys.path:
+                    _sys.path.insert(0, _ui_dir)
+                import ux as _uxmod
+            except Exception as e:
+                msg = "体验审查引擎读不了：%s" % e
+                res["why"] = (res["why"] + "；" if res["why"] else "") + msg
+                if res["verdict"] == "VERIFIED":
+                    res["verdict"] = "NOT_VERIFIED"
+                _uxmod = None
+            if _uxmod is not None:
+                ux_res = _uxmod.evaluate_review(review_path=ux_path, root=root, stage="product",
+                                                expected_sha=sha, expected_round=round_tok,
+                                                cli_mode=(not ui), respect_bypass=False)
+                if not ux_res.get("ok"):
+                    msg = "成品体验对抗审查未通过（总分=%s，弱维度=%s，veto=%s，阻断/中 finding=%d，缺题=%s）：%s" % (
+                        ux_res.get("total_score"), ",".join(ux_res.get("weak_dims") or []) or "无",
+                        ",".join(ux_res.get("vetos") or []) or "无", ux_res.get("blocking_findings", 0),
+                        ",".join(ux_res.get("missing_questions") or []) or "无",
+                        "；".join(ux_res.get("reasons") or []))
+                    res["why"] = (res["why"] + "；" if res["why"] else "") + msg
+                    if res["verdict"] == "VERIFIED":
+                        res["verdict"] = "NOT_VERIFIED"
+                else:
+                    ux_score = "%d/100" % int(ux_res.get("total_score", 0))
+                    print("体验审查：通过（%s）" % ux_score)
+
     dims_str = format_dims(res["dims"])
     print("完整测试核验：%s" % res["verdict"])
     if res["raw"] and res["raw"] != res["verdict"]:
@@ -1544,8 +1915,10 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
         def clean(x):
             return re.sub(r"\s+", " ", str(x or "").replace("\t", " ")).strip()
         cols = [clean(res_ts()), clean(ver), clean(sha), clean(engine), clean(res["verdict"]), clean(dims_str), clean(account), clean(ev)]
-        if tier_rec != "L3" or chains_rec or peer_rec != "{}":
+        if ux_score or tier_rec != "L3" or chains_rec or peer_rec != "{}":
             cols += [clean(tier_rec), clean(chains_rec), clean(peer_rec)]
+            if ux_score:
+                cols += [clean(ux_score)]
         row = "\t".join(cols)
         with open(p, "a", encoding="utf-8") as f:
             f.write(row + "\n")
@@ -1618,6 +1991,7 @@ def cmd_status(root, sha_arg, ver_arg, as_json):
         "chains_raw": row.get("chains", "") if row else "",
         "peer_shas": peer_obj,
         "peer_shas_raw": row.get("peer_shas", "{}") if row else "{}",
+        "ux_score": row.get("ux_score", "") if row else "",
         "recorded": bool(row),
     }
     if as_json:
@@ -1631,6 +2005,9 @@ def cmd_status(root, sha_arg, ver_arg, as_json):
         print("四维：%s" % (dims_raw if dims_raw else format_dims(dims)))
         print("测试账号：%s" % (data["account"] or "未记录"))
         print("证据目录：%s" % (data["evidence_dir"] or "未记录"))
+        uxv = data.get("ux_score", "")
+        if uxv:
+            print("体验分：%s" % uxv)
         if row and row["ts"]:
             print("记录时间：%s" % row["ts"])
     return 0 if passed else 1
@@ -1949,6 +2326,12 @@ def waterline_active(root):
     if not find_skills(root):
         return False
     try:
+        ui, _ui_declared = resolve_ui(root)
+    except Exception:
+        ui = True
+    if ui and _has_design_modules(root):
+        return True
+    try:
         with open(os.path.join(root, ".factory", "impact.json"), encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, UnicodeDecodeError, ValueError):
@@ -2047,6 +2430,7 @@ def main(argv):
     c.add_argument("--chains", default=None)
     c.add_argument("--peer-shas", default=None)
     c.add_argument("--record", action="store_true")
+    c.add_argument("--require-ux", action="store_true")
     s = sub.add_parser("status")
     s.add_argument("--sha", default=None)
     s.add_argument("--ver", default=None)
@@ -2069,7 +2453,7 @@ def main(argv):
         return cmd_generate(root, args.ver, args.account, args.engine, args.dry_run, args.tier, args.base)
     if args.cmd == "check":
         return cmd_check(root, args.evdir, args.round, args.sha, args.ver, args.account, args.engine, args.record,
-                         args.must_walk, args.tier, args.chains, args.peer_shas)
+                         args.must_walk, args.tier, args.chains, args.peer_shas, args.require_ux)
     if args.cmd == "status":
         return cmd_status(root, args.sha, args.ver, args.json)
     if args.cmd == "gate":
