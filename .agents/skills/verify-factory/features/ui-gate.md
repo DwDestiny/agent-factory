@@ -14,7 +14,7 @@
 
 ## 怎么到这里
 
-`fac ui gate` 由 `scripts/fac` 的 `ui` 分派到 `scripts/ui/gate.py`（三个子命令：`freeze`、`tokens`、`verify`；另有同级的 `scripts/ui/shots.mjs`、`scripts/ui/check.py`、`scripts/ui/pair.py` 负责截双宽图、核对量数与盲比）。三个子命令先看项目 `.factory/config` 或环境变量（环境变量优先）：`FAC_UI=no`（`off`/`false`/`0` 同义，纯命令行项目）或 `FAC_UI_DESIGN=off`（`no`/`false`/`0` 同义）时自动放行退 0；否则缺项、违规或用法错误退 2。
+`fac ui gate` 由 `scripts/fac` 的 `ui` 分派到 `scripts/ui/gate.py`（三个子命令：`freeze`、`tokens`、`verify`；另有同级的 `scripts/ui/shots.mjs`、`scripts/ui/check.py`、`scripts/ui/pair.py` 负责截双宽图、核对量数与盲比）。`freeze` 调同级 `scripts/ui/ux.py` 做目标链路与体验评分核验；`scripts/ui/ux.py` 是内部实现脚本，面向业务仓的用户命令一律写 `fac ui ux init-trace|validate-trace|digest|check`（由 `scripts/fac` 的 `ui` 转发同一实现）。三个子命令先看项目 `.factory/config` 或环境变量（环境变量优先）：`FAC_UI=no`（`off`/`false`/`0` 同义，纯命令行项目）或 `FAC_UI_DESIGN=off`（`no`/`false`/`0` 同义）时自动放行退 0；否则缺项、违规或用法错误退 2。
 
 视觉证据的来源是 `fac ui shots`：按页面清单截桌面宽（≥1280px）与移动宽（≤430px）并写 `manifest.json`、`measure.json`；`scripts/ui/measure.js` 检出 `overlap`、`clipped`、`contrast`、`misaligned`、`overflow-x`、`tap-size`、`broken-img`、`placeholder` 八类（`console` 不归 measure，控制台/页面报错由 `shots.mjs` 记进 `manifest.json` 的 `consoleErrors`/`failedRequests`）；`placeholder` 里 `lorem ipsum`/`[object Object]` 标 `卡点`，`TODO:`/`FIXME:` 与独立渲染值 `undefined`/`NaN` 标 `改善` 提醒；埋点像素（宽高都 ≤2px）与整张落在视口左/上/右外的藏图 404 不算破图，每屏每宽都要有独立非空截图文件。判级与执行分两家：`measure.js` 按阈值把 `overlap`、`clipped`、`contrast`、`tap-size` 与上下文占位词判成 `"卡点"` 或 `"改善"`，`verify.py` 对这几类按 `level` 分层执行（`"卡点"` 或缺/未知 `level` 拦，`"改善"` 只提醒）；整页 `overflow-x`、`console-error`、`page-error`、`broken-img` 以及 `placeholder` 里命中 `lorem ipsum`/`[object Object]` 的条目由 `verify.py` 无视 `level` 强制拦截，手改成 `level:"改善"` 也照拦。`fac ui check` 用同一份量数核对模型意见（量到了、编造、要人看、没写种类照留），`fac ui pair` 做新旧左右随机盲比，`score --out-json` 写 `pair.json` 回执。
 
@@ -48,19 +48,19 @@ cat > "$P/.factory/design/home/goal-trace.json" <<'JSON'
   "goals": [
     {
       "id": "G1",
-      "system": "系统",
-      "role": "用户",
-      "action": "完成核心任务",
-      "handoff": "下一步",
+      "system": "订单工作台",
+      "role": "运营专员",
+      "action": "筛选待发货订单并批量打印面单",
+      "handoff": "仓储履约系统",
       "in_scope": true,
-      "entry_pages": ["index"],
-      "feature_maps": ["main"]
+      "entry_pages": ["orders"],
+      "feature_maps": ["fulfillment"]
     }
   ],
-  "glossary": {}
+  "glossary": {"面单": "仓库出库用的快递运单"}
 }
 JSON
-DG="$(python3 "$FACTORY_ROOT/scripts/ui/ux.py" digest "$P/.factory/design/home" --json | python3 -c "import sys,json;print(json.load(sys.stdin)['digest'])")"
+DG="$(bash "$FACTORY_ROOT/scripts/fac" ui ux digest "$P/.factory/design/home" --json | python3 -c "import sys,json;print(json.load(sys.stdin)['digest'])")"
 cat > "$P/.factory/design/home/ux-review.json" <<JSON
 {
   "v": 1,
@@ -92,7 +92,7 @@ bash "$FACTORY_ROOT/scripts/fac" ui gate verify "$VF_EV/ui-shots" --json > "$VF_
 bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only uimeasure > "$VF_EV/uimeasure.log" 2>&1
 ```
 
-`fac ui gate freeze` 核验 `.factory/design/<模块>/`（`tokens.json` 或 `tokens.css`、`states.md` 六态关键词“正常/空态/加载/出错/超长或大数据/移动或窄屏”、至少一份 `.html`/`.tsx`/`.vue`/`.jsx`/`.png`/`.webp` 或 `reference.*` 样板、`goal-trace.json` 经 `python3 scripts/ui/ux.py validate-trace <goal-trace.json>` 校验、设计期 `ux-review.json` 经 `python3 scripts/ui/ux.py check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root .` 机算通过且含新鲜 `target_digest`）及 `.factory/ui.tsv` 中含模块名与“定稿”的记录。`fac ui gate tokens` 默认扫相对 `--base`（缺省主线/HEAD）的新增修改行与未跟踪前端文件；`--mode strict` 有违规退 2，`--mode host-extend` 启用宿主扩展并按 strict 拦截，`--mode warn` 列出问题但退 0。`fac ui gate verify` 核验 `manifest.json` 的条目/宽度（显式 `width`/`宽`/`viewport`/`vw`/`widths` 优先，缺省才回退文件名宽度段（末尾段优先并兼容中间分隔宽度段如 `home-390-normal.png`，不受 `404__normal__1440.png` 等页面编号影响））与无 `error`/`measureError`/`consoleErrors`/`failedRequests`、截图真实图像头、结构载荷与像素尺寸（扩展名与魔数强一致，PNG 检头、索引色必检 `PLTE`/可选 `tRNS` 并流式解压像素按视觉等效色防空白（全透明也拦），JPEG 检 `SOF`+`SOS`+扫描载荷+`EOI`，WebP 检 RIFF 声明长度与 `VP8`/`VP8L`/`VP8X` 帧块载荷；兼容 1×/2×/3× HiDPI，拦 1×1 过小、纯单色空白假图与伪装/空壳）、桌面与移动两张独立非空截图文件、`measure.json` 中 0 卡点（判级与执行分两家：`overflow-x`/`console-error`/`page-error`/`broken-img` 是强制拦截集合，`placeholder` 里 `detail`/`text` 命中 `lorem ipsum`/`[object Object]` 的条目同样强制拦截，这几类即使标 `改善` 也不豁免；`overlap`/`clipped`/`contrast`/`tap-size` 与上下文占位词（`TODO:`/`FIXME:`、`undefined`/`NaN`）由 `measure.js` 判级，`verify` 按条目 `level` 分层，缺/未知 `level` 按卡点、显式 `改善` 放行只提醒；顶层 `counts` 非 0 仍硬拦）；传 `--require-pair` 时还要求 `pair.json` 结论为赢或平。
+`fac ui gate freeze` 核验 `.factory/design/<模块>/`（非空 `tokens.json` 或非空 `tokens.css`、`states.md` 六态关键词“正常/空态/加载/出错/超长或大数据/移动或窄屏”、至少一份非空 `.html`/`.tsx`/`.vue`/`.jsx`/`.png`/`.webp` 或 `reference.*` 样板、`goal-trace.json` 经 `fac ui ux validate-trace <goal-trace.json>` 校验、设计期 `ux-review.json` 经 `fac ui ux check <ux-review.json> --stage design --mod-dir <mod_dir> --trace <goal-trace.json> --root .` 机算通过且含新鲜 `target_digest`）及 `.factory/ui.tsv` 中含模块名与“定稿”的记录。`fac ui gate tokens` 默认扫相对 `--base`（缺省主线/HEAD）的新增修改行与未跟踪前端文件；`--mode strict` 有违规退 2，`--mode host-extend` 启用宿主扩展并按 strict 拦截，`--mode warn` 列出问题但退 0。`fac ui gate verify` 核验 `manifest.json` 的条目/宽度（显式 `width`/`宽`/`viewport`/`vw`/`widths` 优先，缺省才回退文件名宽度段（末尾段优先并兼容中间分隔宽度段如 `home-390-normal.png`，不受 `404__normal__1440.png` 等页面编号影响））与无 `error`/`measureError`/`consoleErrors`/`failedRequests`、截图真实图像头、结构载荷与像素尺寸（扩展名与魔数强一致，PNG 检头、索引色必检 `PLTE`/可选 `tRNS` 并流式解压像素按视觉等效色防空白（全透明也拦），JPEG 检 `SOF`+`SOS`+扫描载荷+`EOI`，WebP 检 RIFF 声明长度与 `VP8`/`VP8L`/`VP8X` 帧块载荷；兼容 1×/2×/3× HiDPI，拦 1×1 过小、纯单色空白假图与伪装/空壳）、桌面与移动两张独立非空截图文件、`measure.json` 中 0 卡点（判级与执行分两家：`overflow-x`/`console-error`/`page-error`/`broken-img` 是强制拦截集合，`placeholder` 里 `detail`/`text` 命中 `lorem ipsum`/`[object Object]` 的条目同样强制拦截，这几类即使标 `改善` 也不豁免；`overlap`/`clipped`/`contrast`/`tap-size` 与上下文占位词（`TODO:`/`FIXME:`、`undefined`/`NaN`）由 `measure.js` 判级，`verify` 按条目 `level` 分层，缺/未知 `level` 按卡点、显式 `改善` 放行只提醒；顶层 `counts` 非 0 仍硬拦）；传 `--require-pair` 时还要求 `pair.json` 结论为赢或平。
 
 ## 容易看错的地方
 
@@ -102,4 +102,9 @@ bash "$FACTORY_ROOT/scripts/selfcheck.sh" --only uimeasure > "$VF_EV/uimeasure.l
 - `host-extend` 的配置校验是 fail-closed：`hostTokens` 这类拼错的键、非法/空/null/非字符串 mode、缺/空串/空列表/路径不存在/目录/读不了/无 `--*` 定义的 `host_tokens`、不在项目内/不存在/不是目录的 `module_dirs`、断链配置软链接都退 2；`module_dirs` 只限定 `host-token-override` 与 `hand-drawn-brand`，野色值/超宽像素仍照全项目扫；只有 `brand_allow` 里的官方品牌组件（或 `.factory/ui-tokens-ok` 白名单）能放行手画品牌 SVG，普通 `aria-label="Close"` 图标不算品牌。
 - `greenfield` 与 `host-extend` 不是两套命令：同一套 `fac ui gate tokens/verify/freeze` 中，`host-extend` 由 `tokens` 的配置/参数切换宿主扩展校验，`freeze`/`verify` 用法不变；`FAC_UI=no` 或 `FAC_UI_DESIGN=off` 时三子命令自动放行。
 - 设计双轨的冻结包与 `.factory/ui.tsv` 是工人接线的定稿基准：工人不得私造野色值、野字体、手画品牌 Logo 或绕开宿主 `PageHeader`/内容列/基础控件自造副本；Host Parity 任一脱档都算阻断。
+- （T01）`fac ui ux init-trace --out <目标>` 在目标文件已存在时默认拒绝覆盖退 2（原文件保持不动，`--json` 回 `ok:false`），只有显式加 `--force` 才允许覆盖。
+- （T02）`.factory/design` 或 `.factory/design/<模块>` 目录本身是软链接时全链路 fail-closed：`digest`/`fac ui ux check` 退 2、`fac ui gate freeze` 拒冻退 2、只读体检报 `symlink_escape`；模块内目录/文件软链断链或指向模块外也一律拒绝。
+- （T03）`findings` 的严重度 `低` 归一为 `轻` 放行（与 `轻`/`minor`/`low`/`建议` 同为允许级别，阻断/中危仍拦）；`goal-trace.json` 与 `ux-review.json` 顶层 `v` 严格要求整数 `1`（`type(v) is int`，`true`/`"1"` 都退 2）。
+- （T04/T05）`fac ui gate freeze` 拦截 `init-trace` 默认占位 `goal-trace.json`（`system`/`role`/`action`/`handoff` 仍是默认占位四字段），也拦截 0 字节/空 `tokens.json`、`tokens.css` 和 0 字节样板；设计期缺 `goal-trace.json` 时把「设计期必须提供有效的 goal-trace.json」排最前，不误报 `STALE_DIGEST`；漏答必答题精确点名题号（如「缺少必答题或答案为空：Q10」）；修复提示统一给业务仓可直跑的 `fac ui ux ...`。
+- （T06）`_tmp` 或 `_tmp/evidence` 目录本身为软链接（含指向工作树内/外）时，体验检查与成品终验的证据路径核验 fail-closed 拒收（报「证据目录 _tmp/evidence 是软链接或指到了工作树外」）；换成真实目录后正常证据照收。
 - 自检 `./fac selfcheck --only uimeasure` 只验脚本和替身能覆盖的规则，不证明真浏览器里的渲染观感；真页面要带 Chromium 跑 `fac ui shots` 并人验双宽截图。
