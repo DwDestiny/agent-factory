@@ -90,22 +90,49 @@ def _stage_is_final(cell):
     return False
 
 
-def ui_tsv_has_final(root, module):
+_UI_TSV_HEADER_CELLS = ("模块", "页面", "module", "page")
+UI_TSV_COLUMNS_HINT = "至少需要「模块、路由、定稿状态」三列（完整台账可再附加定稿人/日期/令牌路径）"
+
+
+def _ui_tsv_status(root, module):
+    """核验 .factory/ui.tsv 中该模块的定稿记录，返回 (ok, kind)。
+
+    kind：ok / no_file / malformed / no_final / no_module。
+    跳过表头行（首列 模块/页面/module/page）与空行/注释行；至少 3 个非空列
+    （模块、路由、定稿状态），兼容既有 3 列与完整多列记录；命中模块与“定稿”
+    但不足 3 个非空列（如 `orders 定稿`、`orders\t\t定稿`）判 malformed。
+    """
     p = Path(root) / ".factory" / "ui.tsv"
     try:
         lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return False
+        return False, "no_file"
+    malformed = False
+    module_seen = False
     for raw in lines:
         s = raw.strip()
         if not s or s.startswith("#"):
             continue
         cells = [c.strip() for c in (raw.split("\t") if "\t" in raw else raw.split())]
-        has_mod = any(c == module or c.split("/")[-1] == module for c in cells if c)
-        has_final = any(_stage_is_final(c) for c in cells if c)
-        if has_mod and has_final:
-            return True
-    return False
+        nonempty = [c for c in cells if c]
+        if nonempty and nonempty[0].lower() in _UI_TSV_HEADER_CELLS:
+            continue
+        if not any(c == module or c.split("/")[-1] == module for c in nonempty):
+            continue
+        module_seen = True
+        if not any(_stage_is_final(c) for c in nonempty):
+            continue
+        if len(nonempty) < 3:
+            malformed = True
+            continue
+        return True, "ok"
+    if malformed:
+        return False, "malformed"
+    return False, ("no_final" if module_seen else "no_module")
+
+
+def ui_tsv_has_final(root, module):
+    return _ui_tsv_status(root, module)[0]
 
 
 def check_freeze_module(root, module):
@@ -189,13 +216,18 @@ def check_freeze_module(root, module):
             "detail": "缺参考样板文件（.html/.tsx/.vue/.jsx/.png/.webp 或 reference.*）",
             "fix": "在 .factory/design/%s/ 放一份关键页高保真样板（如 reference.html 或 reference.png）" % module,
         })
-    if not ui_tsv_has_final(root, module):
-        tsv = r / ".factory" / "ui.tsv"
-        detail = ("缺 .factory/ui.tsv 文件，没有模块/页面 %s 的定稿记录" % module) if not tsv.is_file() else ("缺 .factory/ui.tsv 中模块/页面 %s 的定稿记录" % module)
+    tsv_ok, tsv_kind = _ui_tsv_status(root, module)
+    if not tsv_ok:
+        if tsv_kind == "no_file":
+            detail = "缺 .factory/ui.tsv 文件，没有模块/页面 %s 的定稿记录；%s" % (module, UI_TSV_COLUMNS_HINT)
+        elif tsv_kind == "malformed":
+            detail = ".factory/ui.tsv 中模块/页面 %s 的定稿记录列数不足（少于 3 个非空列）；%s" % (module, UI_TSV_COLUMNS_HINT)
+        else:
+            detail = "缺 .factory/ui.tsv 中模块/页面 %s 的定稿记录；%s" % (module, UI_TSV_COLUMNS_HINT)
         missing.append({
             "item": "ui.tsv",
             "detail": detail,
-            "fix": "在 .factory/ui.tsv 加一行定稿记录（含页面/模块名 %s 与阶段 定稿）" % module,
+            "fix": "在 .factory/ui.tsv 加一行定稿记录：至少 3 个非空列「模块、路由、定稿状态」，例如 %s\t/路由\t定稿（完整台账可再附加定稿人/日期/令牌路径）" % module,
         })
 
     ux_ok = True

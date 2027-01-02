@@ -23,7 +23,7 @@
 - 六维（`D1_goal:18 / D2_flow:16 / D3_copy:16 / D4_ux:15 / D5_visual:15 / D6_reality:20`）单维得分率均 ≥ 75%
 - `vetos == []` 且 `veto_triggered == false`
 - 0 条阻断/中危 finding（推荐规范填 `阻断`/`中`/`轻`；内核同时兼容识别 `中危`/`高`/`严重`/`blocker`/`critical`/`high`/`medium`/`major` 为不放行级别，不区分大小写，命中任一即计入阻断/中危 finding 并拦截；`轻`/`低`/`minor`/`low`/`建议` 放行）
-- 本期目标全覆盖（`goals_missing == []`，且 `goals_checked` 非空并覆盖 `goal-trace.json` 中全部 `in_scope` 目标的 `id`；设计期 `goal-trace.json` 必填且至少包含 1 条 `in_scope != false` 的目标，漏掉任一 `in_scope` 目标即判 FAIL 并报 `目标未检查：<id>`）
+- 本期目标全覆盖（`goals_missing == []` 且 `goals_checked` 非空）：`design` 阶段（以及 `product` 阶段显式传入 `--trace <goal-trace.json>` 时）由 `ux.py` 确定性核对 `goal-trace.json` 全部 `in_scope` 目标的 `id`，设计期 `goal-trace.json` 必填且至少包含 1 条 `in_scope != false` 的目标，漏掉任一 `in_scope` 目标即判 FAIL 并报 `目标未检查：<id>`；`product` 阶段（含纯 CLI 精简模式）未传 `--trace` 时按回执自身的 `goals_checked` / `goals_missing` 自查字段核验（`goals_checked` 为空或 `goals_missing` 非空仍拦）
 - 必答 `Q1`–`Q10` 全部非空作答
 
 **CLI/API 精简模式**（`--cli-mode`）：
@@ -32,7 +32,7 @@
 - 三维（`D1_goal:35 / D2_flow:35 / D3_copy:30`）单维得分率均 ≥ 75%
 - 0 否决（`vetos == []` 且 `veto_triggered == false`）
 - 0 条阻断/中危 finding（同上，`轻`/`低`/`minor`/`low`/`建议` 放行）
-- 目标全覆盖（`goals_missing == []`，且 `goals_checked` 非空并覆盖 `goal-trace.json` 中全部 `in_scope` 目标）
+- 目标全覆盖（`goals_missing == []` 且 `goals_checked` 非空）：`product` 阶段显式传入 `--trace <goal-trace.json>` 时由 `ux.py` 确定性核对 `goal-trace.json` 全部 `in_scope` 目标；未传 `--trace`（含纯 CLI 精简模式）时按回执自身的 `goals_checked` / `goals_missing` 自查字段核验（`goals_checked` 为空或 `goals_missing` 非空仍拦）
 - 必答 `Q1/Q2/Q3/Q8/Q9` 全部非空作答
 
 任一不满足即 FAIL。
