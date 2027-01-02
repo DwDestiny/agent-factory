@@ -1017,8 +1017,8 @@ write(W, "_tmp/factory/receipts/v2-" + ids[0], "VERIFIED\t2026-01-01T00:00:00Z\t
 chk(fulltest.audit_unreceipted_commits(W, wbase, head) == [], "补上异族 VERIFIED 回执后仍判直推")
 wl = fulltest.waterline_data(W)
 chk(wl["unreceipted"] == [] and "【无回执直推】" not in wl["reason"], "补上回执后 waterline 仍报直推：%r" % wl)
-# .factory/versions.md 是版本规划台账（主幕僚在开发间隙直接维护）：只改它、或再带上 README.md，直推不算【无回执直推】，gate --tier auto 放行、waterline 不报；
-# .factory 下别的（规矩、配置）照旧从严，和 versions.md 同一个提交夹带也不行（负向核对：拿掉 commit_is_doc 对 versions.md 的豁免，前两条红）
+# .factory/versions.md 是版本规划台账（主幕僚在开发间隙直接维护）、.factory/weeds.md 是巡园台账（主幕僚在 fac swept 后直接维护）：只改它、或再带上 README.md，直推不算【无回执直推】，gate --tier auto 放行、waterline 不报；
+# .factory 下别的（规矩、配置）照旧从严，和 versions.md/weeds.md 同一个提交夹带也不行（负向核对：拿掉 commit_is_doc 对 versions.md/weeds.md 的豁免，前面几条正例红）
 def wdirect(files, msg):
     for rel, text in files.items():
         write(W, rel, text)
@@ -1041,6 +1041,14 @@ chk(wl["unreceipted"] == [] and "【无回执直推】" not in wl["reason"], "�
 h = wdirect({".factory/versions.md": VL + "| 0.2.0 | 规划 |\n| 0.3.0 | 下一版 |\n", "README.md": "说明\n又一行\n"}, "versions + readme")
 p = wgate(h)
 chk(p.returncode == 0 and "【无回执直推】" not in p.stderr, "改 .factory/versions.md 加 README.md 直推被拦：" + p.stdout + p.stderr)
+h = wdirect({".factory/weeds.md": "# 草类台账\n| 类 | 状态 |\n|---|---|\n| 甲 | 待拔根 |\n"}, "weeds only")
+p = wgate(h)
+chk(p.returncode == 0 and "【无回执直推】" not in p.stderr, "只改 .factory/weeds.md 直推被拦：" + p.stdout + p.stderr)
+wl = fulltest.waterline_data(W)
+chk(wl["unreceipted"] == [] and "【无回执直推】" not in wl["reason"], "只改 .factory/weeds.md，waterline 仍报直推：%r" % wl)
+h = wdirect({".factory/weeds.md": "# 草类台账\n| 类 | 状态 |\n|---|---|\n| 甲 | 待拔根 |\n| 乙 | 已拔根 |\n", "README.md": "说明\n又一行\n再一行\n"}, "weeds + readme")
+p = wgate(h)
+chk(p.returncode == 0 and "【无回执直推】" not in p.stderr, "改 .factory/weeds.md 加 README.md 直推被拦：" + p.stdout + p.stderr)
 h = wdirect({".factory/rules.md": "# 规矩\n改了\n"}, "rules direct")
 p = wgate(h)
 chk(p.returncode != 0 and "【无回执直推】" in p.stderr, "改 .factory/rules.md 直推，gate 没拦或没带标记：" + p.stdout + p.stderr)
@@ -1052,6 +1060,9 @@ chk(p.returncode != 0 and "【无回执直推】" in p.stderr, "改 .factory/con
 h = wdirect({".factory/versions.md": VL + "| 0.2.0 | 规划 |\n| 0.3.0 | 下一版 |\n| 0.4.0 | 再下一版 |\n", ".factory/rules.md": "# 规矩\n改了两次\n"}, "versions + rules")
 p = wgate(h)
 chk(p.returncode != 0 and "【无回执直推】" in p.stderr, "versions.md 夹带 .factory/rules.md 直推没拦：" + p.stdout + p.stderr)
+h = wdirect({".factory/weeds.md": "# 草类台账\n| 类 | 状态 |\n|---|---|\n| 甲 | 待拔根 |\n| 乙 | 已拔根 |\n| 丙 | 待拔根 |\n", ".factory/rules.md": "# 规矩\n改了三次\n"}, "weeds + rules")
+p = wgate(h)
+chk(p.returncode != 0 and "【无回执直推】" in p.stderr, "weeds.md 夹带 .factory/rules.md 直推没拦：" + p.stdout + p.stderr)
 
 # v014 发版前体验 T01：文件名命中断言的证据文件要核正文——假文本、失败记录、纯空白、纯文本伪造的图片不认，原因里点名是哪份；
 # 真执行记录、真截图/录屏照旧认；同名前缀里有一份是真的就认那份
