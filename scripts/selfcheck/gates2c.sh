@@ -2105,3 +2105,117 @@ b4qout="$(cat "$T/b4q.out")"
 echo "$b4qout" | tail -10
 has "$b4qout" "ALL_OK" && b4qok=0 || b4qok=1
 [ "$b4qok" = 0 ]; ok "b4q fac 注入段对没有 should_auto_init 的最小替身 codegraph 模块（flow.sh fCG3/fCG4 那类）不抛 AttributeError 静默吞掉，照显式开关回落并走完 provider==none 分支；改回直调 codegraph.should_auto_init 的修前对照 stderr 空、必红" $b4qok
+
+# 25. v018 发版前体验 T11–T14/F5 回归（独立切片，只验 fulltest 口径）
+# 25a T11：FAC_UI=off/false/0 与 resolve_ui、LINE_BENIGN_SUBS、cmd_generate 实值展示对齐
+FTUI="$T/ft-t11-ui"; mkdir -p "$FTUI/.agents/skills/verify-ui/features" "$FTUI/.factory"
+git -C "$FTUI" init -q
+printf '_tmp/\n.factory/\n' > "$FTUI/.gitignore"; echo x > "$FTUI/a"
+printf -- '---\nname: verify-ui\ndescription: d\n---\n## 启动\nx\n## 体检\nx\n## 操作\nx\n## 证据\nx\n## 收尾\nx\n## 替身盖不住的\nx\n' > "$FTUI/.agents/skills/verify-ui/SKILL.md"
+printf '# 功能地图\n- [流程](flow.md)\n' > "$FTUI/.agents/skills/verify-ui/features/README.md"
+printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > "$FTUI/.agents/skills/verify-ui/features/flow.md"
+git -C "$FTUI" add -A; git -C "$FTUI" -c user.name=x -c user.email=x@example.invalid commit -qm init
+t11_bad=""
+for ui_v in off false 0; do
+  printf 'FAC_UI=%s\n' "$ui_v" > "$FTUI/.factory/config"
+  python3 - "$H" "$FTUI" "$ui_v" <<'PYT11' || t11_bad="$t11_bad [$ui_v resolve_ui]"
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+root, val = sys.argv[2], sys.argv[3]
+assert fulltest.resolve_ui(root) == (False, True), fulltest.resolve_ui(root)
+for v in (val, val.upper()):
+    assert fulltest.line_proves_pass("FAC_UI=%s 退出 0" % v), v
+PYT11
+  o="$(ftfx "$FTUI" --dry-run --ver 1.0.0 2>&1)"; rc=$?
+  bf="$(cat "$FTUI/_tmp/factory/fulltest/brief.md" 2>/dev/null)"
+  [ "$rc" = 0 ] && has "$bf" '需要：无界面' && has "$bf" "FAC_UI=$ui_v" && has "$o" "FAC_UI=$ui_v" && has "$bf" '本地临时夹具' || t11_bad="$t11_bad [$ui_v rc=$rc]"
+done
+[ -z "$t11_bad" ]; r=$?
+[ $r = 0 ] || { echo "--T11 bad=$t11_bad--"; printf '%s\n' "$o"; cat "$FTUI/_tmp/factory/fulltest/brief.md" 2>/dev/null | grep -n '无界面\|FAC_UI' | head; }
+ok "v018 T11 FAC_UI 关闭开关口径：FAC_UI=off/false/0 经 resolve_ui 按无界面、LINE_BENIGN_SUBS 放行大小写开关值，cmd_generate 任务书与提示展示实际生效的 FAC_UI=<值>" $r
+
+# 25b T12 + F5：同名多份证据全量 fail-closed，冲突失败禁被 verdict 救回；单独 PASS 或兄弟「这不是执行记录」照常 VERIFIED
+FT12="$T/ft-t12"; FT12EV="$T/ft-t12-ev"; mkdir -p "$FT12/.factory" "$FT12EV"
+git -C "$FT12" init -q
+printf '_tmp/\n.factory/\n' > "$FT12/.gitignore"; echo x > "$FT12/a"
+printf 'FAC_UI=no\n' > "$FT12/.factory/config"
+git -C "$FT12" add -A; git -C "$FT12" -c user.name=x -c user.email=x@example.invalid commit -qm init
+printf '{"schema":1,"tier":"L1","maps":[],"assertions":[{"cli_exec":"pay-test"}]}\n' > "$T/ft-mw-t12.json"
+printf '证据\n' > "$FT12EV/1.txt"
+t12_write_vd() { { printf 'VERIFIED\n轮次：tok-t12\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n'; [ -z "$1" ] || printf '%s\n' "$1"; } > "$FT12EV/verdict"; }
+t12_bad=""
+for fail_line in '未执行' 'rc=1 FAIL' 'not executed'; do
+  printf '$ pay-test\nrc=0 PASS\n' > "$FT12EV/a-cli_exec.txt"
+  printf '%s\n' "$fail_line" > "$FT12EV/z-cli_exec.txt"
+  for extra in '' 'cli_exec pay-test：过'; do
+    t12_write_vd "$extra"
+    o="$(python3 "$FTMW" --root "$FT12" verify-must-walk "$FT12EV" --must-walk "$T/ft-mw-t12.json" --json 2>&1)"; vrc=$?
+    has "$o" '"ok": false' && has "$o" 'z-cli_exec.txt' && [ "$vrc" -ne 0 ] || t12_bad="$t12_bad [verify-:$fail_line|$extra rc=$vrc]"
+    o="$(ftfx "$FT12" check "$FT12EV" --round tok-t12 --must-walk "$T/ft-mw-t12.json" 2>&1)"; crc=$?
+    has "$o" '完整测试核验：INCONCLUSIVE' && ! has "$o" '完整测试核验：VERIFIED' && has "$o" 'z-cli_exec.txt' && [ "$crc" -ne 0 ] || t12_bad="$t12_bad [check-:$fail_line|$extra rc=$crc]"
+  done
+done
+rm -f "$FT12EV/z-cli_exec.txt"; t12_write_vd ''
+o="$(python3 "$FTMW" --root "$FT12" verify-must-walk "$FT12EV" --must-walk "$T/ft-mw-t12.json" --json 2>&1)"; v1=$?
+o2="$(ftfx "$FT12" check "$FT12EV" --round tok-t12 --must-walk "$T/ft-mw-t12.json" 2>&1)"; c1=$?
+has "$o" '"ok": true' && [ "$v1" = 0 ] && has "$o2" '完整测试核验：VERIFIED' && [ "$c1" = 0 ] || t12_bad="$t12_bad [only-a v=$v1 c=$c1]"
+printf '这不是执行记录\n' > "$FT12EV/z-cli_exec.txt"
+o="$(python3 "$FTMW" --root "$FT12" verify-must-walk "$FT12EV" --must-walk "$T/ft-mw-t12.json" --json 2>&1)"; v2=$?
+o2="$(ftfx "$FT12" check "$FT12EV" --round tok-t12 --must-walk "$T/ft-mw-t12.json" 2>&1)"; c2=$?
+has "$o" '"ok": true' && [ "$v2" = 0 ] && has "$o2" '完整测试核验：VERIFIED' && [ "$c2" = 0 ] || t12_bad="$t12_bad [note-sibling v=$v2 c=$c2]"
+rm -f "$FT12EV/a-cli_exec.txt"
+o2="$(ftfx "$FT12" check "$FT12EV" --round tok-t12 --must-walk "$T/ft-mw-t12.json" 2>&1)"; c3=$?
+has "$o2" '完整测试核验：INCONCLUSIVE' && [ "$c3" -ne 0 ] || t12_bad="$t12_bad [note-only rc=$c3]"
+[ -z "$t12_bad" ]; r=$?
+[ $r = 0 ] || { echo "--T12/F5 bad=$t12_bad--"; printf '%s\n' "$o" "$o2"; }
+ok "v018 T12/F5 同名多份证据全量 fail-closed：a-cli_exec PASS + z-cli_exec 显式失败/未执行（中英文）时，无论 verdict 有无 cli_exec pay-test：过，verify-must-walk 均 ok=False 且 check 降 INCONCLUSIVE 并点名冲突文件；仅 a-cli_exec 或兄弟为「这不是执行记录」照常 VERIFIED，单剩该元说明句仍不认" $r
+
+# 25c T13：3 类良性正例放行，全部对抗负例继续拦截
+python3 - "$H" <<'PYT13'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+pos = ["失败重试：过", "接口失败重试：通过", "接口失败重试已测，通过", "通过：无任何异常", "通过：没有任何错误", "通过：错误处理已实测"]
+neg = ["选址失败：过", "失败提示缺失：过", "失败重试：不过", "失败重试：过，但没跑", "接口失败重试未测，通过"]
+bad = [s for s in pos if not fulltest.line_proves_pass(s)] + [s for s in neg if fulltest.line_proves_pass(s)]
+if bad:
+    raise SystemExit("T13 line_proves_pass 判错：%r" % bad)
+PYT13
+r=$?
+ok "v018 T13 良性正向表达与对抗负例：失败重试：过、接口失败重试：通过、接口失败重试已测，通过、通过：无任何异常、通过：没有任何错误、通过：错误处理已实测 均判 True；选址失败：过、失败提示缺失：过、失败重试：不过、失败重试：过，但没跑、接口失败重试未测，通过 均判 False" $r
+
+# 25d T14：fulltest check --require-ux --cli-mode 在有界面项目显式启用 3 维 CLI 口径核验通过；不带 --cli-mode 仍按 6 维界面口径拦下
+FT14="$T/ft-t14-ui"; FT14EV="$T/ft-t14-ev"; mkdir -p "$FT14/.factory/design/home" "$FT14EV"
+git -C "$FT14" init -q
+printf '_tmp/\n.factory/\n' > "$FT14/.gitignore"; echo x > "$FT14/a"
+printf 'FAC_UI=yes\nFAC_TEST_ACCOUNT=tester@example.invalid\n' > "$FT14/.factory/config"
+git -C "$FT14" add -A; git -C "$FT14" -c user.name=x -c user.email=x@example.invalid commit -qm init
+FT14_SHA="$(git -C "$FT14" rev-parse HEAD)"
+printf '证据\n' > "$FT14EV/1.txt"
+printf 'VERIFIED\n轮次：tok-t14\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' > "$FT14EV/verdict"
+python3 - "$FT14EV/ux-review.json" "$FT14_SHA" <<'PYT14'
+import json, sys
+out, sha = sys.argv[1], sys.argv[2]
+d = {
+  "v": 1, "stage": "product",
+  "dimensions": {
+    "D1_goal": {"max": 35, "score": 32, "evidence": "目标核过"},
+    "D2_flow": {"max": 35, "score": 32, "evidence": "流程走通"},
+    "D3_copy": {"max": 30, "score": 27, "evidence": "文案清楚"},
+  },
+  "vetos": [], "veto_triggered": False, "findings": [],
+  "goals_checked": ["G1"], "goals_missing": [],
+  "questions_answered": {q: "有" for q in ("Q1", "Q2", "Q3", "Q8", "Q9")},
+  "head_sha": sha, "round": "tok-t14",
+}
+json.dump(d, open(out, "w", encoding="utf-8"), ensure_ascii=False)
+PYT14
+t14_py=$?
+o="$(ftfx "$FT14" check "$FT14EV" --round tok-t14 --ver 1.0.0 --account tester@example.invalid --require-ux --cli-mode 2>&1)"; t14_a=$?
+has "$o" '完整测试核验：VERIFIED' && has "$o" '体验审查：通过（91/100）' && [ "$t14_a" = 0 ]; t14_b=$?
+o2="$(ftfx "$FT14" check "$FT14EV" --round tok-t14 --ver 1.0.0 --account tester@example.invalid --require-ux 2>&1)"; t14_c=$?
+has "$o2" '完整测试核验：NOT_VERIFIED' && [ "$t14_c" -ne 0 ]; t14_d=$?
+[ "$t14_py" = 0 ] && [ "$t14_b" = 0 ] && [ "$t14_d" = 0 ]; r=$?
+[ $r = 0 ] || { echo "--T14 py=$t14_py a=$t14_a b=$t14_b c=$t14_c d=$t14_d--"; printf '%s\n' "$o" "$o2"; }
+ok "v018 T14 fulltest check --cli-mode：有界面项目（FAC_UI=yes）显式 --require-ux --cli-mode 按 3 维 CLI 口径核验 ux-review.json 判 VERIFIED（91/100）；不带 --cli-mode 仍按 6 维界面口径降 NOT_VERIFIED" $r
