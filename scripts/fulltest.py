@@ -1401,9 +1401,35 @@ def evidence_file_proves(path):
     return seen_pass
 
 
+_NON_EXEC_NOTE_RE = re.compile(r"^[ \t]*(?:这)?不是(?:执行|实跑|测试)记录[ \t。！!]*$")
+
+
+def _evidence_file_has_explicit_fail(path):
+    """证据文件正文里有没有显式失败/未执行行：二进制/媒体文件跳过，单行非执行元说明句跳过，任一行 fail 即 True。"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(16)
+    except OSError:
+        return False
+    if path.lower().endswith(MEDIA_EXTS):
+        return False
+    if b"\x00" in head:
+        return False
+    for line in read_text(path).splitlines():
+        if _NON_EXEC_NOTE_RE.match(line):
+            continue
+        if _classify_line_for_verdict(line) == "fail":
+            return True
+    return False
+
+
 def assertion_evidence_file(files, key, detail):
-    """能证明断言真跑过的证据文件：文件名对得上，正文也核过；只改文件名、正文是假文本或失败记录的不认。"""
-    for path in assertion_file_named(files, key, detail):
+    """能证明断言真跑过的证据文件：文件名对得上，正文也核过；同名多份全量 fail-closed，任一份带显式失败即不认。"""
+    named = assertion_file_named(files, key, detail)
+    for path in named:
+        if _evidence_file_has_explicit_fail(path):
+            return ""
+    for path in named:
         if evidence_file_proves(path):
             return path
     return ""
@@ -1466,10 +1492,17 @@ def verify_must_walk(evdir, must_walk_path, *, verdict_text="", root="", require
             key, detail, label = assertion_parts(item)
             if not label:
                 continue
+            named_paths = assertion_file_named(files, key, detail)
+            conflict_paths = [p for p in named_paths if _evidence_file_has_explicit_fail(p)]
+            if conflict_paths:
+                missing_assertions.append(label)
+                weak.append("%s 的证据文件 %s 正文没有实跑/通过信号或带着显式失败/未执行记录（冲突，不认）"
+                            % (label, "、".join(os.path.basename(p) for p in conflict_paths)))
+                continue
             if assertion_evidence_file(files, key, detail) or assertion_in_verdict(verdict_text, key, detail):
                 continue
             missing_assertions.append(label)
-            named = [os.path.basename(p) for p in assertion_file_named(files, key, detail)]
+            named = [os.path.basename(p) for p in named_paths]
             if named:
                 weak.append("%s 的证据文件 %s 正文没有实跑/通过信号或带着失败/否定词，不认" % (label, "、".join(named)))
         if missing_assertions:
