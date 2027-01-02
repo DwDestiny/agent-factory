@@ -39,6 +39,23 @@ if [ -z "${FAC_LEAD:-}" ]; then
     case "$inv" in */.agents/skills/*) [ "$(cd "${inv%%/.agents/skills/*}" 2>/dev/null && pwd -P)" = "$(cd "$HOME" 2>/dev/null && pwd -P)" ] && FAC_LEAD=codex;; esac; fi
 fi; export FAC_LEAD; unset FAC_INVOKED
 codex_lead() { [ "${FAC_LEAD:-}" = codex ]; }
+# fac init 的帮助和未知参数先分流：不进仓库检查、不建 _tmp/factory、不写 .git/info/exclude
+if [ "${1:-}" = init ]; then
+  case "${2:-}" in
+    -h|--help|help)
+      printf '%s\n' '用法：fac init' '' \
+        '初始化当前项目的工厂模式环境：' \
+        '  - 把 _tmp/ 写进 .git/info/exclude（.gitignore 已有就不动）' \
+        '  - 检查 git、gh、python3 与工人清单' \
+        '  - 核对 GitHub 仓库合并设置与主线保护' \
+        '  - 安装快捷命令（fac commands）；设置 FAC_COMMANDS=off 可跳过安装'
+      exit 0;;
+    '') ;;
+    *)
+      echo "不认识的 init 参数：${2}。用法：fac init" >&2
+      exit 2;;
+  esac
+fi
 case "${1:-help}" in
 selfcheck) exec bash "$HERE/selfcheck.sh" "${@:2}";;
 update|version) exec bash "$HERE/update.sh" "$@";;
@@ -60,13 +77,45 @@ ui)   # 界面工具：一律转给 scripts/ui/<子命令>.py 或 .mjs；新增�
     for uf in "$udir"/*.py "$udir"/*.mjs; do
       [ -f "$uf" ] || continue
       uname="${uf##*/}"; uname="${uname%.*}"
-      udesc="$(awk 'NR==1 && /^#!/ {next} /^[[:space:]]*#/ {sub(/^[[:space:]]*#[[:space:]]?/,""); print; exit} /^[[:space:]]*\/\// {sub(/^[[:space:]]*\/\/[[:space:]]?/,""); print; exit} /^[[:space:]]*"""/ {line=$0; sub(/^[[:space:]]*"""[[:space:]]?/,"",line); sub(/"""[[:space:]]*$/,"",line); if(line!="")print line; exit} NR==2 {exit}' "$uf")"
+      udesc="$(awk '
+        NR > 10 { exit }
+        NR == 1 && /^#!/ { next }
+        {
+          line=$0
+          if (line ~ /^[[:space:]]*#/) {
+            low=tolower(line)
+            if (low ~ /^[[:space:]]*#[[:space:]]*(input|output|pos)[[:space:]]*:/) next
+            sub(/^[[:space:]]*#[[:space:]]?/, "", line)
+            if (line ~ /[^[:space:]]/) { print line; exit }
+            next
+          }
+          if (line ~ /^[[:space:]]*\/\//) {
+            sub(/^[[:space:]]*\/\/[[:space:]]?/, "", line)
+            if (line ~ /[^[:space:]]/) { print line; exit }
+            next
+          }
+          if (line ~ /^[[:space:]]*"""/) {
+            sub(/^[[:space:]]*"""[[:space:]]?/, "", line)
+            sub(/"""[[:space:]]*$/, "", line)
+            if (line ~ /[^[:space:]]/) { print line; exit }
+            exit
+          }
+        }' "$uf")"
       [ -n "$udesc" ] || udesc='（没有说明）'
       printf '%s\t%s\n' "$uname" "$udesc"
     done | sort | awk -F '\t' '!seen[$1]++'
   }
-  case "$usub" in ''|*[!A-Za-z0-9_-]*)
-    echo "用法：fac ui <子命令> [参数…]。有这些：" >&2; ui_list >&2; exit 2;;
+  case "$usub" in
+    -h|--help|help)
+      echo "用法：fac ui <子命令> [参数…]"
+      echo
+      echo "可用子命令："
+      ui_list
+      echo
+      echo "查看某个子命令的详细用法：fac ui <子命令> --help"
+      exit 0;;
+    ''|*[!A-Za-z0-9_-]*)
+      echo "用法：fac ui <子命令> [参数…]。有这些：" >&2; ui_list >&2; exit 2;;
   esac
   if [ -f "$udir/$usub.py" ]; then exec python3 "$udir/$usub.py" "${@:3}"; fi
   if [ -f "$udir/$usub.mjs" ]; then exec node "$udir/$usub.mjs" "${@:3}"; fi
@@ -1864,6 +1913,7 @@ agents)
   [ -z "$awarn" ] || printf '%s' "$awarn"
   echo '原生子 Agent 由主管管理，不计入工人。不同脚本也可能用同一模型，验收前请核对。' ;;
 init)
+  if [ -n "${1:-}" ]; then echo "不认识的 init 参数：$1。用法：fac init" >&2; exit 2; fi
   tmp_root_ok
   mkdir -p "$FD" && touch "$TALLY" || die "建不了 ${FD}，看看有没有写权限"
   # _tmp/ 的忽略只经 codegraph.append_exclude 写 info/exclude（.gitignore 已有就不动）：.git、.git/info、exclude 是软链或越出 common dir 一律拒写，
