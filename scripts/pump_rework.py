@@ -217,6 +217,45 @@ def stored_last_fail_sig(st, thing=""):
     return ""
 
 
+FAIL_SIG_HISTORY_MAX = 20
+
+
+def record_fail_sig(st, thing, sig):
+    """记录一次失败指纹到 st["fail_sig_history"][thing]：保序、相邻重复去重、只留最近 20 条。
+    兼容老状态 dict 没有该键（自动补建），不抛错；返回该活的指纹列表副本（无效输入返回 []）。"""
+    s = str(sig or "").strip()
+    name = str(thing or "")
+    if not isinstance(st, dict) or not name or not s:
+        return []
+    hist = st.get("fail_sig_history")
+    if not isinstance(hist, dict):
+        hist = {}
+        st["fail_sig_history"] = hist
+    arr = hist.get(name)
+    arr = [str(x) for x in arr if str(x).strip()] if isinstance(arr, (list, tuple)) else []
+    if not arr or arr[-1] != s:
+        arr.append(s)
+    if len(arr) > FAIL_SIG_HISTORY_MAX:
+        arr = arr[-FAIL_SIG_HISTORY_MAX:]
+    hist[name] = arr
+    return list(arr)
+
+
+def fail_sig_count(st, thing, sig):
+    """读取 st["fail_sig_history"][thing] 中 sig 出现的次数；老状态缺键/格式不对一律返回 0。"""
+    s = str(sig or "").strip()
+    name = str(thing or "")
+    if not isinstance(st, dict) or not name or not s:
+        return 0
+    hist = st.get("fail_sig_history")
+    if not isinstance(hist, dict):
+        return 0
+    arr = hist.get(name)
+    if not isinstance(arr, (list, tuple)):
+        return 0
+    return sum(1 for x in arr if str(x) == s)
+
+
 def _read_brief_territory(brief_text):
     out = []
     for line in (brief_text or "").splitlines()[:80]:
@@ -742,6 +781,7 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
        或 findings/problem 正文写着「阻断」（非阻断/无阻断/0 阻断 不算），或触及契约/接口协议/.factory/goal.md/schema/扩地盘越界/外部凭据/安全权限，一律叫主控；
     ③ 对比上轮失败指纹 last_fail_sig（只取 FAIL 步骤，忽略 PASS/SKIP），同错连犯两轮立刻叫主控换层；
        指纹按 plan/findings/problems/statuses 实际算，调用方传的 fail_sig 盖不掉；调用方显式传的非空 fail_sig 与上轮一致也算同错；
+       新106：同一失败指纹在状态历史 fail_sig_history 累计出现（含历史非连续同根因/手动重派）达 3 轮同样立刻硬停派换层/拆件；
     ④ 锁死原地盘、禁删测试断言（含本轮返工起始基线..HEAD 真实 diff 的删除/改写断言、多行断言区间、新增 skip/早退 return 检查）；
     ⑤ 记 events.jsonl 审计，交卷后照跑全套跨家审查+验收+CI。"""
     # 参数兼容：也认 round_no/round 与把 plan 当第一个位置参数
@@ -830,9 +870,13 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
         prev = last_fail_sig if last_fail_sig else stored_last_fail_sig(st, thing)
         same_computed = bool(computed) and str(prev) == str(computed)
         same_explicit = fail_sig is not None and bool(str(fail_sig).strip()) and str(prev) == str(fail_sig)
+        cur_sig = computed or (str(fail_sig).strip() if fail_sig is not None else "")
         if prev and (same_computed or same_explicit):
             deny = "护栏③：同错连犯两轮（失败指纹 {} 一致），立刻停止自动返工、升级主控 AI 换层/改方案".format(
                 str(computed if same_computed else fail_sig)[:12])
+        elif cur_sig and fail_sig_count(st, thing, cur_sig) + 1 >= 3:
+            deny = "护栏③（新106）：同根因失败指纹 {} 累计已达 3 轮，触发原则四硬停派，升级主控 AI 换层或拆件".format(
+                str(cur_sig)[:12])
 
     # ④ 锁死原地盘与禁删测试断言
     if not deny:
@@ -1270,7 +1314,9 @@ def decide(root, st, thing, rw, author_text, ctx):
         ctx["emit"](root, st, "要返工", "【主控技术决策·不甩给用户】{} 自动返工已停止：{}。请主控 AI 对照历轮报告查清任务书前提/方案/拆分是否错了，定技术方案或拆分，禁止原样重派，也不要拿技术报错烦用户。历轮问题：{}".format(
             thing, why_auto, "；".join(hist + this)[-1500:]), job=thing, level="notify", step_mode=ctx["step_mode"])
         return
-    st.setdefault("last_fail_sig", {})[thing] = fail_signature(findings=problems)
+    cur_sig = fail_signature(findings=problems)
+    st.setdefault("last_fail_sig", {})[thing] = cur_sig
+    record_fail_sig(st, thing, cur_sig)
     engine = st.get("author_engine", {}).get(thing, "") or ""
     text = gen_rework(thing, n, rw["parts"], author_text, engine, hist)
     fd = os.path.join(root, "_tmp", "factory", thing)
