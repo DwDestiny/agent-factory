@@ -896,17 +896,14 @@ _HAN = r"[\u4e00-\u9fff]"
 _WP = r"(?<![A-Za-z_])"
 _WN = r"(?![A-Za-z_])"
 _EW = r"(?<![A-Za-z])"
-# 带工具/进程前缀的退出码正向记录（CHROME_EXIT=0 / CLI_EXIT=0 / APP_RC=0）放行；假/否定前缀（mocked_exit=0 等）仍拦
-_BAD_EXIT_PFX = r"(?:" + "|".join((
-    "not", "no", "none", "zero", "never", "fake", "faked", "mock", "mocked", "dummy",
-    "stub", "stubbed", "skip", "skipped", "bypass", "bypassed", "ignore", "ignored",
-    "disable", "disabled", "suppress", "suppressed", "omit", "omitted", "empty",
-    "blank", "void", "hollow", "noop", "bogus", "phony", "sham", "unrun", "unexecuted",
-    "untested", "unverified", "uncalled", "unvalidated", "undone",
-)) + r")_"
-_SAFE_EXIT_LEAD = (
-    r"(?:(?<![A-Za-z_])|(?<![A-Za-z0-9_])(?:(?!" + _BAD_EXIT_PFX + r")[A-Za-z0-9]+_){1,8})"
+# 带工具/进程前缀的退出码正向记录只认闭合安全工具前缀白名单（CHROME_EXIT=0 / CLI_EXIT=0 / APP_RC=0
+# / UNITTEST_EXIT=0 / PYTEST_RC=0 等）；非白名单前缀（FAKECHROME_EXIT=0、CHROME_UNRUN_EXIT=0 等）不豁免，
+# 交唯一真源 _zero_pass_count 与 LINE_NEG_RE 判 fail
+_SAFE_TOOL_PFX = (
+    r"(?:CHROME(?:_HEADLESS)?|CHROMIUM(?:_HEADLESS)?|BROWSER|CLI|APP|CMD"
+    r"|TEST|UNITTEST|PYTEST|CHECK|VERIFY|BUILD|RUN|SCRIPT|SH|BASH|PYTHON|NODE)_"
 )
+_SAFE_EXIT_LEAD = r"(?:(?<![A-Za-z_])|(?<![A-Za-z0-9_./:-])" + _SAFE_TOOL_PFX + r")"
 # 英文默认拒绝 un* 否定前缀：verdict 与原始证据共用唯一真源 LINE_NEG_RE
 _UN_NEG_PREFIX = (
     _WP + r"un(?!it(?:s|test(?:s)?)?\b|ix\b|icode\b|ique(?:ly|ness)?\b|if(?:y|ied|ies|ying|orm(?:ly)?)\b|ion(?:s)?\b|ivers(?:al|ally|e)\b"
@@ -978,7 +975,7 @@ LINE_NEG_RE = re.compile("|".join([
     r"|INCOMPLETE|INEFFECTIVE|INCONCLUSIVE|INACTIVE|INOPERATIVE|INSUFFICIENT|INADEQUATE|DEFECTIVE"
     r"|NOT_VERIFIED|BLOCKED|REJECTED|DENIED|REFUSED"
     r"|TODO|FIXME|WIP|TBD)(?![A-Za-z])",
-    # 5. 非 0 退出码、假/否定前缀退出码与显式 false 键值
+    # 5. 非 0 退出码、假/否定/禁用修饰词 + 任意分隔符 + 退出码与显式 false 键值
     _EW + r"rc\s*[=:：]?\s*[\"']?[1-9]\d*",
     _EW + r"exit(?:\s+|\s*[:=：]\s*)[\"']?[1-9]\d*",
     r"退出\s*[\"']?[1-9]\d*",
@@ -986,7 +983,10 @@ LINE_NEG_RE = re.compile("|".join([
     r"返回码\s*[:=：]?\s*[\"']?[1-9]\d*",
     _EW + r"(?:exit|return)[_ ]?code[\"']?\s*(?:[:=]\s*|\s+)[\"']?[1-9]\d*",
     _EW + r"status[_ ]?code[\"']?\s*(?:[:=：]\s*|\s+)[\"']?[1-9]\d*",
-    r"(?<![A-Za-z0-9_])" + _BAD_EXIT_PFX + r"(?:rc|exit|return|status|code)(?![A-Za-z0-9_])",
+    _WP + r"(?:mock|mocked|fake|faked|dummy|stub|stubbed|bypass|bypassed|ignore|ignored"
+    r"|disable|disabled|suppress|suppressed|skip|skipped|bad|dead|invalid|unrun|unexecuted"
+    r"|untested|unverified|not|no|never)(?:\s+|[-/:.])(?:[A-Za-z0-9_.-]+\s+)?(?:[A-Za-z0-9_]*_)?"
+    r"(?:rc|exit|exit_code|return_code|status_code)(?![A-Za-z0-9_])",
     _WP + r"[\"']?(?:ok|passed|success|ran|run|executed|verified|pass)[\"']?\s*[:=]\s*[\"']?false" + _WN,
 ]), re.IGNORECASE)
 # 正向只认两种：机器记录（退出码 0、ok/passed/success 为 true、整词的 PASS/OK/VERIFIED），
@@ -1348,12 +1348,24 @@ def line_proves_pass(line):
 
 
 # 原始证据文件正文的分层分类器：断言头声明行转严格默认拒绝 _classify_line_for_verdict；
-# 其余原始日志仅对 CSS/真实 HTML 开标签内属性/闭合业务状态做窄边界预清洗，直接复用唯一真源 LINE_NEG_RE
-# 与 _raw_zero_pass_count 拦截显式失败/未执行/零执行，最后认机器正向凭据。
+# 其余原始日志仅对 CSS（含布局属性 0 值）/真实 HTML 开标签内属性/闭合业务状态做窄边界预清洗，
+# 直接复用唯一真源 LINE_NEG_RE 与 _zero_pass_count 拦截显式失败/未执行/零执行，最后认机器正向凭据。
 _NON_EXEC_NOTE_RE = re.compile(r"^[ \t]*(?:这)?不是(?:执行|实跑|测试)记录[ \t。！!]*$")
 _CHROMIUM_BENIGN_DBUS_RE = re.compile(
-    r"^\s*\[\d+:\d+:\d{4}/\d{6}\.\d+:ERROR:dbus/(?:bus|object_proxy)\.cc:\d+\]\s+"
-    r"Failed to (?:connect to the bus:|call method:\s*org\.freedesktop\.(?:DBus|UPower|login1|portal)\b)",
+    r"^\s*\[\d+:\d+:\d{4}/\d{6}\.\d+:ERROR:dbus/(?:"
+    r"bus\.cc:\d+\]\s+Failed to connect to the bus:\s+"
+    r"(?:Failed to connect to socket /run/user/\d+/bus:\s+(?:No such file or directory|Permission denied|Connection refused)"
+    r"|Could not parse server address:\s+Unknown address type \"[^\"\r\n;]+\"(?:\s*\(failure\))?"
+    r"|Unable to autolaunch a dbus-daemon without a \$DISPLAY for X11"
+    r"|Address does not contain a colon)"
+    r"|object_proxy\.cc:\d+\]\s+Failed to call method:\s+org\.freedesktop\.(?:DBus|UPower|login1|portal)[A-Za-z0-9_.]*:\s+"
+    r"(?:object_path=\s*/[A-Za-z0-9_/]*:\s*)?"
+    r"(?:unknown error type:\s*"
+    r"|(?:org\.freedesktop\.DBus\.Error\.[A-Za-z0-9_.]+|UnknownMethod|ServiceUnknown|not available)"
+    r"(?::\s*(?:Name \"[^\"\r\n;]+\" does not exist"
+    r"|The name [A-Za-z0-9_.-]+ was not provided by any \.service files"
+    r"|No such (?:interface|object|property)[^\r\n;]*))?)"
+    r")\s*$",
     re.IGNORECASE,
 )
 _ASSERTION_CLAIM_HEAD_RE = re.compile(
@@ -1402,6 +1414,15 @@ _RAW_BENIGN_SUBS = [
         r"|overflow(?:-[xy])?|visibility|opacity|fill|stroke|columns|column-rule|border-radius)"
         r"\s*:\s*none(?![A-Za-z0-9_-])\s*;?",
         re.IGNORECASE), " "),
+    # 严格 CSS 数值 0 属性声明清洗（仅闭合布局/排版属性名 + : + 0 值 + 分号或右花括号；不碰 PASS=0 / pass: 0 / 0 scenarios passed）
+    (re.compile(
+        r"(?<![A-Za-z0-9_-])(?:-webkit-|-moz-)?(?:margin|padding|border|outline|top|right|bottom|left|inset"
+        r"|gap|row-gap|column-gap|width|height|min-width|min-height|max-width|max-height|opacity|z-index"
+        r"|flex-grow|flex-shrink|order|letter-spacing|word-spacing|text-indent|border-radius|line-height|font-size|tab-size)"
+        r"(?:-(?:top|right|bottom|left|width|radius|size))?"
+        r"\s*:\s*0+(?:\.0+)?(?:px|em|rem|vh|vw|%|s|ms)?(?:\s+0+(?:\.0+)?(?:px|em|rem|vh|vw|%|s|ms)?){0,3}"
+        r"\s*(?:;|(?=\s*\}))",
+        re.IGNORECASE), " "),
     # 业务订单状态字段（仅限 status=/status: 键；独立或 tests/verdict: pending 仍由 LINE_NEG_RE 拦截）
     (re.compile(r"(?<![A-Za-z0-9_])status\s*[:=]\s*[\"']?pending(?![A-Za-z0-9_])", re.IGNORECASE), " "),
     # 闭合业务订单中文状态词（待跑/待测/待验证/待执行/待确认 等仍由 LINE_NEG_RE 拦截）
@@ -1414,18 +1435,6 @@ _RAW_BENIGN_SUBS = [
     (re.compile(r"[\"'](?:[A-Za-z0-9_-]*(?:token|jwt))[\"']\s*:\s*[\"'][^\s\"']+[\"']", re.IGNORECASE), " "),
 ]
 
-_ZERO_TOK = r"(?:0+(?:\.0+)?|\.0+|zero)"
-_RAW_ZERO_EXEC_RE = re.compile(
-    r"(?P<z1>(?<![0-9A-Za-z_.:])" + _ZERO_TOK + r"(?![0-9A-Za-z_.]))"
-    r"(?:"
-    r"\s*(?:%|(?:percent|pct)(?![A-Za-z_]))\s*(?:pass(?:ed|es|ing)?|ok|verif(?:y|ies|ied|ication)?|exec(?:uted)?|ran|run(?:ning)?|test(?:s|ed|ing)?|通过)"
-    r"|\s*(?:个|条|处|项|次|份|例)?\s*(?:tests?|cases?|specs?|suites?|checks?|assertions?|items?|endpoints?|passed|succeeded|verified|executed|ran|通过|成功|实跑|执行|运行|测试|用例|单测|断言)"
-    r")"
-    r"|(?:(?:tests?|cases?|specs?|suites?|checks?|assertions?|items?|endpoints?)(?:\s+(?:passed|succeeded|verified|executed|ran|were\s+run))?"
-    r"|passed|succeeded|verified|executed|ran|通过|成功|实跑|执行|运行|测试|用例|单测|断言|(?:pass|success|ok)\s+rate)"
-    r"\s*[:=：]?\s*(?P<z2>" + _ZERO_TOK + r")(?![0-9A-Za-z_.])",
-    re.IGNORECASE,
-)
 _HTML_TAG_LINE_RE = re.compile(r"^\s*<(?:!DOCTYPE\b|/?[A-Za-z][A-Za-z0-9-]*\b)", re.IGNORECASE)
 _RAW_ZERO_END = r"0(?!\d)(?!\.\d)"
 _RAW_MACHINE_POS_RE = re.compile("|".join([
@@ -1439,21 +1448,10 @@ _RAW_MACHINE_POS_RE = re.compile("|".join([
 ]), re.IGNORECASE)
 
 
-def _raw_zero_pass_count(line):
-    if _ZERO_FRAC_RE.search(line):
-        return True
-    for m in _RAW_ZERO_EXEC_RE.finditer(line):
-        pos = m.start("z1") if m.group("z1") is not None else m.start("z2")
-        if _EXIT_ZERO_BEFORE_RE.search(line[:pos]):
-            continue
-        return True
-    return False
-
-
 def _classify_line_for_evidence(line):
     """原始证据文件正文三态：断言头声明行走严格默认拒绝 _classify_line_for_verdict；
-    其余原始日志仅对 CSS、真实 HTML 开标签内属性、闭合业务状态做窄边界预清洗，直接复用唯一真源 LINE_NEG_RE
-    与 _raw_zero_pass_count 拦截全部否定/失败/零执行，HTML 标签行只判中性，
+    其余原始日志仅对 CSS（含布局属性 0 值）、真实 HTML 开标签内属性、闭合业务状态做窄边界预清洗，
+    直接复用唯一真源 LINE_NEG_RE 与 _zero_pass_count 拦截全部否定/失败/零执行，HTML 标签行只判中性，
     最后认机器正向凭据（退出码 0 / ok:true / 整词 PASS）或严格判法的 pass。"""
     raw = line
     plain = ANSI_RE.sub("", raw).lstrip("\ufeff")
@@ -1465,7 +1463,7 @@ def _classify_line_for_evidence(line):
     for pat, repl in _RAW_BENIGN_SUBS:
         cleaned = pat.sub(repl, cleaned)
     cleaned = _clean_line_for_verdict(cleaned)
-    if _raw_zero_pass_count(cleaned) or LINE_NEG_RE.search(cleaned):
+    if _zero_pass_count(cleaned) or LINE_NEG_RE.search(cleaned):
         return "fail"
     if _HTML_TAG_LINE_RE.match(plain):
         return "neutral"

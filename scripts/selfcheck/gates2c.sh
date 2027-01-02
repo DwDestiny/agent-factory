@@ -2255,6 +2255,9 @@ cat > "$FT25EEV/ui_hard-screenshot.log" <<'E'
 [123:123:0102/062812.199202:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type "unix" (failure)
 [123:123:0102/062812.199203:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.Get: object_path= /: UnknownMethod
 [123:123:0102/062812.199204:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.UPower.PowerProfiles: not available
+[123:123:0102/062812.199205:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/user/1001/bus: No such file or directory
+[123:123:0102/062812.199206:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.Get: object_path= /: unknown error type:
+[123:123:0102/062812.199207:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.UPower.PowerProfiles: ServiceUnknown: The name org.freedesktop.UPower was not provided by any .service files
 E
 t25_png "$FT25EEV/ui_hard-home.png"; t25_png "$FT25EEV/ui_hard-narrow-390.png"
 printf 'ACCOUNT=qa-orders@demo.example.invalid CREATED=ORD-1001 AMOUNT=12800 STATUS=pending\n' > "$FT25EEV/cli_exec-cli.log"
@@ -2317,7 +2320,12 @@ for err in '<html>未执行</html>' '<html><body>rc=1 FAIL</body></html>' '<div 
   has "$o" '"ok": false' && has "$o" 'ui_hard-dom.log' && [ "$v25c" -ne 0 ] && has "$o2" '完整测试核验：INCONCLUSIVE' && ! has "$o2" '完整测试核验：VERIFIED' && has "$o2" 'ui_hard-dom.log' && [ "$c25c" -ne 0 ] || t25_bad="$t25_bad [真错误:$err v=$v25c c=$c25c]"
 done
 # 同名多文件冲突全集：a-cli_exec rc=0 PASS 配 z-cli_exec 各种失败/未执行写法，全量 INCONCLUSIVE 且禁被 verdict 救回
-for fail_line in '跳过' 'cli_exec：跳过' '未运行' '没有运行' '尚未实跑' '0.0 tests were run' '0 passed' '0/10 passed' 'Ran 0 tests in 0.000s' 'no tests ran' 'No module named pytest' 'EXIT=1' 'PENDING' '2 pending' 'tests: pending' 'verdict: pending' '功能不生效' '无效' '未成功' '不成功' '不可用' '待跑' '没出来' '未保住'; do
+for fail_line in '跳过' 'cli_exec：跳过' '未运行' '没有运行' '尚未实跑' '0.0 tests were run' '0 passed' '0/10 passed' 'Ran 0 tests in 0.000s' 'no tests ran' 'No module named pytest' 'EXIT=1' 'PENDING' '2 pending' 'tests: pending' 'verdict: pending' '功能不生效' '无效' '未成功' '不成功' '不可用' '待跑' '没出来' '未保住' \
+  'PASS=0' 'pass: 0' '0 scenarios passed' '0 examples passed' '0 steps passed' \
+  '[123:123:0102/062812.199202:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/user/1001/bus: No such file or directory; 功能不生效' \
+  '[123:123:0102/062812.199202:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/user/1001/bus: No such file or directory; FAIL unrun rc=1' \
+  'CHROME_UNRUN_EXIT=0' 'CHROME_MOCKED_EXIT=0' 'CHROME_NOT_EXIT=0' 'FAKECHROME_EXIT=0' 'CHROMEUNRUN_EXIT=0' 'NOTCHROME_EXIT=0' \
+  'mock-chrome_exit=0' 'MOCK CHROME EXIT=0' 'mock chrome_exit=0' 'bypass-chrome_exit=0' 'ignore/rc=0' 'disable:chrome_exit=0' 'suppress.chrome_exit=0' 'bad chrome_exit=0' 'invalid chrome_exit=0'; do
   t25_reset
   printf '$ pay-test\nrc=0 PASS\n' > "$FT25EN/a-cli_exec.txt"
   printf '%s\n' "$fail_line" > "$FT25EN/z-cli_exec.txt"
@@ -2332,20 +2340,28 @@ import os, sys
 sys.path.insert(0, sys.argv[1] + "/scripts")
 import fulltest
 pos_v = [
-    "CHROME_EXIT=0", "CLI_EXIT=0", "APP_RC=0", "CHROME_HEADLESS_EXIT=0", "MY_APP_RC=0",
+    "CHROME_EXIT=0", "CLI_EXIT=0", "APP_RC=0", "CHROME_HEADLESS_EXIT=0", "UNITTEST_EXIT=0", "PYTEST_RC=0",
     "不伪造 PASS", "无伪造 PASS",
     "missing: [] PASS", "goals_missing: [] ok", "missing_peers: null PASS",
     "空/加载/出错/边界态 PASS", "空态/加载/出错/边界/窄屏 ... PASS",
     "--no-sandbox --no-zygote --no-first-run --no-default-browser-check --no-gpu-sandbox --no-shm-usage --no-buffer --no-keepalive --no-cov --no-summary PASS",
 ]
 pos_e = [
-    "CHROME_EXIT=0", "CLI_EXIT=0", "APP_RC=0", "CHROME_HEADLESS_EXIT=0", "MY_APP_RC=0",
+    "CHROME_EXIT=0", "CLI_EXIT=0", "APP_RC=0", "CHROME_HEADLESS_EXIT=0", "UNITTEST_EXIT=0", "PYTEST_RC=0",
     "<!-- CHROME_EXIT=0 -->",
     "空态/加载/出错/边界/窄屏 ... PASS", "[PASS] ... 待发货",
 ]
 neg = [
     "mocked_exit=0", "fake_exit=0", "not_exit=0", "unrun_rc=0", "CHROME_EXIT=1",
     "chrome_fake_exit=0", "fake_chrome_exit=0",
+    "PASS=0", "pass: 0", "0 scenarios passed", "0 examples passed", "0 steps passed",
+    "CHROME_UNRUN_EXIT=0", "CHROME_MOCKED_EXIT=0", "CHROME_NOT_EXIT=0",
+    "FAKECHROME_EXIT=0", "CHROMEUNRUN_EXIT=0", "NOTCHROME_EXIT=0",
+    "mock-chrome_exit=0", "MOCK CHROME EXIT=0", "mock chrome_exit=0",
+    "bypass-chrome_exit=0", "ignore/rc=0", "disable:chrome_exit=0",
+    "suppress.chrome_exit=0", "bad chrome_exit=0", "invalid chrome_exit=0",
+    "[123:123:0102/062812.199202:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/user/1001/bus: No such file or directory; 功能不生效",
+    "[123:123:0102/062812.199202:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/user/1001/bus: No such file or directory; FAIL unrun rc=1",
     "not [PASS]", "并非 EXIT=0", "不是 PASS", "PASS without running", "never ran, PASS",
     '功能不生效 [PASS]', '无效 [PASS]', '未成功 [PASS]', '不成功 [PASS]',
     '不可用 [PASS]', '待跑 [PASS]', '没出来 [PASS]', '未保住 [PASS]',
@@ -2365,11 +2381,18 @@ for i, s in enumerate(neg):
         bad.append("evidence:" + s)
     if fulltest._classify_line_for_evidence(s) != "fail":
         bad.append("evidence_not_fail:" + s)
-if fulltest._raw_zero_pass_count("margin: 0; border: 0"):
-    bad.append("raw_zero_css")
-for z in ("0 passed", "0/10 passed", "0.0 tests were run", "Ran 0 tests"):
-    if not fulltest._raw_zero_pass_count(z):
-        bad.append("raw_zero_miss:" + z)
+if fulltest._classify_line_for_evidence("body { margin: 0; border: 0; }") != "neutral":
+    bad.append("css_zero_not_neutral")
+for dbus_ok in (
+    '[123:123:0102/062812.199202:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type "unix" (failure)',
+    '[123:123:0102/062812.199202:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/user/1001/bus: No such file or directory',
+    '[123:123:0102/062812.199203:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.Get: object_path= /: UnknownMethod',
+    '[123:123:0102/062812.199204:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.UPower.PowerProfiles: not available',
+    '[123:123:0102/062812.199205:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.Get: object_path= /: unknown error type:',
+    '[123:123:0102/062812.199206:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.UPower.PowerProfiles: ServiceUnknown: The name org.freedesktop.UPower was not provided by any .service files',
+):
+    if fulltest._classify_line_for_evidence(dbus_ok) != "neutral":
+        bad.append("dbus_not_neutral:" + dbus_ok)
 for html_neutral in (
     '<div class="error-banner" id="banner" aria-live="polite">订单查询</div>',
     '<button disabled>提交</button>',
@@ -2382,4 +2405,4 @@ if bad:
 PY25E2
 [ -z "$t25_bad" ]; r=$?
 [ $r = 0 ] || { echo "--25e bad=$t25_bad--"; printf '%s\n' "$o" "$o2"; }
-ok "v018 证据分层修问题：真实工人 ui_hard/cli_exec/restart_persist 正例（CSS margin/border 0、var(--color-error)、display:none、真实 HTML 标签内属性、待发货、不伪造、--no-sandbox、CHROME_EXIT=0/CHROME_HEADLESS_EXIT=0/MY_APP_RC=0、六态词、Chromium D-Bus 沙箱噪音、STATUS=pending、无持久化存储）端到端 VERIFIED；纯中性 D-Bus/HTML/业务 stdout 不能伪证通过；HTML/Chromium 真错误与同名冲突（含功能不生效/无效/未成功/不成功/不可用/待跑/没出来/未保住、data-status/name/id/class 不在标签内等）全拦并禁被 verdict 救回；前缀退出码 mocked/fake/not/unrun_rc、chrome_fake/fake_chrome、CHROME_EXIT=1 与不带运动作否定在 line_proves_pass/evidence_file_proves 均判 False" $r
+ok "v018 证据分层修问题：真实工人 ui_hard/cli_exec/restart_persist 正例（CSS margin/border 0、var(--color-error)、display:none、真实 HTML 标签内属性、待发货、不伪造、--no-sandbox、CHROME_EXIT=0/CHROME_HEADLESS_EXIT=0/CLI_EXIT=0/APP_RC=0/UNITTEST_EXIT=0/PYTEST_RC=0、六态词、Chromium D-Bus 沙箱噪音含 unknown error type/ServiceUnknown、STATUS=pending、无持久化存储）端到端 VERIFIED；纯中性 D-Bus/HTML/业务 stdout 不能伪证通过；HTML/Chromium 真错误与同名冲突（含功能不生效/无效/未成功/不成功/不可用/待跑/没出来/未保住、data-status/name/id/class 不在标签内等）全拦并禁被 verdict 救回；F1 零通过计数（PASS=0/pass: 0/0 scenarios|examples|steps passed）、F2 拼接 D-Bus 行、F3 非白名单前缀退出码（CHROME_UNRUN/MOCKED/NOT、FAKECHROME、CHROMEUNRUN、NOTCHROME）与验收 F1 假修饰词变体（mock-chrome_exit=0/MOCK CHROME EXIT=0/mock chrome_exit=0/bypass-chrome_exit=0/ignore/rc=0/disable:chrome_exit=0/suppress.chrome_exit=0/bad chrome_exit=0/invalid chrome_exit=0）在 line_proves_pass/evidence_file_proves 均判 False，同名冲突与端到端 check 降 INCONCLUSIVE" $r

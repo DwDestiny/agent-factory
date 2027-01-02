@@ -39,7 +39,7 @@
 - `restart_persist`：重启或重新进入后数据、配置和状态仍在，留前后对照证据。
 断言可以写对应证据文件（文件名带 `ui_hard`/`e2e_flow`/`cli_exec`/`restart_persist` 或断言名），也可以在 verdict 里逐类写明“过/已实跑 + 结果”。两类都没有就算漏验。
 - 文件名带 `ui_hard`/`e2e_flow`/`cli_exec`/`restart_persist`（或必走断言名）的文本证据按同名全量 fail-closed 机核，只放正向通过记录；验证非法输入、非 0 退出码等负向用例（归「好用」维）与浏览器诊断 `stderr` 请另存非断言前缀文件（如 `neg-cases.log`、`chrome-stderr.log`），或包装断言后只输出 `[PASS] ... EXIT=0`。
-- 断言头声明的 verdict 行仍按严格默认拒绝核验；原始证据正文只剥 CSS/HTML 等无害噪音，显式失败、未执行、零通过记录仍逐行拦截（同名多份全量 fail-closed，无法用 verdict 救回）。
+- 断言头声明的 verdict 行仍按严格默认拒绝核验；原始证据正文仅做闭合白名单窄清洗（CSS 布局/排版属性 0 值、真实 HTML 开标签内属性等），直接复用同一套否定与零通过判定；Chromium D-Bus 固定噪音按闭合全行放行；工具前缀退出码 0 只认闭合安全工具白名单（如 CHROME_EXIT=0/CLI_EXIT=0/APP_RC=0/UNITTEST_EXIT=0/PYTEST_RC=0），显式失败、未执行、零通过记录仍逐行拦截（同名多份全量 fail-closed，无法用 verdict 救回）。
 
 ## 四维必验清单（每维一行，必须明确写“过”或“不过”，并附简要证据/说明）
 - 能通：过/不过 + 简要证据（主流程从头到尾走通，入口和关键操作都能到）
