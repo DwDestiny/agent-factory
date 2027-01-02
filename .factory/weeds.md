@@ -1056,3 +1056,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - 第 62 次台账口径偏差（提交数 8 非 6、矛盾措辞与 `b5d09589` 归属）已于本条目上方当场更正。
    - `assets/ux-standard/README.md:35` CLI 模式 `--trace` 口径已在 `v019-w1-ux-help-adopt` 修好待随 Wave 1 合批。
    - 剩余 3 处地图轻项（`fulltest.md:11` 分层判法、`prose-gates.md:80/91/92/104` 边界与 `GIT_CONFIG*`、`ui-gate.md:17` 与 `factory-ux.md` 口径）及 `common.sh` 估时校准、`split-factory`/`verify-factory` 规则补充，全部排入 `0.19` Wave 2 一次性收口。
+
+## 第六十四次巡园 2027-01-02（garden-sweep-0102-1537，pi-rp，只读）
+
+窗口自 `2027-01-02 13:59:07` 至 `15:37`，覆盖 `beta` 落入 PR `#282` 的 5 提交（`52c58a8e`/`e1416dfc`/`650ac298`/`26fdf1e2`/`8006cdca`）；读完窗口内 11 份 `stdout.txt` 与 `prod-evidence.txt`；3 件 9 行过程打分 7 过 2 不过（`v017-garden-briefcheck-maps`、`v015b2-garden-hardening` 全过；`v019-w2-weeds-waterline-验收` 未跑 `ctl setup/check` 却手写体检 0，要求/规矩 2 项不过，`fac swept` 入账）。
+
+1. **新提 `新128` 与核实说明**：
+   - **`新128`（自检用例把 `common.sh` 分片表估时写死，校准估时必红；与 `新97` 联动，拦法失效）**：`scripts/selfcheck/projloop.sh:1173` 的 `n97r2` 断言写死 `343 秒`（`gates2a 117 + gates2b 226`），导致 `v019-w2-maps-and-timing` 将 `gates2b` 估时校准为 `320` 后审查阻断、验收 `NOT_VERIFIED`；待 Batch 2 合入 `brief-buckets` 后连同 `projloop.sh` 现算求和一并收口。
+   - **已核实两项非异常说明**：`stop-ci-cancel`（`650ac298`）的离线条件已在合批前实测 `fac hold --done ... 做到` 解除，真实 GitHub 取消 run 条件经 `fac hold --done ... 没做到 转去发版前` 正式转入 `release-0.19.tsv`（PR `#282` 已落记录），无绕闸；`v019-w2-weeds-waterline-ci` `rc=3 ENV` 为合批前主动 `fac stop --drop` 停冗余单件 CI 撞上 `ci_stuck_closing()` 抢跑（已在途由 `v019-w2-adopt-help-and-prose-blocker` 根治）。
+2. **`新21` 新增两处地图补齐（随 Wave 2 收口）**：
+   - `verify-factory/features/dispatch-room.md` 补 `650ac298`（`stop_job.py` `cleanup_remote_ci` / `remote_ci`）。
+   - `verify-factory/features/fulltest.md` 补 `.factory/weeds.md` + `.factory/versions.md` 水位线直推豁免（`v019-w2-weeds-waterline`）及 `line_proves_pass` / `_classify_line_for_evidence` 分层口径；同时保持 `split-factory/SKILL.md` 严格 `< 4,000 B`。
