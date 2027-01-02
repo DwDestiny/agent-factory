@@ -2219,3 +2219,151 @@ has "$o2" '完整测试核验：NOT_VERIFIED' && [ "$t14_c" -ne 0 ]; t14_d=$?
 [ "$t14_py" = 0 ] && [ "$t14_b" = 0 ] && [ "$t14_d" = 0 ]; r=$?
 [ $r = 0 ] || { echo "--T14 py=$t14_py a=$t14_a b=$t14_b c=$t14_c d=$t14_d--"; printf '%s\n' "$o" "$o2"; }
 ok "v018 T14 fulltest check --cli-mode：有界面项目（FAC_UI=yes）显式 --require-ux --cli-mode 按 3 维 CLI 口径核验 ux-review.json 判 VERIFIED（91/100）；不带 --cli-mode 仍按 6 维界面口径降 NOT_VERIFIED" $r
+
+# 25e v018 修问题回归：verdict 严格判法与原始证据分层判法（真实工人正例 + 纯中性/HTML真错误/同名冲突/前缀退出码对抗）
+FT25E="$T/ft-25e"; FT25EEV="$T/ft-25e-ev"; FT25EN="$T/ft-25e-neg"; mkdir -p "$FT25E/.factory" "$FT25EEV" "$FT25EN"
+git -C "$FT25E" init -q
+printf '_tmp/\n.factory/\n' > "$FT25E/.gitignore"; echo x > "$FT25E/a"
+printf 'FAC_UI=no\n' > "$FT25E/.factory/config"
+git -C "$FT25E" add -A; git -C "$FT25E" -c user.name=x -c user.email=x@example.invalid commit -qm init
+printf '{"schema":1,"tier":"L1","maps":[],"assertions":[{"ui_hard":"home"},{"e2e_flow":"flow"},{"cli_exec":"cli"},{"restart_persist":"restart"}]}\n' > "$T/ft-mw-25e.json"
+printf '{"schema":1,"tier":"L1","maps":[],"assertions":[{"cli_exec":"pay-test"}]}\n' > "$T/ft-mw-25e-cli.json"
+t25_png() { python3 -c 'import sys; open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)' "$1"; }
+t25_vd() { { printf 'VERIFIED\n轮次：tok-25e\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n跳过的地图行：无\n'; [ -z "$1" ] || printf '%s\n' "$1"; } > "$2/verdict"; }
+t25_reset() { rm -rf "$FT25EN"; mkdir -p "$FT25EN"; }
+cat > "$FT25EEV/ui_hard-dom.log" <<'E'
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<style>.card { margin: 0; display: none; border: 0; color: var(--color-error); } :root { --color-error: #dc2626; }</style>
+</head>
+<body class="ok">
+<div class="error-banner" id="banner" aria-live="polite">订单查询</div>
+<button disabled>提交</button>
+<form><input name="order" placeholder="订单号"><select name="status"><option>待发货</option></select></form>
+<table><tr><td>待发货</td></tr></table>
+<script>window.__TOKEN__ = {"csrfToken":"eyJabcERROR123unrun"};</script>
+<!-- 真实执行，不伪造 -->
+<pre>--no-sandbox</pre>
+<!-- CHROME_EXIT=0 -->
+[PASS] ui_hard 首页 待发货
+空态/加载/出错/边界/窄屏 ... PASS
+</body>
+</html>
+E
+cat > "$FT25EEV/ui_hard-screenshot.log" <<'E'
+[123:123:0102/062812.199202:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Could not parse server address: Unknown address type "unix" (failure)
+[123:123:0102/062812.199203:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.Get: object_path= /: UnknownMethod
+[123:123:0102/062812.199204:ERROR:dbus/object_proxy.cc:573] Failed to call method: org.freedesktop.UPower.PowerProfiles: not available
+E
+t25_png "$FT25EEV/ui_hard-home.png"; t25_png "$FT25EEV/ui_hard-narrow-390.png"
+printf 'ACCOUNT=qa-orders@demo.example.invalid CREATED=ORD-1001 AMOUNT=12800 STATUS=pending\n' > "$FT25EEV/cli_exec-cli.log"
+printf 'Ran 3 tests in 0.001s\n\nOK\n' > "$FT25EEV/cli_exec-unittest.log"
+printf '3 passed in 0.02s\n' > "$FT25EEV/cli_exec-pytest.log"
+printf 'EXIT=2\nERROR: invalid order status rejected\n' > "$FT25EEV/neg-cases.log"
+printf '重启前 STATUS=pending ACCOUNT=qa-orders@demo.example.invalid\n浏览器无持久化存储：刷新后从台账恢复\n重启后数据仍在 STATUS=pending\nEXIT=0\n' > "$FT25EEV/restart_persist.log"
+t25_vd 'e2e_flow：过，CHROME_EXIT=0，空/加载/出错/边界态' "$FT25EEV"
+t25_bad=""
+o="$(python3 "$FTMW" --root "$FT25E" verify-must-walk "$FT25EEV" --must-walk "$T/ft-mw-25e.json" --json 2>&1)"; v25a=$?
+o2="$(ftfx "$FT25E" check "$FT25EEV" --round tok-25e --must-walk "$T/ft-mw-25e.json" 2>&1)"; c25a=$?
+has "$o" '"ok": true' && [ "$v25a" = 0 ] && has "$o2" '完整测试核验：VERIFIED' && [ "$c25a" = 0 ] || t25_bad="$t25_bad [真实工人正例 v=$v25a c=$c25a]"
+# 真实工人正例逐文件证明（不是靠 verdict 顶过）：DOM/测试日志/重启日志/真 PNG 都要自己证通过，D-Bus 日志中性不毒死同组
+python3 - "$H" "$FT25EEV" <<'PY25EP' || t25_bad="$t25_bad [正例文件证明]"
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+ev = sys.argv[2]
+for fn in ("ui_hard-dom.log", "ui_hard-home.png", "ui_hard-narrow-390.png", "cli_exec-unittest.log", "cli_exec-pytest.log", "restart_persist.log"):
+    assert fulltest.evidence_file_proves(os.path.join(ev, fn)), fn
+assert not fulltest._evidence_file_has_explicit_fail(os.path.join(ev, "ui_hard-screenshot.log"))
+assert fulltest.assertion_evidence_file(fulltest.evidence_files(ev), "ui_hard", "home"), "ui_hard 同组应认真实证据"
+assert fulltest.assertion_evidence_file(fulltest.evidence_files(ev), "cli_exec", "cli"), "cli_exec 同组应认真实证据"
+PY25EP
+# 纯中性原始产物不可单独伪造通过：D-Bus 日志 / 纯 HTML OK+PASS / 无通过信号业务 stdout
+for neutral in dbus html stdout; do
+  t25_reset
+  case "$neutral" in
+    dbus) cp "$FT25EEV/ui_hard-screenshot.log" "$FT25EN/ui_hard-screenshot.log" ;;
+    html) printf '<html><body><button>OK</button><td>PASS</td></body></html>\n' > "$FT25EN/ui_hard-dom.log" ;;
+    stdout) printf 'ACCOUNT=qa-orders@demo.example.invalid CREATED=ORD-1001 AMOUNT=12800 STATUS=pending\n' > "$FT25EN/cli_exec-cli.log" ;;
+  esac
+  t25_vd '' "$FT25EN"
+  o="$(python3 "$FTMW" --root "$FT25E" verify-must-walk "$FT25EN" --must-walk "$T/ft-mw-25e.json" --json 2>&1)"; v25b=$?
+  o2="$(ftfx "$FT25E" check "$FT25EN" --round tok-25e --must-walk "$T/ft-mw-25e.json" 2>&1)"; c25b=$?
+  has "$o" '"ok": false' && [ "$v25b" -ne 0 ] && has "$o2" '完整测试核验：INCONCLUSIVE' && ! has "$o2" '完整测试核验：VERIFIED' && [ "$c25b" -ne 0 ] || t25_bad="$t25_bad [纯中性:$neutral v=$v25b c=$c25b]"
+done
+python3 - "$H" "$T" <<'PY25EN' || t25_bad="$t25_bad [纯中性文件直判]"
+import os, sys, tempfile
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+lines = {
+    "dbus": "[123:123:0102/062812.199202:ERROR:dbus/bus.cc:405] Failed to connect to the bus: x\n",
+    "html": "<html><body><button>OK</button><td>PASS</td></body></html>\n",
+    "stdout": "ACCOUNT=qa-orders@demo.example.invalid CREATED=ORD-1001 AMOUNT=12800 STATUS=pending\n",
+}
+for k, body in lines.items():
+    p = os.path.join(sys.argv[2], "pure-" + k + ".txt")
+    open(p, "w", encoding="utf-8").write(body)
+    assert not fulltest.evidence_file_proves(p), k
+PY25EN
+# HTML / Chromium 真错误不可绕过：毒死同组 PNG/PASS，且禁被 verdict 救回
+for err in '<html>未执行</html>' '<html><body>rc=1 FAIL</body></html>' '<div class="ok">ERROR: 500 Internal Server Error</div>' '[340:340:0102/062812.199202:ERROR:headless_shell.cc:123] net::ERR_CONNECTION_REFUSED'; do
+  t25_reset
+  t25_png "$FT25EN/ui_hard-home.png"
+  printf '%s\n[PASS] ui_hard 首页\n' "$err" > "$FT25EN/ui_hard-dom.log"
+  t25_vd 'ui_hard：过，home 已通过' "$FT25EN"
+  o="$(python3 "$FTMW" --root "$FT25E" verify-must-walk "$FT25EN" --must-walk "$T/ft-mw-25e.json" --json 2>&1)"; v25c=$?
+  o2="$(ftfx "$FT25E" check "$FT25EN" --round tok-25e --must-walk "$T/ft-mw-25e.json" 2>&1)"; c25c=$?
+  has "$o" '"ok": false' && has "$o" 'ui_hard-dom.log' && [ "$v25c" -ne 0 ] && has "$o2" '完整测试核验：INCONCLUSIVE' && ! has "$o2" '完整测试核验：VERIFIED' && has "$o2" 'ui_hard-dom.log' && [ "$c25c" -ne 0 ] || t25_bad="$t25_bad [真错误:$err v=$v25c c=$c25c]"
+done
+# 同名多文件冲突全集：a-cli_exec rc=0 PASS 配 z-cli_exec 各种失败/未执行写法，全量 INCONCLUSIVE 且禁被 verdict 救回
+for fail_line in '跳过' 'cli_exec：跳过' '未运行' '没有运行' '尚未实跑' '0.0 tests were run' '0 passed' '0/10 passed' 'Ran 0 tests in 0.000s' 'no tests ran' 'No module named pytest' 'EXIT=1' 'PENDING' '2 pending'; do
+  t25_reset
+  printf '$ pay-test\nrc=0 PASS\n' > "$FT25EN/a-cli_exec.txt"
+  printf '%s\n' "$fail_line" > "$FT25EN/z-cli_exec.txt"
+  t25_vd 'cli_exec：过（verdict 不能救回冲突证据）' "$FT25EN"
+  o="$(python3 "$FTMW" --root "$FT25E" verify-must-walk "$FT25EN" --must-walk "$T/ft-mw-25e-cli.json" --json 2>&1)"; v25d=$?
+  o2="$(ftfx "$FT25E" check "$FT25EN" --round tok-25e --must-walk "$T/ft-mw-25e-cli.json" 2>&1)"; c25d=$?
+  has "$o" '"ok": false' && has "$o" 'z-cli_exec.txt' && [ "$v25d" -ne 0 ] && has "$o2" '完整测试核验：INCONCLUSIVE' && ! has "$o2" '完整测试核验：VERIFIED' && has "$o2" 'z-cli_exec.txt' && [ "$c25d" -ne 0 ] || t25_bad="$t25_bad [冲突:$fail_line v=$v25d c=$c25d]"
+done
+# 前缀退出码、行内否定与第一阶段小修正的对称性
+python3 - "$H" "$T" <<'PY25E2' || t25_bad="$t25_bad [前缀/行内否定/第一阶段]"
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import fulltest
+pos_v = [
+    "CHROME_EXIT=0", "CLI_EXIT=0", "APP_RC=0",
+    "不伪造 PASS", "无伪造 PASS",
+    "missing: [] PASS", "goals_missing: [] ok", "missing_peers: null PASS",
+    "空/加载/出错/边界态 PASS", "空态/加载/出错/边界/窄屏 ... PASS",
+    "--no-sandbox --no-zygote --no-first-run --no-default-browser-check --no-gpu-sandbox --no-shm-usage --no-buffer --no-keepalive --no-cov --no-summary PASS",
+]
+pos_e = [
+    "CHROME_EXIT=0", "CLI_EXIT=0", "APP_RC=0",
+    "<!-- CHROME_EXIT=0 -->",
+    "空态/加载/出错/边界/窄屏 ... PASS", "[PASS] ... 待发货",
+]
+neg = [
+    "mocked_exit=0", "fake_exit=0", "not_exit=0", "unrun_rc=0", "CHROME_EXIT=1",
+    "not [PASS]", "并非 EXIT=0", "不是 PASS", "PASS without running", "never ran, PASS",
+]
+neg_v = ["伪造 PASS", "并非不伪造 PASS", "missing: [1] PASS", "页面出错 PASS", "空态出错 PASS"]
+bad = [s for s in pos_v if not fulltest.line_proves_pass(s)]
+if fulltest._classify_line_for_evidence("<!-- 真实执行，不伪造 -->") != "neutral":
+    bad.append("comment_not_neutral")
+bad += [s for s in pos_e if not fulltest._classify_line_for_evidence(s) == "pass"]
+bad += [s for s in neg if fulltest.line_proves_pass(s)]
+bad += [s for s in neg_v if fulltest.line_proves_pass(s)]
+for i, s in enumerate(neg):
+    p = os.path.join(sys.argv[2], "neg-%d.txt" % i)
+    open(p, "w", encoding="utf-8").write(s + "\n")
+    if fulltest.evidence_file_proves(p):
+        bad.append("evidence:" + s)
+    if fulltest._classify_line_for_evidence(s) != "fail":
+        bad.append("evidence_not_fail:" + s)
+if bad:
+    raise SystemExit("25e 判错：%r" % bad)
+PY25E2
+[ -z "$t25_bad" ]; r=$?
+[ $r = 0 ] || { echo "--25e bad=$t25_bad--"; printf '%s\n' "$o" "$o2"; }
+ok "v018 证据分层修问题：真实工人 ui_hard/cli_exec/restart_persist 正例（CSS margin/border 0、var(--color-error)、display:none、HTML 属性/表单开标签、待发货、不伪造、--no-sandbox、CHROME_EXIT=0、六态词、Chromium D-Bus 沙箱噪音、STATUS=pending、无持久化存储）端到端 VERIFIED；纯中性 D-Bus/HTML/业务 stdout 不能伪证通过；HTML/Chromium 真错误与同名冲突 14 种写法全拦并禁被 verdict 救回；前缀退出码 mocked/fake/not/unrun_rc、CHROME_EXIT=1 与不带运动作否定在 line_proves_pass/evidence_file_proves 均判 False" $r
