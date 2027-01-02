@@ -4231,8 +4231,12 @@ def conclude(root, st, thing, step_mode):
             root=root, st=st, thing=thing, plan=plan, max_rounds=max_rounds,
             rounds=max(0, rounds[thing] - 1), last_fail_sig=prev_sig, fail_sig=cur_sig,
             brief_text=read_text(brief_path), files=plan.get("files"), audit=True)
-        if cur_sig:
-            st.setdefault("last_fail_sig", {})[thing] = cur_sig
+    # 真实失败轮次一律落盘：只要算出失败指纹，无论 max_rounds=0、自动返工被护栏拦下还是非自动返工路径，
+    # 都同步记 last_fail_sig 与累计历史 fail_sig_history（两者正交），保证主控手动重派后的下一轮能读到累计历史
+    if cur_sig:
+        st.setdefault("last_fail_sig", {})[thing] = cur_sig
+        pump_rework.record_fail_sig(st, thing, cur_sig)
+        save_state(root, st)
     if auto_ok:
         st.setdefault("auto_rework", {})[thing] = {"hash": brief_hash(text), "round": rounds[thing], "sig": cur_sig, "max_rounds": max_rounds}
         enqueue(root, thing, text)

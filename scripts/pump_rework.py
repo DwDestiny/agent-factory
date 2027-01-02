@@ -1303,20 +1303,24 @@ def decide(root, st, thing, rw, author_text, ctx):
     this = ["第 {} 轮 {}：{}".format(n, r, x) for r in sorted(rw["parts"]) for x in rw["parts"][r].get("problems") or []]
     max_rounds = auto_rework_rounds(config_auto_rework_raw(root))
     problems = [x for r in sorted(rw["parts"]) for x in rw["parts"][r].get("problems") or []]
+    cur_sig = fail_signature(findings=problems)
     ok_auto, why_auto = check_auto_rework(root=root, st=st, thing=thing, max_rounds=max_rounds,
                                           rounds=n - 1, findings=problems, problems=[],
                                           last_fail_sig=stored_last_fail_sig(st, thing),
-                                          fail_sig=fail_signature(findings=problems),
+                                          fail_sig=cur_sig,
                                           brief_text=author_text, audit=True)
+    # 与 conclude() 对齐：不论 ok_auto 真假，只要算出失败指纹就同步落 last_fail_sig 与累计历史，
+    # 绝不因当轮被护栏拦下而丢失累计次数（主控手动重派后的下一轮仍能读到）
+    if cur_sig:
+        st.setdefault("last_fail_sig", {})[thing] = cur_sig
+        record_fail_sig(st, thing, cur_sig)
     if not ok_auto:
         rws.pop(thing, None)
         st["rework_hist"].pop(thing, None)
+        ctx["save"](root, st)
         ctx["emit"](root, st, "要返工", "【主控技术决策·不甩给用户】{} 自动返工已停止：{}。请主控 AI 对照历轮报告查清任务书前提/方案/拆分是否错了，定技术方案或拆分，禁止原样重派，也不要拿技术报错烦用户。历轮问题：{}".format(
             thing, why_auto, "；".join(hist + this)[-1500:]), job=thing, level="notify", step_mode=ctx["step_mode"])
         return
-    cur_sig = fail_signature(findings=problems)
-    st.setdefault("last_fail_sig", {})[thing] = cur_sig
-    record_fail_sig(st, thing, cur_sig)
     engine = st.get("author_engine", {}).get(thing, "") or ""
     text = gen_rework(thing, n, rw["parts"], author_text, engine, hist)
     fd = os.path.join(root, "_tmp", "factory", thing)
