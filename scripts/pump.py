@@ -3812,7 +3812,25 @@ def ensure_plan(root, st, thing):
     return plan
 
 
-PROBLEM_RE = re.compile(r"问题|没过|未过|不对|应该|建议|缺|错了|失败|不通过")
+PROBLEM_RE = re.compile(r"问题|没过|未过|不对|应该|建议|缺|错了|失败|不通过|阻断|失效|越界|应改", re.I)
+PROBLEM_SEVERITY_RE = re.compile(
+    r"^\s*(?:[-*+]\s+|\d+[.)、]\s*)?(?:[\[【]\s*(?:阻断|严重|中危|blocker|critical|high|major|medium|高|中)\s*[\]】])",
+    re.I,
+)
+_PROSE_NEG_RE = re.compile(
+    r"(?:非|无|零|不|没有|没|未|未见|0\s*个?)(?:任何|新增|明显|发现|存在|出现|见到|看到|见)*\s*$"
+)
+
+
+def _prose_line_is_problem(s):
+    """散文报告里的一行算不算问题：显式严重度标签前缀直接算；关键词命中排除“无阻断/0 阻断/未见失效/无新增问题”这类否定说法。"""
+    if PROBLEM_SEVERITY_RE.match(s):
+        return True
+    for m in PROBLEM_RE.finditer(s):
+        prefix = s[max(0, m.start() - 12):m.start()]
+        if not _PROSE_NEG_RE.search(prefix):
+            return True
+    return False
 
 
 def prose_problems(out, limit=20):
@@ -3825,7 +3843,7 @@ def prose_problems(out, limit=20):
             continue
         if fence or not s or s.startswith(("结论", "轮次", "体检", ">")):
             continue
-        if PROBLEM_RE.search(s) and s not in rows:
+        if _prose_line_is_problem(s) and s not in rows:
             rows.append(s[:200])
         if len(rows) >= limit:
             break
@@ -6304,6 +6322,8 @@ def ci_stuck_closing(root, st, job, info, children):
     补写 rc（进程没了 3、超时 124）和一份 ENV 结果表（source=factory，说明“CI 轮运行中异常中断/超时未收工”），交给 finalize_ci 照“没跑成”
     自动重跑/收口，不再无限挂在 inflight。还在跑、没超时的不碰；out-ci 已经写出结论的也不碰（那是正收到一半）。
     超时的先按进程号+启动时间确认是这一支，再尽力停掉整组。返回这次补写的原因（空串是没补）。"""
+    if _ci_stop_mark(root, job, info):
+        return ""   # 用户 fac stop --drop/人工停掉的：绝不再补写假 ENV，交给 finalize_ci 按 DROPPED/BLOCKED 收口
     out = os.path.join(root, "_tmp", "factory", job, "out-ci")
     if os.path.isfile(os.path.join(out, "rc")):
         return ""
