@@ -2,6 +2,15 @@
 
 版本号：`x.y.z` 是正式版，`x.y.z-beta.n` 是测试版。测试版用满 3 天没问题，才转正式版。修 bug 的直接发正式版。
 
+## 0.18.0 · 2027-01-02
+
+> 正式版（用户批准提前转，原话「同意，至于版本你自己排，不要停，一直去，只要有需求，只要有现在咱俩已经定好的需求还没做，你就一直排版发版就行了。」，跳过 3 天测试观察期）：落地三环节同标全维度体验标准与对抗评分硬闸体系（`/factory-ux`、`fac ui ux`）、根治 Issue #269 两阶段默认拒绝防线、落地巡园结构性硬闸与四路发版前体验 T01–T15 全量收口，并同步第 62 次巡园功能地图。
+
+- **三环节同标全维度体验标准与对抗评分硬闸体系（提交 `7a51c2dd`、`0bfc8dfa`、`c11867d8`、`605e3321`、`e8905482`、`37037ece`、`e08d64f5`）**：新建 `assets/ux-standard/` 单一真源（六维 100 分制、V1–V10 一票否决、Q1–Q10 必答与通用反 AI 味清单）、`/factory-ux` 命令（`assets/commands/factory-ux.md`）与纯标准库评分核验内核 `scripts/ui/ux.py`（主桶/`plan` 桶/`trial` 桶 0 增长，第 43 片独立自检 `scripts/selfcheck/ux_gate.sh`）；贯穿**环节 1** 设计前置目标追踪契约（`goal-trace.json`）与 `fac ui gate freeze` 强闸 → **环节 2** `scripts/flow.py` 前端派工体验硬闸与审查/验收 `goal_trace_summary` 注入 → **环节 3** `scripts/fulltest.py` 成品体验对抗硬闸、`waterline_active` 自动水位线、`fulltest.tsv` 12 列 `ux_score` 与纯命令行仓 `--cli-mode` 精简模式；补齐 `fac adopt` 只读体验审计及 `fac report`/`fac board` 体验分展示。
+- **根治 Issue `#269` 两阶段默认拒绝防线（PR `#276`，提交 `e08d64f5`，`Closes #269`）**：将 `scripts/fulltest.py` 的 `line_proves_pass` 升级为两阶段默认拒绝架构（第一阶段剥离闭合双否定/零错/技术良性短语并用中性字防粘连，第二阶段默认拒绝任意剩余中英文否定词素、`un*` 否定前缀、空/假执行与非退出码数值零），同步补齐平铺括号校验、双阶段零宽字符防绕过与 `scripts/selfcheck/gates2c.sh` 独立证据隔离（`新123`）。
+- **结构性园丁硬闸与 CI/表单/返工治理（提交 `1734a32a`、`f215b212`、`08eb15da`、`742c8e86`）**：`.factory/brief-check.sh` 落地 `新118` 词法换层、`新97` 多节自检估时求和硬拦、`新117` 符号/默认值核对与 `ux.py` 子命令实证硬拦；校准 `scripts/selfcheck/common.sh` `wakehook` 估时；`scripts/ci_kit.py` 联动校验 `CI_WAIT_S` 与 workflow `timeout-minutes`；`.factory/evidence.sh` 清理非活目录口径与退出码明细（`新122`）；`scripts/forms.py` 拒记 `/dev/null` 并新增 `form resolve` finding 去向核销（`新124`）；`scripts/pump_rework.py` 落地返工提交数闸（`新125`）；修复 `scripts/selfcheck/codegraph.sh` 锁抖动。
+- **四路发版前体验 `T01`–`T15` 全量收口与第 62 次巡园功能地图同步（PR `#277` `9fa75182`/`be223ffb`、PR `#278` `99ddc240`、PR `#279` `a740c98c`/`b5d09589`）**：`init-trace` 拒静默覆盖并增 `--force`、`.factory/design` 与 `_tmp/evidence` 软链目录逃逸全链路 fail-closed、占位 `goal-trace.json` 与 0 字节令牌/样板禁冻结、`"v": true` 严格判 `int`、严重度补「低」别名、`flow.py` 环境变量优先/头部限定无界面声明/宽地盘 fail-closed、`report.py` 异常模块不拉低均分与 Markdown HTML 转义、`pump_rework.py` 零提交返工一律拦截、`ciwait` 优先级 `FAC_CI_MIN > FAC_CI_WAIT_S > FAC_CI_WAIT > 30`、`fulltest.py` 对齐 `UI_OFF_VALUES`（`no`/`off`/`false`/`0`）/多份冲突证据禁被 verdict 救回/恢复合法正向表达/`fulltest check --cli-mode`、`.factory/brief-check.sh` 按约定形状收口 POSIX 反斜杠脱壳与无断言 `git -c`/`--config-env`/`GIT_CONFIG*`/`git config alias.*` 与 `git diff --`，并同步 6 份体验功能地图与命令文档。
+
 ## 0.17.0 · 2027-01-01
 
 > 正式版（用户批准提前转，原话「同意，至于版本你自己排，不要停，一直去，只要有需求，只要有现在咱俩已经定好的需求还没做，你就一直排版发版就行了。」，跳过 3 天测试观察期）：整合 0.17.0-beta.1 全部 13 路 Wave 1/2 能力、社区 PR #252（版本化幂等迁移补丁与升版深度体检）、三路发版前体验 T01–T07 安全与新用户收口、根仓活叫醒死循环根治、线上 CI/引擎扫描/自动返工护栏加固与七页验收功能地图同步。感谢社区贡献者 [@Pidan0](https://github.com/Pidan0)（PR #252）。
