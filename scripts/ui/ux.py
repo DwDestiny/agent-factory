@@ -2,6 +2,7 @@
 # Input: review.json / goal-trace.json / design module dirs and CLI args
 # Output: deterministic UX score verification, digest, trace validation, CLI subcommands
 # Pos: scripts/ui/ux.py (fac ui ux entry)
+"""体验标准硬闸：泳道目标追踪（init-trace/validate-trace）、对抗评分回执核验（check）与摘要（digest）。"""
 import argparse
 import hashlib
 import json
