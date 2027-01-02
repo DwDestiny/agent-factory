@@ -569,7 +569,7 @@ n115_c="$(cat "$T/n115/child.out")"; n115_g="$(cat "$T/n115/ghost.out")"; n115_f
 [ $r = 0 ] || { echo "--n115--"; for nm in child ghost fallback ancestor notdoc fenced; do echo "# $nm rc=$(cat "$T/n115/$nm.rc")"; cut -c1-240 "$T/n115/$nm.out"; done; }
 ok "入队硬检查·新115：发版/体验文档活引用没合入或不存在的提交退 2 并指路（先合入依赖提交或变基，判据加 merge-base --is-ancestor）；祖先提交放行，地盘不沾发版文档与只在 \`\`\`sh 程序代码块里的提交号不查，点名的工作树不在时看当前仓库根" $r
 
-# 16. 新113：地盘动主桶而主桶余量 < 500 B：退 0 不拦，stderr 写明当前字节数与余量，并提醒先做零信息损失精简或把示例挪到 assets/examples/；
+# 16. 新113：地盘动主桶而主桶余量 < 1000 B：退 0 不拦，stderr 写明当前字节数与余量，并提醒先做零信息损失精简或把示例挪到 assets/examples/；
 #     余量够、或地盘不沾主桶时不提醒。（负向核对见 A1 撤修：把新113 那句改回旧文案，hint 断言红）
 for p in "$T/n113/big" "$T/n113/small"; do mkdir -p "$p/references" "$p/assets/templates" "$p/scripts/selfcheck"; cp "$H/scripts/selfcheck/common.sh" "$p/scripts/selfcheck/"; done   # 带上分片表，项目根才认这份临时项目
 python3 -c 'import sys; open(sys.argv[1], "wb").write(b"x" * 37600)' "$T/n113/big/SKILL.md"   # 主桶 37600 B：余 400 B
@@ -586,8 +586,33 @@ FAC_PROJECT_ROOT="$T/n113/big" bash "$H/.factory/brief-check.sh" "$T/n113/other.
 [ $r = 0 ] || { echo "--n113 a=$a b=$b c=$c--"; cat "$T/n113"/*.err "$T/n113"/*.out 2>/dev/null | cut -c1-300; }
 ok "入队硬检查·新113：主桶余 400 B 且地盘动它时退 0，stderr 写明 37600/38000 字节、只剩 400 B 并提醒先做零信息损失精简或把示例挪到 assets/examples/；余量够或地盘不沾主桶不提醒" $r
 
+# 16b. 新113 1000 B 预警边界：主桶与 plan 桶余量 950 B 触发、1200 B 不触发（阈值统一 < 1000 B）
+for p in "$T/n113/edge950" "$T/n113/edge1200" "$T/n113/plan950" "$T/n113/plan1200"; do
+  mkdir -p "$p/references/plan" "$p/assets/templates/plan" "$p/scripts/selfcheck"
+  cp "$H/scripts/selfcheck/common.sh" "$p/scripts/selfcheck/"
+done
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"x" * 37050)' "$T/n113/edge950/SKILL.md"   # 主桶余 950 B
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"x" * 36800)' "$T/n113/edge1200/SKILL.md"  # 主桶余 1200 B
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"x" * 200)' "$T/n113/plan950/SKILL.md"
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"x" * 200)' "$T/n113/plan1200/SKILL.md"
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"x" * 15050)' "$T/n113/plan950/references/plan/p.md"   # plan 桶余 950 B
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"x" * 14800)' "$T/n113/plan1200/references/plan/p.md"  # plan 桶余 1200 B
+n113brief "SKILL.md" edge950; n113brief "SKILL.md" edge1200
+n113brief "references/plan/p.md" plan950; n113brief "references/plan/p.md" plan1200
+FAC_PROJECT_ROOT="$T/n113/edge950" bash "$H/.factory/brief-check.sh" "$T/n113/edge950.md" testjob 作者 > "$T/n113/edge950.out" 2> "$T/n113/edge950.err"; a=$?
+FAC_PROJECT_ROOT="$T/n113/edge1200" bash "$H/.factory/brief-check.sh" "$T/n113/edge1200.md" testjob 作者 > "$T/n113/edge1200.out" 2> "$T/n113/edge1200.err"; b=$?
+FAC_PROJECT_ROOT="$T/n113/plan950" bash "$H/.factory/brief-check.sh" "$T/n113/plan950.md" testjob 作者 > "$T/n113/plan950.out" 2> "$T/n113/plan950.err"; c=$?
+FAC_PROJECT_ROOT="$T/n113/plan1200" bash "$H/.factory/brief-check.sh" "$T/n113/plan1200.md" testjob 作者 > "$T/n113/plan1200.out" 2> "$T/n113/plan1200.err"; d=$?
+[ "$a" = 0 ] && [ ! -s "$T/n113/edge950.out" ] && has "$(cat "$T/n113/edge950.err")" '只剩 950 B（不足 1000 B）' && has "$(cat "$T/n113/edge950.err")" '主桶文字' \
+  && [ "$b" = 0 ] && [ ! -s "$T/n113/edge1200.err" ] \
+  && [ "$c" = 0 ] && [ ! -s "$T/n113/plan950.out" ] && has "$(cat "$T/n113/plan950.err")" 'plan 桶文字' && has "$(cat "$T/n113/plan950.err")" '只剩 950 B（不足 1000 B）' \
+  && [ "$d" = 0 ] && [ ! -s "$T/n113/plan1200.err" ]; r=$?
+[ $r = 0 ] || { echo "--n113-edge a=$a b=$b c=$c d=$d--"; cat "$T/n113"/edge*.err "$T/n113"/plan*.err 2>/dev/null | cut -c1-300; }
+ok "入队硬检查·新113 1000 B 边界：主桶余 950 B 触发提醒、1200 B 不触发；plan 桶余 950 B 触发提醒、1200 B 不触发（不足 1000 B 文案一致）" $r
+
 # 17. 新97：地盘点名自检节脚本（scripts/selfcheck/<节>.sh、通配、整目录）只提醒不拦：先实测耗时再同步校准 common.sh 估时；
-#     分片表件 common.sh/partition.py 与子目录里的 .py 不提醒。（负向核对见 A1 撤修：去掉新97 那段，sc/wild 提醒红）
+#     分片表件 common.sh/partition.py、*_lib.sh 公共夹具与子目录里的 .py 不提醒；显式点名的节脚本未登记分片表或估时 <= 0 另行提醒。
+#     （负向核对见 A1 撤修：去掉新97 那段，sc/wild 提醒红）
 mkdir -p "$T/n97"
 n97brief() { printf '角色：作者\n地盘：%s\n预估：5 分 10 行\n\n# 任务\n\n加用例。\n\n## 判据\n- A1 [测试] echo ok → 退出 0\n' "$1" > "$T/n97/$2.md"; }
 n97brief "scripts/selfcheck/projloop.sh" sc
@@ -601,9 +626,26 @@ for nm in sc wild none; do (cd "$H" && bash .factory/brief-check.sh "$T/n97/$nm.
 [ $r = 0 ] || { echo "--n97--"; for nm in sc wild none; do echo "# $nm rc=$(cat "$T/n97/$nm.rc")"; cut -c1-300 "$T/n97/$nm.out" "$T/n97/$nm.err"; done; }
 ok "入队硬检查·新97：地盘点名 scripts/selfcheck/<节>.sh、通配或整目录时退 0 并提醒先实测耗时再校准 common.sh 估时；common.sh/partition.py 与子目录 .py 不提醒" $r
 
+# 17b. 新97 分片表登记核对：未登记 scripts/selfcheck/foo_new.sh 提醒同步登记并实测填估时；common.sh/pstep_lib.sh 与已登记分片不误报；已登记但估时 <= 0 提醒改正
+n97brief "scripts/selfcheck/foo_new.sh" unreg
+n97brief "scripts/selfcheck/common.sh scripts/selfcheck/pstep_lib.sh" libs
+n97brief "scripts/selfcheck/text.sh" reg
+for nm in unreg libs reg; do (cd "$H" && bash .factory/brief-check.sh "$T/n97/$nm.md" testjob 作者) > "$T/n97/$nm.out" 2> "$T/n97/$nm.err"; echo $? > "$T/n97/$nm.rc"; done
+mkdir -p "$T/n97/zero/scripts/selfcheck"
+printf 'sc_shards(){ printf "32\\tprojloop.sh\\t0\\n"; }\n' > "$T/n97/zero/scripts/selfcheck/common.sh"
+n97brief "scripts/selfcheck/projloop.sh" zeroest
+FAC_PROJECT_ROOT="$T/n97/zero" bash "$H/.factory/brief-check.sh" "$T/n97/zeroest.md" testjob 作者 > "$T/n97/zeroest.out" 2> "$T/n97/zeroest.err"; z=$?
+[ "$(cat "$T/n97/unreg.rc")" = 0 ] && [ ! -s "$T/n97/unreg.out" ] && has "$(cat "$T/n97/unreg.err")" '未在 scripts/selfcheck/common.sh 分片表登记' \
+  && has "$(cat "$T/n97/unreg.err")" '同步登记' && has "$(cat "$T/n97/unreg.err")" '实测' && has "$(cat "$T/n97/unreg.err")" '估时' \
+  && [ "$(cat "$T/n97/libs.rc")" = 0 ] && [ ! -s "$T/n97/libs.out" ] && [ ! -s "$T/n97/libs.err" ] \
+  && [ "$(cat "$T/n97/reg.rc")" = 0 ] && [ ! -s "$T/n97/reg.out" ] && ! has "$(cat "$T/n97/reg.err")" '未在 scripts/selfcheck/common.sh 分片表登记' && ! has "$(cat "$T/n97/reg.err")" '<= 0' \
+  && [ "$z" = 0 ] && [ ! -s "$T/n97/zeroest.out" ] && has "$(cat "$T/n97/zeroest.err")" '估时 0 秒（<= 0，非法）' && has "$(cat "$T/n97/zeroest.err")" '实测' && has "$(cat "$T/n97/zeroest.err")" 'common.sh'; r=$?
+[ $r = 0 ] || { echo "--n97-reg z=$z--"; for nm in unreg libs reg zeroest; do echo "# $nm rc=$(cat "$T/n97/$nm.rc" 2>/dev/null)"; cut -c1-300 "$T/n97/$nm.out" "$T/n97/$nm.err" 2>/dev/null; done; }
+ok "入队硬检查·新97 分片表登记：地盘含未登记 scripts/selfcheck/foo_new.sh 提醒同步登记 common.sh 并实测填估时；common.sh/pstep_lib.sh 与已登记分片不误报；已登记估时 <= 0 提醒改正整数" $r
+
 # 18. 新115/新113/新68 没有判据节也照查（返工 F1 与复验时补的 F4）：这几段以前包在 if crit_body: 里，任务书没有「## 判据」节就整段绕过。
 #     地盘含 CHANGELOG.md 或 .factory/trial/、正文引用没合入的子提交或不存在的提交、没有判据节 → 退 2 必拦并指路；祖先提交、不沾发版文档放行。
-#     地盘动主桶而余量 < 500 B、没有判据节 → 退 0 但 stderr 照样提醒；余量够、地盘不沾主桶不提醒。
+#     地盘动主桶而余量 < 1000 B、没有判据节 → 退 0 但 stderr 照样提醒；余量够、地盘不沾主桶不提醒。
 #     发版活正文反引号里点名不存在的脚本路径（新68）没有判据节同样退 2，点名的路径真实存在放行。
 #     （负向核对见 A1 撤修：把新115/新113 两段挪回 if crit_body: 里面，ncchild/nctrial/nctight 三条红；把新68 挪回去，ncghost 红）
 ncbrief() { printf '角色：作者\n工作树：%s\n地盘：%s\n预估：5 分 10 行\n# 任务\n\n%s\n' "$1" "$2" "$3" > "$T/n115/$4.md"; }   # 与 n115brief 同形，只是不带「## 判据」节

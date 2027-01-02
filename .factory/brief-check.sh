@@ -3,9 +3,9 @@
 # 拦截本仓历史高频返工项：判据缺箭头、判据依赖“作者报告”、判据用远端无分支的 origin/<branch> 两点 diff、改主桶文稿未写 gates_hard 复验、
 # 判据里 --only 引用了不存在的自检节名（新35）；判据节别名、→ 两侧空格容错与空判据拦截与 scripts/forms.py 同口径（新18/41/45）；
 # 判据调本仓脚本的样子和真实 CLI 对不上（新92）；时限不够跑点名的长自检节（新78）；发版活正文点名不存在的仓内路径（新68）；主桶余量不足只提醒不拦（新26）；
-# 发版/体验文档活正文引用的提交（「提交 <sha>」「commit(s) <sha> [<sha>…]」不分大小写、链接 /commit/<sha>）不在目标工作树 HEAD 祖先链里（新115）；主桶余量 < 500 B 提醒先做零信息损失精简（新113）；
+# 发版/体验文档活正文引用的提交（「提交 <sha>」「commit(s) <sha> [<sha>…]」不分大小写、链接 /commit/<sha>）不在目标工作树 HEAD 祖先链里（新115）；主桶余量 < 1000 B 提醒先做零信息损失精简（新113）；
 # 新68/新115 的围栏只跳过程序/命令代码块（sh/bash/python/json…），CHANGELOG 草稿放进 markdown/无语言围栏照查；
-# 新68/新115/新113 看正文和地盘、不看判据，任务书没有判据节也照查；地盘点名自检节脚本提醒实测校准估时（新97）；
+# 新68/新115/新113 看正文和地盘、不看判据，任务书没有判据节也照查；地盘点名自检节脚本提醒实测校准估时、未登记分片表或估时 <= 0 提醒补登记（新97）；
 # [测试]/[接口] 判据里无断言、恒退 0 的裸 git status 与不带 --exit-code/--quiet 的任意 git diff 一律退 2（新118），不依赖期望文案。
 set -eu
 brief="${1:-}"
@@ -382,7 +382,7 @@ if crit_body:
                     errs.append("单条判据点名了 %d 个自检节（%s），估时求和 %d 秒（>300）：拆成独立判据，每条只跑 1 节且估时和 <= 300 秒" % (len(secs), "、".join(s["name"] for s in secs), total))
     # 新56：判据里显式引用的本仓路径必须真实存在（check_paths 与下面发版活 新68 共用，定义在外层）
     check_paths(crit_body, path_re, "判据引用的仓库路径不存在")
-    # 新26（plan 桶）：地盘动 plan 桶而 plan 桶余量不足 500 B：只提醒不拦。算法和 text.sh 同一份数据
+    # 新26（plan 桶）：地盘动 plan 桶而 plan 桶余量不足 1000 B：只提醒不拦。算法和 text.sh 同一份数据
     _touches_main, touches_plan = _territory_buckets(territory)
     if touches_plan:
         pfiles = []
@@ -392,8 +392,8 @@ if crit_body:
                 pfiles += [os.path.join(d, fn) for fn in os.listdir(d) if fn.endswith(".md")]
         ptotal = sum(os.path.getsize(x) for x in pfiles if os.path.isfile(x))
         pleft = 16000 - ptotal
-        if pleft < 500:
-            warns.append("plan 桶文字（references/plan/ + assets/templates/plan/）现在 %d / 16000 字节，只剩 %d B，这份任务书的地盘又动了它：先删后加、别调额度，改完跑 --only text" % (ptotal, max(0, pleft)))
+        if pleft < 1000:
+            warns.append("plan 桶文字（references/plan/ + assets/templates/plan/）现在 %d / 16000 字节，只剩 %d B（不足 1000 B），这份任务书的地盘又动了它：先删后加、别调额度，改完跑 --only text" % (ptotal, max(0, pleft)))
     # 新92：判据里调本仓脚本，命令行要和真实 CLI 对得上。只认 python3/python 直接带起的调用；脚本后面紧跟的不是选项、不是路径样子、
     # 也不是分隔符的，当是在说这个脚本、不是在调它，不管。只拦已知的几种错写，别的一律放。
     TERM = "&|;；→<>`\"'"
@@ -1154,7 +1154,7 @@ if "CHANGELOG.md" in territory or ".factory/trial" in territory:
     if bad:
         errs.append("发版/体验文档活正文引用的提交在目标工作树 {} 里核不过（git merge-base --is-ancestor <提交> HEAD）：{}。"
                     "先合入依赖提交或变基到含该提交的基线再入队；判据里加一条 git merge-base --is-ancestor <提交> HEAD 核验".format(tree, "；".join(bad)))
-# 新26/新113：地盘动主桶而主桶余量不足 500 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据。
+# 新26/新113：地盘动主桶而主桶余量不足 1000 B：只提醒不拦（额度在 scripts/selfcheck/text.sh、gates_hard.sh，超了那边会红）。算法和 text.sh 同一份数据。
 # 新113：回执写明当前字节数与余量，先做零信息损失精简或把示例挪到 assets/examples/，别靠调额度
 # 这条看的是地盘不是判据：任务书没有判据节也照查（以前包在 if crit_body: 里，没判据节就不提醒）。
 touches_main, _touches_plan = _territory_buckets(territory)
@@ -1167,8 +1167,8 @@ if touches_main:
     bfiles = [x for x in bfiles if not bskip.search("/" + os.path.relpath(x, root).replace(os.sep, "/"))] + [os.path.join(root, "SKILL.md")]
     total = sum(os.path.getsize(x) for x in bfiles if os.path.isfile(x))
     left = 38000 - total
-    if left < 500:
-        warns.append("主桶文字（SKILL.md + references/ + assets/templates/）现在 %d / 38000 字节，只剩 %d B（不足 500 B），这份任务书的地盘又动了它：先做零信息损失精简（先删后加），或把示例挪到 assets/examples/；别调额度，改完跑 --only gates_hard" % (total, max(0, left)))
+    if left < 1000:
+        warns.append("主桶文字（SKILL.md + references/ + assets/templates/）现在 %d / 38000 字节，只剩 %d B（不足 1000 B），这份任务书的地盘又动了它：先做零信息损失精简（先删后加），或把示例挪到 assets/examples/；别调额度，改完跑 --only gates_hard" % (total, max(0, left)))
 # 新96：地盘触及写共享目录的核心脚本，正文却没写消费方/兼容口径；或明确要在 queue/cooldown 落非标准旁支文件却没写扫描方/排除口径——只提醒不拦
 shared_writers = ("scripts/pump.py", "scripts/quota.py", "scripts/fulltest.py", "scripts/engines/", "scripts/proto_store.py")
 def territory_tokens():
@@ -1209,20 +1209,63 @@ def nonstandard_side_files():
 side_files = nonstandard_side_files()
 if side_files and not any(w in text for w in scan_words):
     warns.append("正文要在共享目录新增非标准旁支文件 %s：先写清谁还扫/扫描方、哪些要排除和兼容口径（巡园新96）" % "、".join(side_files[:3]))
-# 新97：地盘点名自检节脚本（scripts/selfcheck/*.sh；分片表件 common.sh、partition.py 不算）：只提醒不拦——
+# 新97：地盘点名自检节脚本（scripts/selfcheck/*.sh；分片表件 common.sh、partition.py 与 *_lib.sh 公共夹具不算）：只提醒不拦——
 # 新节或扩写先实测耗时，再同步校准 common.sh 分片表估时；验收按估时留预算，估时偏低整节会超时、A1 白跑
 sc_secs = []
 for tok in territory_tokens():
     while tok.startswith("./"):
         tok = tok[2:]
     rest = tok[len("scripts/selfcheck/"):] if tok.startswith("scripts/selfcheck/") else ("" if tok == "scripts/selfcheck" else None)
-    if rest is None or rest == "common.sh" or rest == "partition.py" or ("/" in rest and "*" not in rest):
+    if rest is None or rest == "common.sh" or rest == "partition.py" or rest.endswith("_lib.sh") or ("/" in rest and "*" not in rest):
         continue
     if rest == "" or rest.endswith(".sh") or "*" in rest:
         if tok not in sc_secs:
             sc_secs.append(tok)
 if sc_secs:
     warns.append("地盘点名了自检节脚本 %s：新增或扩写自检节先实测耗时，再同步校准 scripts/selfcheck/common.sh 分片表估时，免得验收 A1 按偏低估时留预算、整节跑到超时" % "、".join(sc_secs[:4]))
+# 新97 分片表登记核对：地盘显式列了 scripts/selfcheck/<name>.sh（排除 common.sh、partition.py、*_lib.sh 公共夹具），
+# 未在 common.sh 分片表登记（脚本已在工作树或地盘中）提醒同步登记并实测填估时；已登记但估时 <= 0 也提醒改正。
+sc_reg = None
+sc_est = {}
+_common = os.path.join(root, "scripts", "selfcheck", "common.sh")
+if os.path.isfile(_common):
+    try:
+        _pr = subprocess.run(["bash", "-c", '. "$1" >/dev/null 2>&1; sc_shards', "_", _common],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5)
+        if _pr.returncode == 0:
+            sc_reg = set()
+            for _line in _pr.stdout.splitlines():
+                _cols = _line.split("\t")
+                if len(_cols) < 2:
+                    continue
+                _est = int(_cols[2]) if len(_cols) > 2 and _cols[2].strip().isdigit() else 0
+                for _raw in _cols[1].split():
+                    _fn = _raw.lstrip("+")
+                    if not _fn:
+                        continue
+                    if _fn.endswith(".sh"):
+                        _fn = _fn[:-3]
+                    sc_reg.add(_fn)
+                    sc_est[_fn] = min(sc_est[_fn], _est) if _fn in sc_est else _est
+    except (OSError, subprocess.SubprocessError, ValueError):
+        sc_reg = None
+if sc_reg is not None:
+    for tok in territory_tokens():
+        _t = tok
+        while _t.startswith("./"):
+            _t = _t[2:]
+        if not _t.startswith("scripts/selfcheck/"):
+            continue
+        _name = _t[len("scripts/selfcheck/"):]
+        if "/" in _name or "*" in _name or "?" in _name or "[" in _name or not _name.endswith(".sh"):
+            continue
+        if _name in ("common.sh", "partition.py") or _name.endswith("_lib.sh"):
+            continue
+        _stem = _name[:-3]
+        if _stem not in sc_reg:
+            warns.append("地盘点名的自检节脚本 scripts/selfcheck/%s 未在 scripts/selfcheck/common.sh 分片表登记：请同步登记该分片并实测耗时填估时（新97），免得 CI 漏跑这份自检" % _name)
+        elif sc_est.get(_stem, 0) <= 0:
+            warns.append("地盘点名的自检节脚本 scripts/selfcheck/%s 在 scripts/selfcheck/common.sh 分片表里估时 %s 秒（<= 0，非法）：请实测耗时后改成正整数估时（新97）" % (_name, sc_est.get(_stem, 0)))
 # 改自检脚本地盘的回归提醒：当地盘列出 scripts/selfcheck/<节>.sh 且判据未通过 git diff 核查该文件是否真有新增用例时，只提醒不误杀
 if sc_secs and "git diff" not in crit_body:
     warns.append("brief-check 提醒：地盘点名了自检节脚本 %s，判据里未见 git diff 核查该文件新增用例，防仅跑既有自检蒙混交卷" % "、".join(sc_secs[:4]))
