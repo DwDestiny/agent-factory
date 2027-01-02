@@ -8,7 +8,7 @@ Output: 任务书写到 _tmp/factory/fulltest/brief.md（默认走 fac add 入�
         必走清单原子写到 _tmp/factory/fulltest/must-walk.json，并在安全时同步一份到工作树 _ref/fulltest/must-walk.json 给远程打工机兜底
         （写以前先把 /_ref/ 写进这棵工作树的 info/exclude，不让 git status 变脏；没有 _tmp/factory 的远端沙箱：要求了清单就回退读它，
         按模板原命令自检、没带 --must-walk 时副本记的提交号对得上要核的提交也自动按它核；主检出和本地夹具绝不回退）；
-        核验结果写 _tmp/factory/fulltest.tsv（旧 8 列兼容；分级/带链路元数据的新记录 11 列）。
+        核验结果写 _tmp/factory/fulltest.tsv（8/11/12 列兼容（第 12 列为可选 ux_score）：旧 8 列、分级/带链路元数据 11 列、带体验分的 12 列）。
 Pos:     scripts/fac 的 fulltest 分支调用；任务书模板在 assets/examples/brief-fulltest.md。
 """
 import argparse
@@ -1909,7 +1909,8 @@ def check_verdict(ev, round_tok, explicit_account="", fallback_account="", requi
 
 
 def read_tsv(root):
-    """读 fulltest.tsv：只有精确 8 列的旧记录按默认 tier=L3 照收；11 列及以上且档位列合法才认该档位。
+    """读 fulltest.tsv：8/11/12 列兼容（第 12 列为可选 ux_score）：精确 8 列的旧记录按默认 tier=L3 照收；
+    11 列及以上且档位列合法才认该档位，12 列再读可选 ux_score。
     列数 <8（如 7 列缺证据目录）、9/10 列残缺、或档位列写坏（l1、带空格、空串）一律置空串 tier，
     下游 cmd_gate / waterline_data 按无效记录 fail-closed 拦下，绝不默认升成 L3。"""
     rows = []
@@ -1957,13 +1958,14 @@ def sha_matches(a, b):
 
 
 def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
-              must_walk=None, tier=None, chains=None, peer_shas=None, require_ux=False):
+              must_walk=None, tier=None, chains=None, peer_shas=None, require_ux=False, cli_mode=False):
     root = os.path.abspath(root)
     ev = evdir
     if not os.path.isabs(ev) and not os.path.isdir(ev) and os.path.isdir(os.path.join(root, ev)):
         ev = os.path.join(root, ev)
     ev = os.path.abspath(ev)
     ui, _ui_declared = resolve_ui(root)
+    cli_mode = bool(cli_mode) or (not ui)
     res = check_verdict(ev, round_tok, account or "", config_value(root, "FAC_TEST_ACCOUNT"), ui)
     sha = (sha or "").strip() or git_head(root)
     ver = (ver or "").strip() or current_version(root)
@@ -2026,7 +2028,7 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
             if _uxmod is not None:
                 ux_res = _uxmod.evaluate_review(review_path=ux_path, root=root, stage="product",
                                                 expected_sha=sha, expected_round=round_tok,
-                                                cli_mode=(not ui), respect_bypass=False)
+                                                cli_mode=cli_mode, respect_bypass=False)
                 if not ux_res.get("ok"):
                     msg = "成品体验对抗审查未通过（总分=%s，弱维度=%s，veto=%s，阻断/中 finding=%d，缺题=%s）：%s" % (
                         ux_res.get("total_score"), ",".join(ux_res.get("weak_dims") or []) or "无",
@@ -2581,6 +2583,7 @@ def main(argv):
     c.add_argument("--peer-shas", default=None)
     c.add_argument("--record", action="store_true")
     c.add_argument("--require-ux", action="store_true")
+    c.add_argument("--cli-mode", action="store_true")
     s = sub.add_parser("status")
     s.add_argument("--sha", default=None)
     s.add_argument("--ver", default=None)
@@ -2603,7 +2606,7 @@ def main(argv):
         return cmd_generate(root, args.ver, args.account, args.engine, args.dry_run, args.tier, args.base)
     if args.cmd == "check":
         return cmd_check(root, args.evdir, args.round, args.sha, args.ver, args.account, args.engine, args.record,
-                         args.must_walk, args.tier, args.chains, args.peer_shas, args.require_ux)
+                         args.must_walk, args.tier, args.chains, args.peer_shas, args.require_ux, args.cli_mode)
     if args.cmd == "status":
         return cmd_status(root, args.sha, args.ver, args.json)
     if args.cmd == "gate":
