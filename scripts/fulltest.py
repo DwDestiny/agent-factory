@@ -2360,8 +2360,8 @@ def commit_is_doc(root, sha):
     paths, rng = commit_paths(root, sha)
     if not paths:
         return True
-    # .factory/versions.md 是版本规划台账（主幕僚在开发间隙直接维护），只在水位线直推告警这一层豁免【无回执直推】；fac land 合并闸的 receiptid.classify 照旧从严
-    if all((x == ".factory/versions.md") or (receiptid.is_doc(x) and not receiptid.behavior_doc(x)) for x in paths):
+    # .factory/versions.md 是版本规划台账、.factory/weeds.md 是巡园台账（主幕僚在开发间隙 / fac swept 后直接维护），只在水位线直推告警这一层豁免【无回执直推】；fac land 合并闸的 receiptid.classify 照旧从严；夹带 .factory/rules.md/.factory/config 或代码文件仍必须拦截
+    if all((x in (".factory/versions.md", ".factory/weeds.md")) or (receiptid.is_doc(x) and not receiptid.behavior_doc(x)) for x in paths):
         return True
     if not rng:
         return all(receiptid.is_doc(x) and not receiptid.behavior_doc(x) for x in paths)
