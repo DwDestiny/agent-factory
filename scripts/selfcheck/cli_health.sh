@@ -1965,7 +1965,7 @@ if [ "$cw_a" = 2 ] && [ "$cw_b" = 1 ] && [ "$cw_c" = 2 ] && [ "$cw_d" = 3 ] && [
 ok "v018 T10 fac ciwait 等待键优先级：FAC_CI_MIN > FAC_CI_WAIT_S > FAC_CI_WAIT，秒向上取整至少 1 分钟，0/非数字退回下一档；places.key_class 把 FAC_CI_WAIT_S/FAC_CI_WAIT 归 project（a=${cw_a} b=${cw_b} c=${cw_c} d=${cw_d} e=${cw_e}）" "$cw_bad"
 
 cd "$T/r" || true
-# v019：fac 帮助出口零副作用——fac ui -h/--help/help 与 fac init -h/--help/help 都退 0，未知参数退 2，不建目录、不写 exclude
+# v019：fac 帮助出口零副作用——fac ui --help/-h/help 与 fac init --help/-h/help 都退 0，未知参数退 2，不建目录、不写 exclude
 v019_uibad=0
 for v019_flag in --help -h help; do
   bash "$F" ui "$v019_flag" > "$T/v019_uih" 2> "$T/v019_uihe"; v019_rc=$?
@@ -1977,7 +1977,7 @@ bash "$F" ui > "$T/v019_uin.out" 2> "$T/v019_uin.err"; v019_uin_rc=$?
 bash "$F" ui no-such-subcmd > "$T/v019_uib.out" 2> "$T/v019_uib.err"; v019_uib_rc=$?
 [ "$v019_uin_rc" = 2 ] && has "$(cat "$T/v019_uin.err")" '用法：fac ui' && [ ! -s "$T/v019_uin.out" ] && [ "$v019_uib_rc" = 2 ] \
   && has "$(cat "$T/v019_uib.err")" '没有这个界面子命令：no-such-subcmd' || v019_uibad=1
-ok "v019 fac ui 帮助出口：fac ui -h/--help/help 退 0，stdout 含用法、gate、ux 中文说明（不露 Input:）；无参退 2 且只写 stderr；不存在子命令退 2" "$v019_uibad"
+ok "v019 fac ui 帮助出口：fac ui --help/-h/help 退 0，stdout 含用法、gate、ux 中文说明（不露 Input:）；无参退 2 且只写 stderr；不存在子命令退 2" "$v019_uibad"
 
 v019_snap() { ( cd "$1" && find . -mindepth 1 -print | sort ); }
 v019_empty="$T/v019_init_empty"; v019_git="$T/v019_init_git"
@@ -1994,7 +1994,7 @@ done
 [ "$(v019_snap "$v019_empty")" = "$v019_eb" ] && [ "$(v019_snap "$v019_git")" = "$v019_gb" ] \
   && [ "$(cat "$v019_git/.git/info/exclude" 2>/dev/null || echo __MISSING__)" = "$v019_xb" ] \
   && [ ! -e "$v019_empty/_tmp/factory" ] && [ ! -e "$v019_git/_tmp/factory" ] || v019_initbad=1
-ok "v019 fac init 帮助出口：空目录和空 git 仓内 fac init -h/--help/help 退 0，stdout 含用法与 FAC_COMMANDS=off，零写盘（不建 _tmp/factory、不动 .git/info/exclude）" "$v019_initbad"
+ok "v019 fac init 帮助出口：空目录和空 git 仓内 fac init --help/-h/help 退 0，stdout 含用法与 FAC_COMMANDS=off，零写盘（不建 _tmp/factory、不动 .git/info/exclude）" "$v019_initbad"
 
 v019_bogusbad=0
 for v019_d in "$v019_empty" "$v019_git"; do
