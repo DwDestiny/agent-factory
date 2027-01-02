@@ -2717,3 +2717,133 @@ PYWIP106
 case "$wip106_out" in *WIP106OK*) b=0;; (*) b=1;; esac
 [ "$a$b" = 00 ] || { echo "--60 新127/新106 返工硬闸--"; printf '%s\n' "$wip106_out" | tail -50; }
 ok "新127 自动 WIP 承接硬闸与 新106 同根因累计 ≥3 轮换层闸：零编辑承接 WIP / 仅新增自动 WIP 提交必拦（含 rounds=0 required_items=0），WIP 上新增真提交与普通基线不误拦；历史同指纹穿插异因累计第 3 次护栏③硬停派换层并写审计，仅第 2 次不误拦，紧邻连犯两轮拦截零回归；record/fail_sig_count 保序相邻去重限 20 条兼容老状态 $a$b" $(( a | b ))
+
+# 61. pump.conclude() 真实主路径与 decide() 多轮失败累计历史（新106 主路径回归）：
+#     conclude() 连续/非连续跑多轮：第 1 轮 sigA → fail_sig_history[thing]=[sigA]；第 2 轮 sigB → [sigA,sigB]；
+#     第 3 轮 sigA（max_rounds 拦下轮次已满也必须落盘）→ [sigA,sigB,sigA] 且 last_fail_sig/历史持久化到 state.json；
+#     主控重派 rounds 归零后第 4 轮 sigC → [sigA,sigB,sigA,sigC]；第 5 轮 sigA（紧邻 last_fail_sig=sigC != sigA）
+#     → conclude 调真实 check_auto_rework 命中护栏③（新106），停自动返工、发「要返工」事件且含「换层」；
+#     decide() 被拦下（轮次已满 / 新106）同样落盘 last_fail_sig 与 fail_sig_history，与 conclude 语义一致。
+#     （负向核对：conclude/decide 任一入口不 record_fail_sig、拦下分支不持久化或 decide 判定后丢历史，对应断言红）
+conc_out="$(python3 - "$H" "$T" <<'PYCONC106' 2>&1
+import contextlib, io, json, os, shutil, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump, pump_rework
+root = tempfile.mkdtemp(dir=os.path.abspath(T))
+try:
+    os.makedirs(os.path.join(root, ".factory", "pump"), exist_ok=True)
+    open(os.path.join(root, ".factory", "config"), "w").write("FAC_UI=no\n")
+    os.environ["FAC_AUTO_REWORK"] = "2"
+    thing = "c106"
+    brief = "角色：作者\n地盘：src/**\n资源：cpu=0.1 mem=0.1\n# 任务\n## 判据\n- A1 [测试] true\n"
+    fd = os.path.join(root, "_tmp", "factory", thing); os.makedirs(fd)
+    open(os.path.join(fd, "brief.md"), "w", encoding="utf-8").write(brief)
+    def plan_of(problem):
+        return {"author_job": thing, "files": [], "said": False, "auto": True,
+                "steps": {
+                    "审查": {"job": thing + "-审查", "status": "FAIL", "out": "/tmp/o-" + thing + "-审查",
+                             "why": problem, "problems": [problem]},
+                    "验收": {"job": thing + "-验收", "status": "PASS", "out": "/tmp/o-" + thing + "-验收"},
+                    "CI": {"job": thing + "-CI", "status": "PASS", "out": "/tmp/o-" + thing + "-CI"}}}
+    P = "审查问题：局部断言失败"
+    Q = "审查问题：另一处局部缺陷"
+    R = "审查问题：第三处局部缺陷"
+    sigA = pump_rework.fail_signature(plan=plan_of(P))
+    sigB = pump_rework.fail_signature(plan=plan_of(Q))
+    sigC = pump_rework.fail_signature(plan=plan_of(R))
+    assert sigA and sigB and sigC and len({sigA, sigB, sigC}) == 3
+    st = {}
+    qb = os.path.join(root, ".factory", "queue", thing, "brief.md")
+    def run_round(problem):
+        st.setdefault("checks", {})[thing] = plan_of(problem)
+        buf = io.StringIO(); woke = None
+        try:
+            with contextlib.redirect_stdout(buf):
+                pump.conclude(root, st, thing, True)
+        except pump.Wake as w:
+            woke = w
+            buf.write("叫醒：{}：{}".format(w.reason, w.action))
+        return buf.getvalue(), woke
+    def disk():
+        with open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    # 第 1 轮 sigA：真实 conclude 自动返工放行并落历史 [sigA]
+    out1, w1 = run_round(P)
+    assert w1 is None and os.path.isfile(qb) and "第 1 轮" in out1, (out1, w1)
+    d1 = disk()
+    assert d1["fail_sig_history"][thing] == [sigA] and d1["last_fail_sig"][thing] == sigA, d1
+    pump.dequeue(root, thing)
+    # 第 2 轮 sigB：历史 [sigA, sigB]
+    out2, w2 = run_round(Q)
+    assert w2 is None and os.path.isfile(qb), (out2, w2)
+    d2 = disk()
+    assert d2["fail_sig_history"][thing] == [sigA, sigB] and d2["last_fail_sig"][thing] == sigB, d2
+    pump.dequeue(root, thing)
+    # 第 3 轮 sigA：max_rounds=2 拦下（轮次已满）也必须落入历史 [sigA, sigB, sigA] 并持久化
+    out3, w3 = run_round(P)
+    assert w3 is not None and w3.reason == "要返工" and "轮次已满" in w3.action, (out3, w3)
+    assert not os.path.isfile(qb), "轮次已满不得自动入队"
+    d3 = disk()
+    assert d3["fail_sig_history"][thing] == [sigA, sigB, sigA] and d3["last_fail_sig"][thing] == sigA, d3
+    # 主控手动重派：rounds 重置后第 4 轮 sigC，自动返工放行并落历史
+    st["rounds"][thing] = 0
+    out4, w4 = run_round(R)
+    assert w4 is None and os.path.isfile(qb), (out4, w4)
+    d4 = disk()
+    assert d4["fail_sig_history"][thing] == [sigA, sigB, sigA, sigC] and d4["last_fail_sig"][thing] == sigC, d4
+    pump.dequeue(root, thing)
+    # 第 5 轮 sigA：紧邻 last_fail_sig=sigC != sigA，历史累计第 3 次 → 护栏③（新106）硬停并含换层
+    out5, w5 = run_round(P)
+    assert w5 is not None and w5.reason == "要返工", (out5, w5)
+    assert "护栏③（新106）" in w5.action and "换层" in w5.action and "原则四硬停派" in w5.action, w5.action
+    assert not os.path.isfile(qb), "新106 触发后不得自动入队"
+    d5 = disk()
+    assert d5["fail_sig_history"][thing] == [sigA, sigB, sigA, sigC, sigA] and d5["last_fail_sig"][thing] == sigA, d5
+    ev = open(os.path.join(root, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+    assert "新106" in ev and "换层" in ev and "要返工" in ev, ev
+    # decide() 被拦下时与 conclude() 一致：同样落盘 last_fail_sig 与 fail_sig_history
+    def mk_ctx():
+        def emit(root_, st_, reason, action, job="", level="notify", step_mode=False):
+            raise pump.Wake(reason, action, job, level)
+        return pump_rework.ctx_of(emit, True, set(), lambda *a: None, pump.save_state, lambda *a: None)
+    def rw_of(problem, key=1.0):
+        return {"key": key, "parts": {"审查": {"verdict": "FAIL", "engine": "zcode", "report": "",
+                                                "problems": [problem], "note": ""}}}
+    sigD = pump_rework.fail_signature(findings=[P])
+    sigE = pump_rework.fail_signature(findings=[Q])
+    assert sigD and sigE and sigD != sigE
+    # decide 被轮次已满拦下：新指纹也要写入 last_fail_sig 与 fail_sig_history 并持久化
+    dt1 = "d106a"
+    st_d = {"rounds": {dt1: 2}}
+    raised = False
+    try:
+        pump_rework.decide(root, st_d, dt1, rw_of(P), brief, mk_ctx())
+    except pump.Wake as w:
+        raised = True
+        assert w.reason == "要返工" and "轮次已满" in w.action, (w.reason, w.action)
+    assert raised, "decide 拦下应叫醒"
+    dd = disk()
+    assert dd["last_fail_sig"][dt1] == sigD and dd["fail_sig_history"][dt1] == [sigD], dd
+    # decide 被新106拦下：last_fail_sig 更新为当轮指纹并持久化，历史累计不丢
+    dt2 = "d106b"
+    st_d2 = {"last_fail_sig": {dt2: sigE}, "fail_sig_history": {dt2: [sigD, sigE, sigD]}}
+    raised = False
+    try:
+        pump_rework.decide(root, st_d2, dt2, rw_of(P), brief, mk_ctx())
+    except pump.Wake as w:
+        raised = True
+        assert w.reason == "要返工" and "护栏③（新106）" in w.action and "换层" in w.action, (w.reason, w.action)
+    assert raised, "decide 新106 应叫醒"
+    dd2 = disk()
+    assert dd2["last_fail_sig"][dt2] == sigD and dd2["fail_sig_history"][dt2] == [sigD, sigE, sigD], dd2
+    ev2 = open(os.path.join(root, ".factory", "pump", "events.jsonl"), encoding="utf-8").read()
+    assert "护栏③（新106）" in ev2 and "换层" in ev2, ev2
+    print("CONC106OK")
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYCONC106
+)"; a=$?
+case "$conc_out" in *CONC106OK*) b=0;; (*) b=1;; esac
+[ "$a$b" = 00 ] || { echo "--61 conclude/decide 多轮失败累计历史--"; printf '%s\n' "$conc_out" | tail -50; }
+ok "pump.conclude 真实主路径累计历史回归与 decide 一致：连续/非连续多轮失败（sigA→sigB→sigA 即使轮次已满被拦也落 history 并持久化，主控重派 rounds 归零后 sigC 再 sigA）触发真实护栏③（新106）硬停返工且事件含换层；decide 被轮次已满/新106拦下同样落盘 last_fail_sig 与 fail_sig_history $a$b" $(( a | b ))
