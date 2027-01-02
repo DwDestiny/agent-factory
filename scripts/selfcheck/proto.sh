@@ -908,6 +908,51 @@ def p2_http_multi():
         ia.close(); ib.close()
     return "同进程两个 serve_http 端口、令牌、Server 各归各的（他实例令牌 401，_Handler 类上没有 cfg）；另一条连接 $/cancelRequest 裁掉在途请求（-32800）；YCP_PROTO_TOKEN 读完弹出"
 
+def p2_http_shutdown_race():
+    base = os.path.join(T, "hsr"); os.makedirs(base, mode=0o700); os.chmod(base, 0o700)
+    TOK = "R" * 40
+    tf = os.path.join(base, "http.token"); open(tf, "w", encoding="utf-8").write(TOK + "\n"); os.chmod(tf, 0o600)
+    orig, seen = proto_transport._Handler._send, []
+    def spy(handler, *args, **kwargs):
+        stop = handler.server.cfg["stop"]
+        seen.append(("before", stop.is_set()))
+        out = orig(handler, *args, **kwargs)
+        seen.append(("after", stop.is_set()))
+        return out
+    proto_transport._Handler._send = spy
+    ip = None
+    try:
+        ip = InProc(TOK, "hsr-ip")
+        st, _, data = post(ip.port, "ycp/shutdown", 41, token=TOK)
+        assert st == 200 and rmsg(data).get("result", {}).get("ok") is True, (st, data)
+        end = time.time() + 5
+        while len(seen) < 2 and time.time() < end: time.sleep(0.01)
+        assert seen == [("before", False), ("after", False)], "响应写完前就置了 stop：%r" % (seen,)
+        end = time.time() + 5
+        while not ip.stop.is_set() and time.time() < end: time.sleep(0.01)
+        assert ip.stop.is_set(), "响应发完后 stop 没置"
+    finally:
+        proto_transport._Handler._send = orig
+        if ip: ip.close()
+    note = (json.dumps({"jsonrpc": "2.0", "method": "ycp/shutdown"}) + "\n").encode("utf-8")
+    for i in range(4):
+        p = p2_start(["--http", "127.0.0.1:0", "--token-file", tf])
+        try:
+            port = p2_listening(p)["port"]
+            st, _, data = http_raw(port, "POST", "/rpc", J + [("Content-Length", str(len(note)))], note, token=TOK)
+            assert st == 204 and data == b"", ("通知帧 ycp/shutdown 没收到 204", i, st, data)
+            assert p.wait(10) == 0, ("通知帧停机后进程没退 0", i, p.returncode)
+        finally: p2_stop(p)
+        p = p2_start(["--http", "127.0.0.1:0", "--token-file", tf])
+        try:
+            port = p2_listening(p)["port"]
+            st, _, data = post(port, "ycp/shutdown", 100 + i, token=TOK)
+            m = rmsg(data)
+            assert st == 200 and m.get("jsonrpc") == "2.0" and m.get("id") == 100 + i and (m.get("result") or {}).get("ok") is True, ("普通 ycp/shutdown 没收到完整 200 应答", i, st, data)
+            assert p.wait(10) == 0, ("普通停机后进程没退 0", i, p.returncode)
+        finally: p2_stop(p)
+    return "HTTP ycp/shutdown 先写并 flush 完整 200/204 响应再置 stop（InProc 钩子核 _send 前/后 stop 仍为 False、响应后为 True）；真进程 4 轮 200/204 停机均无 RemoteDisconnected 且退 0"
+
 def p2_sse():
     old = proto_transport.SSE_IDLE_S
     proto_transport.SSE_IDLE_S = 0.05
@@ -973,6 +1018,7 @@ CHECKS = [
     ("Phase 2 组 3：UDS 安全拒绝与清理", p2_unix_guard),
     ("Phase 2 组 4：HTTP 令牌优先级、坏令牌文件拒启与鉴权守卫矩阵", p2_http),
     ("Phase 2 组 4：HTTP 双实例隔离与跨连接 $/cancelRequest", p2_http_multi),
+    ("Phase 2 组 4：HTTP ycp/shutdown 响应先于 stop 事件竞态回归", p2_http_shutdown_race),
     ("Phase 2 组 5：SSE 首帧、游标、过滤、resync、400、心跳与断线回收", p2_sse),
 ]
 for label, fn in CHECKS:
