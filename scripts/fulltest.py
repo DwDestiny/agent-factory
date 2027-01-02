@@ -1305,7 +1305,7 @@ _EXIT_ZERO_BEFORE_RE = re.compile(
     r"|" + _SAFE_EXIT_LEAD + r"(?:exit|return|status)[_ ]?code[\"']?\s*(?:[:=：]\s*|\s+)"
     r"|(?<![A-Za-z_])(?:status|code|check)\s*=\s*"
     r"|体检\s*[：:]\s*"
-    r"|[\"']?(?:rc|steal|added|modified|removed|deleted|filesNeedingReindex|pending|orphans?|untracked|retries|offset|index|page|depth|diff|delta|violations?)[\"']?\s*[:=：]\s*"
+    r"|[\"']?(?:(?<![A-Za-z0-9_])rc|steal|added|modified|removed|deleted|filesNeedingReindex|pending|orphans?|untracked|retries|offset|index|page|depth|diff|delta|violations?)[\"']?\s*[:=：]\s*"
     r")[\"']?\s*$",
     re.IGNORECASE,
 )
