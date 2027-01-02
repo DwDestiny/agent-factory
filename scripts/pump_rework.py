@@ -608,15 +608,31 @@ def _test_diff_violation(wt, base_ref=""):
 
 
 
+WIP_SUBJECT_PREFIX = "fac 在被掐断时替工人保存"
+
+
+def is_wip_commit_subject(subject):
+    """自动 WIP 抢救提交判定：主题以「fac 在被掐断时替工人保存」开头，或 wip:/[wip] 大小写不敏感前缀。"""
+    s = str(subject or "").strip()
+    if not s:
+        return False
+    if s.startswith(WIP_SUBJECT_PREFIX):
+        return True
+    low = s.lower()
+    return low.startswith("wip:") or low.startswith("[wip]")
+
+
 def check_rework_commits(*, wt, base_ref="", required_items=0):
     """护栏④的提交数闸：required_items>=1 时，本轮 before_head..HEAD 的非 WIP 提交数必须 >= required_items。
-    自动 WIP 提交（主题以「fac 在被掐断时替工人保存」开头）不计入。"""
+    自动 WIP 提交（主题以「fac 在被掐断时替工人保存」开头，或 wip:/[wip] 前缀）不计入。
+    新127：before_head 本身是自动 WIP 提交且 HEAD 未前进（零编辑直接承接），或本轮区间仅含自动 WIP 提交，
+    即使 required_items=0 也硬拦。"""
     try:
         ri = int(required_items)
     except (TypeError, ValueError):
         ri = 0
-    if ri < 1:
-        return ""
+    if ri < 0:
+        ri = 0
     if not wt or not os.path.isdir(wt):
         return ""
     def git(*args):
@@ -631,6 +647,7 @@ def check_rework_commits(*, wt, base_ref="", required_items=0):
     h = git("rev-parse", "--verify", "HEAD")
     if not h or h.returncode != 0:
         return ""
+    head = (h.stdout or "").strip()
     br = str(base_ref or "").strip()
     if not br:
         return ""
@@ -641,11 +658,18 @@ def check_rework_commits(*, wt, base_ref="", required_items=0):
     anc = git("merge-base", "--is-ancestor", base, "HEAD")
     if not anc or anc.returncode != 0:
         return ""
+    bs = git("log", "-1", "--format=%s", base)
+    base_subj = (bs.stdout or "").strip() if bs and bs.returncode == 0 else ""
+    base_is_wip = is_wip_commit_subject(base_subj)
     p = git("log", "--format=%s", base + "..HEAD")
     if not p or p.returncode != 0:
         return ""
     subjects = [ln for ln in (p.stdout or "").splitlines() if ln.strip() != ""]
-    non_wip = [ln for ln in subjects if not ln.startswith("fac 在被掐断时替工人保存")]
+    non_wip = [ln for ln in subjects if not is_wip_commit_subject(ln)]
+    if base_is_wip and head == base:
+        return "新127：HEAD 仍是自动 WIP 抢救提交且本轮零新增非 WIP 提交，禁止零编辑承接 WIP"
+    if subjects and not non_wip:
+        return "新127：本轮 before_head..HEAD 仅含自动 WIP 抢救提交（%s 个），无任何非 WIP 提交，禁止承接 WIP" % len(subjects)
     if len(non_wip) < ri:
         return "required_items=%s 但本轮非 WIP 提交仅 %s 个" % (ri, len(non_wip))
     return ""
@@ -850,13 +874,16 @@ def check_auto_rework(root=None, st=None, thing="", plan=None, max_rounds=None, 
             if rwtext.strip():
                 ri = _rework_required_items(rwtext)
         commit_bad = ""
-        if not bad and (rounds >= 1 or ri >= 1) and base_ref:
-            need_commits = max(1, ri)
+        if not bad and base_ref:
+            need_commits = max(1, ri) if (rounds >= 1 or ri >= 1) else 0
             commit_bad = check_rework_commits(wt=wt, base_ref=base_ref, required_items=need_commits)
         if bad:
             deny = "护栏④：返工本轮提交{}，违反锁死原地盘与禁删测试断言，停止自动返工，升级主控 AI 做技术决策".format(bad)
         elif commit_bad:
-            deny = "护栏④：返工本轮提交数不足（{}），停止自动返工，升级主控 AI 做技术决策".format(commit_bad)
+            if "新127" in commit_bad:
+                deny = "护栏④（新127）：{}，停止自动返工，升级主控 AI 做技术决策".format(commit_bad)
+            else:
+                deny = "护栏④：返工本轮提交数不足（{}），停止自动返工，升级主控 AI 做技术决策".format(commit_bad)
 
     ok = not deny
     if ok:
