@@ -1190,7 +1190,8 @@ done
 ok "入队硬检查·新118 换层：引号拆词/空引号/反斜杠/变量赋值/命令替换（echo、echo -n、printf %s、空 $()、空反引号）/参数缺省展开（-、:-、:=、=）/bash -c 引号 git/python3 -c 常量拼接 status 与展示型 diff 一律退 2；\${S-} 断言、test -z、git diff --exit-code、python3 -c assert 放行退 0" $n118r2_bad
 
 # 24. 新97 多节求和硬拦（返工第 1 轮）：单条判据串 3 节必拦退 2；串 2 长节估时和 >300s 必拦退 2；
-#     拆成两条独立判据每条 1 节必绿退 0；单条单节 >=240s（pstep）只出提醒不拦（退 0）。
+#     拆成两条独立判据每条 1 节（两条都 <240 秒，不触发新27 提醒）必绿退 0；单条单节 >=240s（pstep）只出提醒不拦（退 0）。
+#     估时和从 common.sh 的 sc_shards 现算（新128：不写死字面量，校准估时后仍自洽）。
 #     （负向核对见 A1 撤修：去掉新97 多节求和段，three/long 退 0 红）
 mkdir -p "$T/n97r2"
 n97r2brief() { { printf '角色：作者\n地盘：scripts/forms.py\n预估：5 分 10 行\n\n# 任务\n\n改一行。\n\n## 判据\n'; cat; } > "$T/n97r2/$1.md"; }
@@ -1202,7 +1203,7 @@ n97r2brief long2 <<'E'
 E
 n97r2brief split2 <<'E'
 - A1 [测试] ./fac selfcheck --only gates2a → 退出 0
-- A2 [测试] ./fac selfcheck --only gates2b → 退出 0
+- A2 [测试] ./fac selfcheck --only gates → 退出 0
 E
 n97r2brief single_slow <<'E'
 - A1 [测试] ./fac selfcheck --only pstep → 退出 0
@@ -1210,13 +1211,16 @@ E
 for nm in three long2 split2 single_slow; do
   (cd "$H" && bash .factory/brief-check.sh "$T/n97r2/$nm.md" testjob 作者) > "$T/n97r2/$nm.out" 2> "$T/n97r2/$nm.err"; echo $? > "$T/n97r2/$nm.rc"
 done
+n97r2_sum="$(bash -c '. "$1" >/dev/null 2>&1; sc_shards' _ "$H/scripts/selfcheck/common.sh" | awk -F'\t' '$2=="gates2a.sh"||$2=="gates2b.sh"{s+=$3} END{print s+0}')"
 n97r2_bad=0
+[ "$n97r2_sum" -gt 300 ] || { echo "--n97-r2-- 分片表 gates2a+gates2b 估时和 ${n97r2_sum}（应 >300）"; n97r2_bad=1; }
+
 { [ "$(cat "$T/n97r2/three.rc")" = 2 ] && has "$(cat "$T/n97r2/three.out")" '单条判据点名了 3 个自检节' && has "$(cat "$T/n97r2/three.out")" '拆成独立判据'; } || n97r2_bad=1
-{ [ "$(cat "$T/n97r2/long2.rc")" = 2 ] && has "$(cat "$T/n97r2/long2.out")" '单条判据点名了 2 个自检节' && has "$(cat "$T/n97r2/long2.out")" '估时求和 343 秒（>300）' && has "$(cat "$T/n97r2/long2.out")" '拆成独立判据'; } || n97r2_bad=1
+{ [ "$(cat "$T/n97r2/long2.rc")" = 2 ] && has "$(cat "$T/n97r2/long2.out")" '单条判据点名了 2 个自检节' && has "$(cat "$T/n97r2/long2.out")" "估时求和 ${n97r2_sum} 秒（>300）" && has "$(cat "$T/n97r2/long2.out")" '拆成独立判据'; } || n97r2_bad=1
 { [ "$(cat "$T/n97r2/split2.rc")" = 0 ] && [ ! -s "$T/n97r2/split2.out" ] && [ ! -s "$T/n97r2/split2.err" ]; } || n97r2_bad=1
 { [ "$(cat "$T/n97r2/single_slow.rc")" = 0 ] && [ ! -s "$T/n97r2/single_slow.out" ] && has "$(cat "$T/n97r2/single_slow.err")" '分片表估时' && has "$(cat "$T/n97r2/single_slow.err")" '（>=240）'; } || n97r2_bad=1
 [ "$n97r2_bad" = 0 ] || { echo "--n97-r2--"; for nm in three long2 split2 single_slow; do echo "# $nm rc=$(cat "$T/n97r2/$nm.rc")"; cut -c1-260 "$T/n97r2/$nm.out" "$T/n97r2/$nm.err"; done; }
-ok "入队硬检查·新97 多节求和：单条判据串 3 节（metrics+uipair+uishots）与串 2 长节求和 >300s（gates2a+gates2b=343s）退 2 并提示拆成独立判据；拆成两条各 1 节退 0；单条单节 >=240s（pstep）退 0 只出提醒" $n97r2_bad
+ok "入队硬检查·新97 多节求和：单条判据串 3 节（metrics+uipair+uishots）与串 2 长节求和 >300s（gates2a+gates2b=${n97r2_sum}s）退 2 并提示拆成独立判据；拆成两条各 1 节退 0；单条单节 >=240s（pstep）退 0 只出提醒" $n97r2_bad
 
 # 25. 新117 符号与缺省值核对（返工第 1 轮）：不存在的符号出提醒、存在的符号零提醒；
 #     CI_WAIT_S/FAC_AUTO_REWORK 缺省值写错（缺省/默认值/默认 等写法）出提醒，正确默认值零提醒；
