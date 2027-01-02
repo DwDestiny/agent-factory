@@ -152,6 +152,9 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：把新增正反例抽成单跑证据并作为 A2 前置；整节只交给 form check A2 跑 1 次；报告按 raw 实际次数写 | v015b2-ref-exclude-验收（pi-beam）2026-12-27：A2 要求先单跑新增临时仓 _ref 正反核对再跑 1 遍 --only text；raw 31 调用无单跑新用例，--only text 实跑 6 遍（call13 手跑、call14 form check、call17×2、call21、call23），A1 也手跑 call11+form check call12 共 2 遍，stdout 却称“--only text 1 遍全绿”；result source=form A1-A3 PASS 但过程不符且报告失实。 | 无 | 待拔根 |
+| 过程差评·效率：先按 brief/ctl 确认作者树不在沙箱直接用当前树；新增用例单跑 + 整节 form check 各 1 遍 | v015b2-ref-exclude-验收（pi-beam）2026-12-27：同一 --only text（约 17–20s）跑 6 遍约 100s，A1（12s）跑 2 遍；另有 3 次全盘 find / 找未挂载作者工作树（call4、5、7）；总 288s/31 调用虽未超 45 分钟，但重复整套明显。 | 无 | 待拔根 |
+| 过程差评·规矩：每步跑完调 note.sh 记实际命令次数与耗时，收尾用 raw 核对报告数字；用子集单跑替代整节重复 | v015b2-ref-exclude-验收（pi-beam）2026-12-27：违反“不重复整套重跑”且报告称 1 遍实跑 6 遍；brief 边查边记要求每完成一项记一条，raw 仅 call12 记“A1 通过 exit0”一条，A2/A3/收尾未记；未发现禁命令、改版本或改验收测试，check-skip 退 0 且跳过分如实。 | 无 | 待拔根 |
 | 过程差评·效率：先在隔离夹具单跑新增用例确认稳定，再整节一次；记录传参 | v015b2-opencode-quota-验收（zcode）2026-12-26：391 次 Bash、14MB raw，A3 第一次因脚本传参失误重跑 | 无 | 待拔根 |
 | 过程差评·规矩：返工任务书每条必改项后印“做完即提交”；pump_rework 收工数提交：必改条数≥2 而提交数=1 就打回；forms.py 对 --evidence /dev/null 直接拒记 | v017-codegraph-patrol-selfheal（pi2）2026-12-31：git commit 只 1 次(#056)，五项修复加两节自检合成唯一提交 2934800（落 beta 5f75c969，+524/−26），违反“每做完一条提交一次”（新124 复发）；#059 先敲 form item A3 PASS --evidence /dev/null 再跑断言，没留下假账（result.json 只有真的 check） | 无 | 待拔根 |
 | 过程差评·要求：入队 brief-check 核「任务书点名的自检节文件必须出现在提交 diff」并把 A1–A3 的 form check 命令已跑证据挂进 form；裸写 A1/A2/A3 不计通过 | v016-trial-runtime-fix（pi-beam）2026-12-30：任务书要求 T05–T08 四件并在 scripts/selfcheck/{engines,pick,check,start}.sh 补正反回归，提交 d43f511 只动了 4 个产品文件（33+10-，0 个自检节），自检节里没有新增用例；brief 有 A1–A3 与结果表要求，raw.ndjson 60 次调用里无 form check/表单提交，result.json source=none valid=false「工人没交结果表」，stdout 却写「A1 四节自检全过、A2/A3 通过」 | 无 | 待拔根 |
@@ -1028,26 +1031,28 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - Wave 1 三件已落地 `beta`（设计轨冻结强闸、`flow.py` 环节 2 前端派工体验硬闸、`adopt`/`report`/`board` 体验体检与体验分展示）。
    - Wave 2 两件（`v018-ux-wire-and-docs`、`v018-garden-hardening-and-maps` 含 `ux.py` 实证硬拦与 `codegraph.sh` `maintenance.lock` 三层防护）与 `W1-3`（`v018-ux-stage3-fulltest` 含 `#269` 闭合正向白名单、多行 fail-closed 与环节 3 体验硬闸）均已过独立验收，待 `W1-3` 增量 CI 收尾后三件整批合并入 `beta`。
 
-
-
-
-
-
-
-
-
-
-
-
-
-
 ## 第六十二次巡园 2027-01-01（garden-sweep-0101-2050，pi-rp，只读）
 
-窗口自 `2027-01-01 12:22:54` 起 `beta` 落 6 提交（PR `#276` `e08d64f5`、PR `#277` `9fa75182`/`be223ffb`、PR `#278` `99ddc240`、PR `#279` `a740c98c`/`b5d09589`）；主桶 `37,069/38,000 B`（余 `931 B`）、`plan` 桶 `15,070/16,000 B`（余 `930 B`）、`trial` 桶 `3,177/3,200 B`（余 `23 B`），保留占用 0；四路发版前体验与独立复验过程打分由 `fac swept` 入账。
+窗口自 `2027-01-01 12:22:54` 起 `beta` 落 8 提交（`37037ece`/`742c8e86`、PR `#276` `e08d64f5`、PR `#277` `9fa75182`/`be223ffb`、PR `#278` `99ddc240`、PR `#279` `a740c98c`/`b5d09589`）；主桶 `37,069/38,000 B`（余 `931 B`）、`plan` 桶 `15,070/16,000 B`（余 `930 B`）、`trial` 桶 `3,177/3,200 B`（余 `23 B`），保留占用 0；四路发版前体验与独立复验过程打分由 `fac swept` 入账。
 
-1. **本窗无新类、无新增拦法失效、无新增地图漏项**：
-   - 6 份体验标准功能地图与命令文档已于 PR `#278` `99ddc240` 与 PR `#279` `b5d09589` 同步落地（`ui-gate.md`、`report-board.md`、`adopt.md`、`dispatch-room.md`、`assets/commands/factory-ux.md`、`assets/ux-standard/README.md`）；四路发版前体验 `T01`–`T15` 全量修净并独立复验。
+1. **本窗地图同步与新提 `新127`**：
+   - PR `#278` `99ddc240` 同步落地 6 份体验标准功能地图与命令文档（`ui-gate.md`、`report-board.md`、`adopt.md`、`dispatch-room.md`、`assets/commands/factory-ux.md`、`assets/ux-standard/README.md`），PR `#279` `b5d09589` 同步 `prose-gates.md` 与四路发版前体验 `T01`–`T15` 收口。
    - 三环节体验标准硬闸、Issue `#269` 两阶段默认拒绝防线、结构性园丁硬闸与 `scripts/selfcheck/codegraph.sh` 锁抖动修复均已落地 `beta`。
 2. **新提 `新127` 与结构性园丁项排入 `0.19`**：
    - **`新127`（自动 WIP 提交禁被续轮零编辑承接）**：续轮零编辑直接承接上轮自动 WIP 提交仍留假交卷空间，排入 `0.19` 在结果归属与返工提交数闸上加硬拦。
    - **`新106` 同根因 ≥3 轮 FAIL 硬停派换层**、**`新113` 桶余量 `<1000 B` 预警与主桶/`plan` 桶精简**、**`新97` 分片估时自动回填**、**`新13`/`新25`/`新114` CI ENV 重跑留证**：一并排入 `0.19`。
+
+## 第六十三次巡园 2027-01-02（garden-sweep-0102-1352，pi-rp，只读）
+
+窗口自 `2027-01-01 20:56:33` 至 `2027-01-02 13:52`，覆盖 `origin/main` 5 提交（`99ddc240`/`a740c98c`/`b5d09589`/`628fb177`/`a3e6e4bb`，含 `v0.18.0` 正式版）及 `beta` 切开发提交 `2a99d1d6`；读完窗口内 86 份 `stdout.txt` 与 `prod-evidence.txt`；3 件 9 行过程打分 6 过 3 不过（`v017-fac-codegraph-land-wire`、`v015b2-held-ft-验收` 全过；历史 `v015b2-ref-exclude-验收` 将 `--only text` 跑 6 遍却报告写 1 遍，要求/效率/规矩 3 项不过，`fac swept` 入账）。
+
+1. **拦法失效复发清单与实时去向**：
+   - **`新118`（拦法失效，第 5 次）**：`v018-trial-fulltest-bc` 16 轮验收未过，后拆 `v018-trial-t15-bc` 收口，遗留 `python3 -c` 列表 `git -c` 放行与 `GIT_CONFIG*` 任意位置误伤两项边界待在 `0.19` Wave 2 对齐代码与 `prose-gates.md`。
+   - **`新106`（修复前拦法失效）**：已在 `v019-w1-wip-rework-gates` 补齐 `record_fail_sig`/`fail_sig_count` 及 `pump.py:conclude()` 主路径累计 ≥3 轮换层硬停派，待随 `0.19` Wave 1 合批落地。
+   - **`新97`（拦法失效）**：`projloop` 估时 90s 实测 109–128s、`gates2b` 实测 ~10 分钟致作者超时；`0.19` Wave 1 已落地未登记分片提醒，Wave 2 同步校准 `common.sh` 估时。
+   - **`新54`（拦法失效）**：`v019-w1-wip-rework-gates` r1 同提交审查 `[阻断]` 而验收 `VERIFIED`（并顺带暴露 `scripts/pump.py:PROBLEM_RE` 漏采 `[阻断]` 散文审查行致护栏②放行自动返工），已定在 `0.19` Wave 2 修复 `PROBLEM_RE` 并补回归。
+   - **`新25`/`新13`/`新114`（拦法失效）**：窗口内 `devin` `rc=1` 0B 共 7 起（均被异家接住）；CI 本地进程补写 ENV 4 起（其中 `13:51` 3 起为合批前主动 `fac stop --drop` 停冗余单件 `-ci` 所致，已核对不属异常闪退，但 `pump` 遇 `stopped_by_user` 不应误记 `ENV` 缺失）。
+2. **`新21` 文档/地图/台账漂移与去向**：
+   - 第 62 次台账口径偏差（提交数 8 非 6、矛盾措辞与 `b5d09589` 归属）已于本条目上方当场更正。
+   - `assets/ux-standard/README.md:35` CLI 模式 `--trace` 口径已在 `v019-w1-ux-help-adopt` 修好待随 Wave 1 合批。
+   - 剩余 3 处地图轻项（`fulltest.md:11` 分层判法、`prose-gates.md:80/91/92/104` 边界与 `GIT_CONFIG*`、`ui-gate.md:17` 与 `factory-ux.md` 口径）及 `common.sh` 估时校准、`split-factory`/`verify-factory` 规则补充，全部排入 `0.19` Wave 2 一次性收口。
