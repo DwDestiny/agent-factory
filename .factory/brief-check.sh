@@ -628,8 +628,30 @@ if crit_body:
     N118_ENV = re.compile(r'''^(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)|env|command|exec|time|nice|nohup)\s+)*''')
     # 子命令后面不能紧跟字母/数字/_/-：git diff-tree、git difftool 不是 diff，git status 后也不会接别的子命令
     N118_GIT = re.compile(r'''(?<![A-Za-z0-9_.-])(?:(?:/[^\s"'`]+/)?git(?:\s+(?:(?:-[Cc]|--git-dir|--work-tree)\s+\S+|-\S+))*|\$\(\s*command\s+-v\s+git\s*\)|`command\s+-v\s+git`|\$\{GIT:-git\}|\$GIT(?![A-Za-z0-9_]))\s+(status|diff)(?![A-Za-z0-9_-])(.*)''')
-    # git diff 只有带 --exit-code/--quiet 才会因「有差异」退非 0；其余任何写法（--name-only/--stat/--summary/--patch-with-stat、裸 diff）都恒退 0
-    N118_DIFF_QUIET = re.compile(r'''(?:^|\s)(?:--exit-code|--quiet)(?=\s|=|$)''')
+    # git diff 只有带有效的 --exit-code/--quiet 才会因「有差异」退非 0；其余任何写法（--name-only/--stat/--summary/--patch-with-stat、裸 diff）都恒退 0
+    # 切词后顺序扫描到 `--` 为止（之后是 pathspec，不再认选项）；--no-exit-code/--no-quiet 按出现顺序取反
+    def n118_diff_has_exit_flag(rest):
+        if isinstance(rest, str):
+            try:
+                toks = shlex.split(rest)
+            except ValueError:
+                toks = rest.split()
+        else:
+            toks = list(rest)
+        exit_code = False
+        quiet = False
+        for tok in toks:
+            if tok == "--":
+                break
+            if tok == "--exit-code":
+                exit_code = True
+            elif tok == "--no-exit-code":
+                exit_code = False
+            elif tok == "--quiet":
+                quiet = True
+            elif tok == "--no-quiet":
+                quiet = False
+        return exit_code or quiet
     # exit 的实参：exit(...) 取括号里的，exit X 取紧挨的一个词；语句修饰式 exit if 0 的 exit 本身不带实参
     N118_EXIT_ARG = re.compile(r'''(?<![A-Za-z0-9_])exit(?:\s*\(((?:[^()]|\([^()]*\))*)\)|\s*([^\s();{}"']*))''')
     N118_EXIT_MODIFIER = re.compile(r'''^(?:if|unless|while|until|for|foreach|when)(?![A-Za-z0-9_])''')
@@ -639,6 +661,77 @@ if crit_body:
     N118_PY_GIT = re.compile(r'''([\[(])\s*\\?['"]?git\\?['"]?\s*,\s*\\?['"]?(status|diff)\\?['"]?''')
     N118_PY_LIST_SEP = re.compile(r'''[\\'",]+''')
     N118_PY_GIT_CLOSE = {"[": "]", "(": ")"}
+    N118_GIT_TOKEN = re.compile(r'''(?<![A-Za-z0-9_.-])(?:(?:/[^\s"'`]+/)?git(?![A-Za-z0-9_.-])|\$\(\s*command\s+-v\s+git\s*\)|`command\s+-v\s+git`|\$\{GIT:-git\}|\$GIT(?![A-Za-z0-9_]))''')
+    N118_GIT_CONFIG_ENV = re.compile(r'''(?<![A-Za-z0-9_])GIT_CONFIG(?:_[A-Za-z0-9_]+)?=''')
+    def n118_git_args(tail):
+        head = tail.split("|", 1)[0]
+        try:
+            return shlex.split(head)
+        except ValueError:
+            return head.split()
+    def n118_git_parse(tail):
+        toks = n118_git_args(tail)
+        c_values, config_env, sub, i = [], False, "", 0
+        while i < len(toks):
+            t = toks[i]
+            if t == "--":
+                break
+            if t == "-c":
+                c_values.append(toks[i + 1] if i + 1 < len(toks) else "")
+                i += 2
+                continue
+            if t.startswith("-c") and len(t) > 2:
+                c_values.append(t[2:])
+                i += 1
+                continue
+            if t == "--config-env":
+                config_env = True
+                i += 2
+                continue
+            if t.startswith("--config-env="):
+                config_env = True
+                i += 1
+                continue
+            if t in ("-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source"):
+                i += 2
+                continue
+            if t.startswith("-"):
+                i += 1
+                continue
+            sub = t
+            i += 1
+            break
+        return sub, c_values, config_env, toks[i:]
+    def n118_config_alias_write(sub, rest):
+        if sub != "config":
+            return False
+        read_only = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l",
+                     "--show-origin", "--show-scope", "--name-only", "--unset", "--unset-all",
+                     "--remove-section", "--rename-section", "--edit"}
+        takes_arg = {"--file", "-f", "--blob", "--type", "--default", "--comment"}
+        positionals, i = [], 0
+        while i < len(rest):
+            t = rest[i]
+            if t in takes_arg:
+                i += 2
+                continue
+            if t.startswith(("--file=", "--blob=", "--type=", "--default=", "--comment=")):
+                i += 1
+                continue
+            if t in read_only:
+                return False
+            if t.startswith("-"):
+                i += 1
+                continue
+            positionals.append(t)
+            i += 1
+        if len(positionals) >= 3 and positionals[0] == "set":
+            key = positionals[1]
+        elif len(positionals) >= 2:
+            key = positionals[0]
+        else:
+            return False
+        return bool(re.match(r"^alias\.[A-Za-z0-9_.-]+$", key))
     def n118_lead(s):
         s = n118_outer_strip(s)
         for _ in range(10):
@@ -749,10 +842,32 @@ if crit_body:
         for st in n118_pipe_stages(s)[:-1]:
             start += len(st) + 1
         return start
+    def n118_scan_config_injection(seg, out):
+        matches = list(N118_GIT_TOKEN.finditer(seg))
+        if not matches:
+            return
+        has_env = bool(N118_GIT_CONFIG_ENV.search(seg))
+        if has_env:
+            n118_add(out, "git config", seg)
+        for gm in matches:
+            sub, c_values, config_env, rest = n118_git_parse(seg[gm.end():])
+            if n118_config_alias_write(sub, rest):
+                n118_add(out, "git config", seg)
+                continue
+            if c_values or config_env:
+                exempt = (
+                    not has_env and not config_env and bool(c_values)
+                    and all(v == "core.quotepath=false" for v in c_values)
+                    and sub != "status"
+                    and (sub != "diff" or n118_diff_has_exit_flag(rest))
+                )
+                if not exempt:
+                    n118_add(out, "git config", seg)
     def n118_scan_segment(seg):
         seg = n118_lex_normalize(seg)
         out = []
         last_at = n118_last_stage_start(seg)
+        n118_scan_config_injection(seg, out)
         for m in N118_GIT.finditer(seg):
             sub, rest = m.group(1), m.group(2)
             if sub == "status":
@@ -760,7 +875,7 @@ if crit_body:
             else:
                 # 选项只认管道符之前的：管道后面别的命令的 --exit-code 不是 git diff 的；不在最后一段时带 --exit-code 也被吞
                 opt_rest = rest.split("|", 1)[0]
-                if m.start() < last_at or not N118_DIFF_QUIET.search(opt_rest):
+                if m.start() < last_at or not n118_diff_has_exit_flag(opt_rest):
                     n118_add(out, "git diff", seg)
         # 段首 python/python3 的载荷里以列表/元组形式调 git（且段内无 assert/sys.exit/raise 才走到这里）：同样是无断言恒退 0。
         # 列表里的选项带引号和逗号（['git','diff','--name-only',...]、[\"git\", \"diff\", \"--name-only\", ...]），先把它们抹成空白再认选项。
@@ -773,7 +888,7 @@ if crit_body:
                     close = N118_PY_GIT_CLOSE[lm.group(1)]
                     end = seg.find(close, lm.end())
                     chunk = N118_PY_LIST_SEP.sub(" ", seg[lm.start(): end + 1 if end > 0 else len(seg)])
-                    if not N118_DIFF_QUIET.search(chunk):
+                    if not n118_diff_has_exit_flag(chunk):
                         n118_add(out, "git diff", seg)
         return out
     def n118_lex_normalize(s, varmap=None):
@@ -893,7 +1008,7 @@ if crit_body:
                 if vals[1] == "status":
                     out.append(("git status", payload))
                 elif vals[1] == "diff":
-                    if not any(v in ("--exit-code", "--quiet") for v in vals if v is not None):
+                    if not n118_diff_has_exit_flag([v for v in vals[2:] if v is not None]):
                         out.append(("git diff", payload))
         return out
 
@@ -977,6 +1092,8 @@ if crit_body:
             seen.add(key)
             if bare == "git status":
                 errs.append("判据里无断言的 `git status`（%s）：工作树有未提交改动时它仍恒退 0，`form check` 机械判 PASS 漏拦脏树；请改写为 test -z \"$(git status --short)\" 或用 python3 -c \"... assert ...\" 真断言" % seg.strip())
+            elif bare == "git config":
+                errs.append("判据里无断言的 git 配置注入（-c / --config-env / GIT_CONFIG* / git config alias.*）：请改写为真断言（如 test -z \"$(...)\" 或 python3 -c \"... assert ...\"）或去掉配置注入（仅豁免 -c core.quotepath=false）：%s" % seg.strip())
             else:
                 errs.append("判据里无断言的 `git diff --name-only`/`--stat` 等不带 `--exit-code`/`--quiet`（或退出码被管道吞掉）的 `git diff`（%s → %s）：它恒退 0、不会拦越界文件；请改用能证明「仅限」的写法：python3 -c \"... assert set(files) <= {...}\" 或 [ \"$(git diff --name-only <sha>..HEAD | wc -l)\" = 1 ] && git diff --name-only <sha>..HEAD | grep -qx <路径>（单条管道 grep 断言只证含有，不证仅限）；只核有没有差异就加 --exit-code" % (seg.strip(), mc.group(4).strip()))
 # 新68：发版/文档活（地盘含 CHANGELOG.md）正文反引号里点名的 scripts/<名>.sh|py、.agents/skills/… 文件必须真在仓里（或在 地盘： 里）。
@@ -1240,7 +1357,7 @@ _ux_head_re = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")
 _ux_fence_open_re = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _ux_fence_close_re = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _ux_field_re = re.compile(r"^\s*(?:地盘|工作树|依赖)\s*[：:]")
-_ux_ascii_re = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+_ux_ascii_re = re.compile(r"^[A-Za-z][A-Za-z0-9_\\-]*$")
 _ux_path_re = re.compile(r"\.[A-Za-z0-9_-]")
 def _ux_pathlike(_tok):
     return "/" in _tok or bool(_ux_path_re.search(_tok))
@@ -1249,10 +1366,57 @@ def _ux_strip_tail(_tok):
     if _m and not _ux_pathlike(_m.group(1)):
         return _m.group(1)
     return _tok
+def _ux_unquote(_tok):
+    out = []
+    i, n = 0, len(_tok)
+    quote = ""
+    while i < n:
+        ch = _tok[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            else:
+                out.append(ch)
+            i += 1
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = ""
+                i += 1
+                continue
+            if ch == "\\" and i + 1 < n:
+                nxt = _tok[i + 1]
+                if nxt in ('"', "\\", "$", "`"):
+                    out.append(nxt)
+                else:
+                    out.append(ch)
+                    out.append(nxt)
+                i += 2
+                continue
+            out.append(ch)
+            i += 1
+            continue
+        if quote == "`":
+            if ch == "`":
+                quote = ""
+            else:
+                out.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+        elif ch == "\\" and i + 1 < n:
+            out.append(_tok[i + 1])
+            i += 2
+            continue
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
 def _ux_dequote(_tok):
-    _tok = _tok.lstrip(" \"'`“”‘’【「『《（([{")
+    _tok = _tok.lstrip("“”‘’【「『《（([{")
     _tok = re.split(r"[^\x20-\x7e]|[,;()\[\]{}]", _tok, maxsplit=1)[0]
-    _tok = re.sub(r"[\"'`]", "", _tok)
+    _tok = _ux_unquote(_tok)
     return _ux_strip_tail(_tok)
 _ux_skip_level = 0
 _ux_fence = None   # (围栏字符, 长度)；闭合需同字符且长度 >= 开围栏

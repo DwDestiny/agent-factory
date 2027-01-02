@@ -1515,14 +1515,14 @@ mut("brief-old-fence.sh", r'''    if not _in_fence:
 mut("brief-old-indent.sh", r'''_ux_head_re = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")''', r'''_ux_head_re = re.compile(r"^\s*(#{1,6})[ \t]+(.*)$")''')
 mut("brief-old-reset.sh", r'''            if _ux_skip_level and _lvl <= _ux_skip_level:''', r'''            if _ux_skip_level and _lvl == _ux_skip_level:''')
 mut("brief-old-cont.sh", r'''        _nbs = len(_logical) - len(_logical.rstrip("\\"))''', r'''        _nbs = 0''')
-mut("brief-old-quote.sh", r'''    _tok = re.sub(r"[\"'`]", "", _tok)''', r'''    _tok = _tok''')
+mut("brief-old-quote.sh", r'''    _tok = _ux_unquote(_tok)''', r'''    _tok = _tok''')
 mut("brief-old-cn-dequote.sh", r'''def _ux_dequote(_tok):
-    _tok = _tok.lstrip(" \"'`“”‘’【「『《（([{")
+    _tok = _tok.lstrip("“”‘’【「『《（([{")
     _tok = re.split(r"[^\x20-\x7e]|[,;()\[\]{}]", _tok, maxsplit=1)[0]
-    _tok = re.sub(r"[\"'`]", "", _tok)
+    _tok = _ux_unquote(_tok)
     return _ux_strip_tail(_tok)''', r'''def _ux_dequote(_tok):
     _tok = _ux_strip_tail(_tok)
-    _tok = re.sub(r"[\"'`]", "", _tok)
+    _tok = _ux_unquote(_tok)
     return _ux_strip_tail(_tok)''')
 mut("brief-old-f2-join.sh", r'''        _logical = _logical[:-1] + _nxt''', r'''        _logical = _logical.rstrip(" \t")[:-1] + " " + _nxt.lstrip(" \t")''')
 mut("brief-old-f3-close.sh", r'''_ux_fence_close_re = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")''', r'''_ux_fence_close_re = re.compile(r"^ {0,3}(`{3,}|~{3,})")''')
@@ -1552,3 +1552,95 @@ PY
 { [ "$(cat "$T/uxsub/old_f3o.rc")" = 2 ] && has "$(cat "$T/uxsub/old_f3o.out")" 'validate-trace'; } || nux_bad=1
 [ "$nux_bad" = 0 ] || { echo "--ux-subcmd--"; for nm in $nux_names no_ux old_f1 old_f2 old_fence old_indent old_reset old_cont old_quote old_cn old_f2j old_f3c old_f3o; do echo "# $nm rc=$(cat "$T/uxsub/$nm.rc" 2>/dev/null)"; cut -c1-260 "$T/uxsub/$nm.out" "$T/uxsub/$nm.err" 2>/dev/null; done; }
 ok "入队硬检查·ux.py 子命令：非法 score/trace/evaluate_review（含 fac ui ux、ASCII 句点/斜线尾标点、中文标点/中文引号、反斜杠续行、引号包裹）退 2 并列出 validate-trace 等合法子命令；5 个合法子命令/-h/--help/<子命令>/中文标点后合法子命令/路径续写/中文散文/地盘头部单行多文件与跨行/引号包裹合法子命令与路径均退 0；标准不做小节「## 不做、不许碰、改一处要同步的」与「## 不做什么」内提及禁用命令放行、围栏内「## 不做」、4 空格缩进「    ## 不做」、「## 不做」后跟一级标题复位与正文/判据同样命令仍拦；第 4 轮 F1/F2/F3 中文标点与中文引号脱壳、POSIX 无缝续行与 CommonMark 围栏开闭正反样本全过；撤掉校验段、去掉尾标点剥离、改回旧不做标题判定、撤掉围栏/缩进/标题级别复位/续行合并/引号脱壳/中文标点脱壳/POSIX 续行/CommonMark 围栏开闭任一修复均必红（负向核对）" $nux_bad
+
+# 27. T15 收口：ux.py POSIX 引号上下文脱壳、无断言 git 配置注入约定形状直拦、git diff -- 选项终点与取反。
+#     ux.py：未引用上下文反斜杠还原下一字符（sc\ore/bog\us 拦、ch\eck 放），单引号内字面保留（'ch\eck' 拦），
+#     双引号内只脱 " \ $ `（"ch\eck" 拦，"check"/'check' 放）；负向核对：退回全局去反斜杠变异时 'ch\eck' 放行退 0 必红。
+#     git：无断言段里的 -c / --config-env / GIT_CONFIG* / git config alias.* 一律退 2 并指路，只豁免 -c core.quotepath=false 且非 status、非缺有效退出码的 diff；
+#     git diff 切词扫到 -- 立即停止，--no-exit-code/--no-quiet 按顺序取反；非 git 的 bash -c 位置参数写法零误伤。
+mkdir -p "$T/t15"
+python3 - "$T/t15" <<'PYT15'
+import os, sys
+d = sys.argv[1]
+def ux(name, tok):
+    open(os.path.join(d, name + ".md"), "w", encoding="utf-8").write(
+        "角色：作者\n时限：20 分钟\n地盘：a.py\n\n# 任务\n\n跑 python3 scripts/ui/ux.py %s x.json\n\n## 判据\n- A1 [测试] true → 退出 0\n" % tok)
+for name, tok in [
+    ("t15a_sc", "sc\\ore"), ("t15a_bog", "bog\\us"),
+    ("t15a_sq", "'ch\\eck'"), ("t15a_dq", '"ch\\eck"'),
+    ("t15a_ch", "ch\\eck"), ("t15a_check", "check"),
+    ("t15a_dq_ok", '"check"'), ("t15a_sq_ok", "'check'"),
+]:
+    ux(name, tok)
+def crit(name, cmd):
+    open(os.path.join(d, name + ".md"), "w", encoding="utf-8").write(
+        "角色：作者\n时限：20 分钟\n地盘：scripts/forms.py\n预估：5 分 10 行\n\n# 任务\n\n改一行。\n\n## 判据\n- A1 [测试] %s → 退出 0\n" % cmd)
+for name, cmd in [
+    ("t15b_c1", "git -c alias.st=status st"),
+    ("t15b_c2", "git -c 'alias.st=status' st"),
+    ("t15b_c3", "git -c alias.d=diff d"),
+    ("t15b_c4", "git -c alias.ST=status ST"),
+    ("t15b_env", "git --config-env=alias.st=A st"),
+    ("t15b_gitenv", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.st GIT_CONFIG_VALUE_0=status git st"),
+    ("t15b_alias", "git config alias.st status && git st"),
+    ("t15b_ok1", "git -c core.quotepath=false diff --exit-code"),
+    ("t15b_ok2", "git -c core.quotepath=false log -n 1"),
+    ("t15b_ok3", 'test -z "$(git -c alias.st=status st)"'),
+    ("t15b_ok4", "git config --list"),
+    ("t15c_dash_exit", "git diff -- --exit-code"),
+    ("t15c_dash_quiet", "git diff -- --quiet"),
+    ("t15c_neg_exit", "git diff --exit-code --no-exit-code"),
+    ("t15c_neg_quiet", "git diff --quiet --no-quiet"),
+    ("t15c_py", "python3 -c \"import subprocess; subprocess.run(['git','diff','--','--exit-code'])\""),
+    ("t15c_ok1", "git diff --exit-code -- scripts/forms.py"),
+    ("t15c_ok2", "git diff --quiet -- scripts/forms.py"),
+    ("t15c_ok3", "git diff --cached --quiet"),
+    ("t15_ng1", "bash -c 'cd \"$1\" && pytest -q' _ \"$DIR\""),
+    ("t15_ng2", "bash -c 'echo \"$1\"' _ \"$X\""),
+]:
+    crit(name, cmd)
+PYT15
+t15_names="t15a_sc t15a_bog t15a_sq t15a_dq t15a_ch t15a_check t15a_dq_ok t15a_sq_ok t15b_c1 t15b_c2 t15b_c3 t15b_c4 t15b_env t15b_gitenv t15b_alias t15b_ok1 t15b_ok2 t15b_ok3 t15b_ok4 t15c_dash_exit t15c_dash_quiet t15c_neg_exit t15c_neg_quiet t15c_py t15c_ok1 t15c_ok2 t15c_ok3 t15_ng1 t15_ng2"
+for nm in $t15_names; do
+  (cd "$H" && FAC_PROJECT_ROOT="$H" bash .factory/brief-check.sh "$T/t15/$nm.md" testjob 作者) > "$T/t15/$nm.out" 2>&1; echo $? > "$T/t15/$nm.rc"
+done
+t15_bad=0
+for nm in t15a_sc t15a_bog t15a_sq t15a_dq; do
+  { [ "$(cat "$T/t15/$nm.rc")" = 2 ] && has "$(cat "$T/t15/$nm.out")" 'validate-trace'; } || t15_bad=1
+done
+for nm in t15a_ch t15a_check t15a_dq_ok t15a_sq_ok; do
+  { [ "$(cat "$T/t15/$nm.rc")" = 0 ] && [ ! -s "$T/t15/$nm.out" ]; } || t15_bad=1
+done
+for nm in t15b_c1 t15b_c2 t15b_c3 t15b_c4 t15b_env t15b_gitenv t15b_alias; do
+  { [ "$(cat "$T/t15/$nm.rc")" = 2 ] && has "$(cat "$T/t15/$nm.out")" '判据里无断言的 git 配置注入' \
+    && has "$(cat "$T/t15/$nm.out")" '仅豁免 -c core.quotepath=false'; } || t15_bad=1
+done
+for nm in t15b_ok1 t15b_ok2 t15b_ok3 t15b_ok4; do
+  { [ "$(cat "$T/t15/$nm.rc")" = 0 ] && [ ! -s "$T/t15/$nm.out" ]; } || t15_bad=1
+done
+for nm in t15c_dash_exit t15c_dash_quiet t15c_neg_exit t15c_neg_quiet t15c_py; do
+  { [ "$(cat "$T/t15/$nm.rc")" = 2 ] && has "$(cat "$T/t15/$nm.out")" '不会拦越界文件'; } || t15_bad=1
+done
+for nm in t15c_ok1 t15c_ok2 t15c_ok3 t15_ng1 t15_ng2; do
+  { [ "$(cat "$T/t15/$nm.rc")" = 0 ] && [ ! -s "$T/t15/$nm.out" ]; } || t15_bad=1
+done
+python3 - "$H/.factory/brief-check.sh" "$T/t15/brief-old-unquote.sh" <<'PY'
+import sys
+src = open(sys.argv[1], encoding="utf-8").read()
+old = r'''def _ux_dequote(_tok):
+    _tok = _tok.lstrip("“”‘’【「『《（([{")
+    _tok = re.split(r"[^\x20-\x7e]|[,;()\[\]{}]", _tok, maxsplit=1)[0]
+    _tok = _ux_unquote(_tok)
+    return _ux_strip_tail(_tok)'''
+new = r'''def _ux_dequote(_tok):
+    _tok = _tok.lstrip(" \"'`“”‘’【「『《（([{")
+    _tok = re.split(r"[^\x20-\x7e]|[,;()\[\]{}]", _tok, maxsplit=1)[0]
+    _tok = re.sub(r"[\"'`\\]", "", _tok)
+    return _ux_strip_tail(_tok)'''
+assert src.count(old) == 1, src.count(old)
+open(sys.argv[2], "w", encoding="utf-8").write(src.replace(old, new))
+PY
+(cd "$H" && FAC_PROJECT_ROOT="$H" bash "$T/t15/brief-old-unquote.sh" "$T/t15/t15a_sq.md" testjob 作者) > "$T/t15/old_unquote.out" 2>&1; echo $? > "$T/t15/old_unquote.rc"
+{ [ "$(cat "$T/t15/old_unquote.rc")" = 0 ] && ! has "$(cat "$T/t15/old_unquote.out")" 'validate-trace'; } || t15_bad=1
+[ "$t15_bad" = 0 ] || { echo "--t15--"; for nm in $t15_names old_unquote; do echo "# $nm rc=$(cat "$T/t15/$nm.rc" 2>/dev/null)"; cut -c1-260 "$T/t15/$nm.out" 2>/dev/null; done; }
+ok "入队硬检查·T15：ux.py POSIX 引号上下文脱壳（未引用反斜杠还原、单引号字面保留、双引号仅脱 \" \\ \$ \`）正反全过，退回全局去反斜杠变异时 'ch\eck' 放行必红；无断言 git -c/--config-env/GIT_CONFIG*/git config alias.* 约定形状直拦并指路（仅豁免 -c core.quotepath=false 且非 status/缺有效退出码 diff），真断言与 git config --list 放行；git diff 认 -- 选项终点与 --no-exit-code/--no-quiet 取反（直写与 python3 列表同口径）；非 git 的 bash -c 位置参数写法零误伤" $t15_bad
