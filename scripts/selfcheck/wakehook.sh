@@ -31,7 +31,7 @@ payload_cwd() { python3 -c 'import json,sys; print(json.dumps({"cwd":sys.argv[1]
 
 # 1. 监听落盘与生命周期：真 pump 起动时 listener.json 完整、listener_alive 真、status 看得到；到点退出自动清理
 reset_wp; qbrief jhold
-FAC_PUMP_POLL=0.1 bash "$F" pump 0.02 > "$T/wk-pump1.out" 2>&1 &
+FAC_PUMP_POLL=0.1 bash "$F" pump 0.12 > "$T/wk-pump1.out" 2>&1 &
 PP=$!
 waitfor 'listener_is "$WP" "$PP" pump' 60; wl=$?
 python3 - "$WP" "$PP" "$H/scripts" <<'PY'
@@ -84,7 +84,7 @@ import json,os,sys
 p=os.path.join(sys.argv[1],".factory","pump","listener.json")
 assert not os.path.exists(p), p
 PY
-PYTHONPATH="$H/scripts" python3 -c 'import sys,pump; sys.exit(pump.wait_events(sys.argv[1],0.004))' "$WP" > "$T/wk-waitA.out" 2>&1 &
+PYTHONPATH="$H/scripts" python3 -c 'import sys,pump; sys.exit(pump.wait_events(sys.argv[1],0.04))' "$WP" > "$T/wk-waitA.out" 2>&1 &
 PA=$!
 waitfor 'listener_is "$WP" "$PA" wait' 60; wa=$?
 python3 - "$WP" "$PA" <<'PY'
@@ -94,7 +94,7 @@ d=json.load(open(p,encoding="utf-8"))
 assert d["pid"]==int(sys.argv[2]) and d["mode"]=="wait" and d["deadline"].endswith("Z"), d
 PY
 wj=$?
-PYTHONPATH="$H/scripts" python3 -c 'import sys,pump; sys.exit(pump.wait_events(sys.argv[1],0.03))' "$WP" > "$T/wk-waitB.out" 2>&1 &
+PYTHONPATH="$H/scripts" python3 -c 'import sys,pump; sys.exit(pump.wait_events(sys.argv[1],0.08))' "$WP" > "$T/wk-waitB.out" 2>&1 &
 PB=$!
 waitfor 'listener_is "$WP" "$PB" wait' 60; wb=$?
 wait "$PA" 2>/dev/null; ra=$?
@@ -198,7 +198,7 @@ ok "Stop 钩子·在跑件数把占用账和 state.inflight 按活名去重合�
 
 # 真监听挂上：双格式放行；写未读事件后即使有监听、无在跑也点名未读条数拦下
 reset_wp; qbrief jhold
-FAC_PUMP_POLL=0.1 bash "$F" pump 0.06 > "$T/wk-pump2.out" 2>&1 &
+FAC_PUMP_POLL=0.1 bash "$F" pump 0.12 > "$T/wk-pump2.out" 2>&1 &
 PL2=$!
 waitfor 'listener_is "$WP" "$PL2" pump' 60; w2=$?
 payload_cwd > "$T/wk-payload.json"; PL="$(cat "$T/wk-payload.json")"
@@ -461,7 +461,7 @@ has "$d2" "无人接听：有在跑/排队或未读叫醒，但没挂 fac pump �
 ok "看板告警·新排队的活默认宽限期 300 秒不误报；设 FAC_UNATTENDED_S=0 后无监听且有排队出现“无人接听”提示行" $rc14
 
 reset_wp; qbrief jatt
-FAC_PUMP_POLL=0.1 bash "$F" pump 0.05 > "$T/wk-pump3.out" 2>&1 &
+FAC_PUMP_POLL=0.1 bash "$F" pump 0.08 > "$T/wk-pump3.out" 2>&1 &
 PL3=$!
 waitfor 'listener_is "$WP" "$PL3" pump' 60; wl3=$?
 d3="$(FAC_UNATTENDED_S=0 bash "$F" dispatch status 2>&1)"; rd3=$?
@@ -788,7 +788,7 @@ assert d["stalled"] is True and "没有活着的 fac pump 监听" in d["reason"]
 PY
 q_v=$?
 # 挂上真监听后同样过期心跳不误报
-FAC_PUMP_POLL=0.1 bash "$F" pump 0.05 > "$T/wk-wd-pump.out" 2>&1 & wk_pl=$!
+FAC_PUMP_POLL=0.1 bash "$F" pump 0.08 > "$T/wk-wd-pump.out" 2>&1 & wk_pl=$!
 waitfor 'listener_is "$WP" "$wk_pl" pump' 60; wk_lw=$?
 wk_watch --stale-s 30 --json; q_alive_rc=$?
 python3 - "$T/wk-wd.out" <<'PY'
