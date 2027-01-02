@@ -983,7 +983,7 @@ LINE_NEG_RE = re.compile("|".join([
     r"返回码\s*[:=：]?\s*[\"']?[1-9]\d*",
     _EW + r"(?:exit|return)[_ ]?code[\"']?\s*(?:[:=]\s*|\s+)[\"']?[1-9]\d*",
     _EW + r"status[_ ]?code[\"']?\s*(?:[:=：]\s*|\s+)[\"']?[1-9]\d*",
-    _WP + r"(?:mock|mocked|fake|faked|dummy|stub|stubbed|bypass|bypassed|ignore|ignored"
+    r"(?<![A-Za-z0-9_.@-])(?:mock|mocked|fake|faked|dummy|stub|stubbed|bypass|bypassed|ignore|ignored"
     r"|disable|disabled|suppress|suppressed|skip|skipped|bad|dead|invalid|unrun|unexecuted"
     r"|untested|unverified|not|no|never)(?:\s+|[-/:.])(?:[A-Za-z0-9_.-]+\s+)?(?:[A-Za-z0-9_]*_)?"
     r"(?:rc|exit|exit_code|return_code|status_code)(?![A-Za-z0-9_])",
