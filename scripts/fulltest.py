@@ -905,7 +905,7 @@ _BAD_EXIT_PFX = r"(?:" + "|".join((
     "untested", "unverified", "uncalled", "unvalidated", "undone",
 )) + r")_"
 _SAFE_EXIT_LEAD = (
-    r"(?:(?<![A-Za-z_])|(?<![A-Za-z0-9_])(?!" + _BAD_EXIT_PFX + r")[A-Za-z0-9]+_)"
+    r"(?:(?<![A-Za-z_])|(?<![A-Za-z0-9_])(?:(?!" + _BAD_EXIT_PFX + r")[A-Za-z0-9]+_){1,8})"
 )
 # 英文默认拒绝 un* 否定前缀：verdict 与原始证据共用唯一真源 LINE_NEG_RE
 _UN_NEG_PREFIX = (
