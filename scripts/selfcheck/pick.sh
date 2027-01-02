@@ -4071,3 +4071,40 @@ has "$sp56" 'speed_author 5 50.0 False True' && has "$sp56" 'speed_judge 5 1000.
 rm -rf "$D56"
 [ "$a$b" = 00 ] || { echo "--56 a=$a b=$b--"; echo "$sp56"; }
 ok "#188 第二阶段：同角色净耗时平手裁决（扣 queued、按角色分开、<5 中性、健康分差 >=8 不反超、3 家锚定高分带严格传递）与 (engine, host) 单点场所避让（真实 env/engine_fault、quota/worker 不触发、自命名 local/插件按 target_label 避让、SSH 裸名兼容、6h 窗口独立于 FAC_DYN_WINDOW_S、全部命中优雅回退、base_context 复用快照、FAC_DYN_PICK=off 两项全关）" $(( a | b ))
+
+# 57. v019 UI_OFF_VALUES 口径：placing.ui_need 认 FAC_UI=no/off/false/0（大小写不敏感，空白去掉）为无界面，
+#     认 FAC_UI=YES 为界面，非法值 maybe 仍返回 (None, 原因) 不放行；任务书明写“需要：界面验收”优先于 FAC_UI=off
+D57="$T/ui-off-values"; mkdir -p "$D57/.factory"
+printf '资源：cpu=0.1 mem=0.1\n' > "$D57/brief-none.md"
+printf '资源：cpu=0.1 mem=0.1\n需要：界面验收\n' > "$D57/brief-ui.md"
+ui57="$(python3 - "$H" "$D57" <<'PYU57'
+import os, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing
+root = sys.argv[2]
+cfg = os.path.join(root, ".factory", "config")
+brief_none = os.path.join(root, "brief-none.md")
+brief_ui = os.path.join(root, "brief-ui.md")
+assert placing.UI_OFF_VALUES == ("no", "off", "false", "0"), placing.UI_OFF_VALUES
+assert placing.UI_ON_VALUES == ("yes", "on", "true", "1"), placing.UI_ON_VALUES
+cases = (("no", False), ("off", False), ("false", False), ("0", False), ("NO", False), ("OFF", False), ("YES", True))
+for val, want in cases:
+    open(cfg, "w", encoding="utf-8").write("FAC_UI=%s\n" % val)
+    got, why = placing.ui_need(root, brief_none, "验收")
+    assert got is want, (val, got, why)
+    assert why == "项目 .factory/config 写了 FAC_UI=" + val.lower(), (val, why)
+open(cfg, "w", encoding="utf-8").write("FAC_UI= OFF \n")
+assert placing.ui_need(root, brief_none, "验收")[0] is False
+open(cfg, "w", encoding="utf-8").write("FAC_UI= YES \n")
+assert placing.ui_need(root, brief_none, "验收")[0] is True
+open(cfg, "w", encoding="utf-8").write("FAC_UI=maybe\n")
+assert placing.ui_need(root, brief_none, "验收")[0] is None
+open(cfg, "w", encoding="utf-8").write("FAC_UI=off\n")
+assert placing.ui_need(root, brief_ui, "验收") == (True, "任务书写了 界面验收")
+print("OK")
+PYU57
+)"; a=$?
+has "$ui57" 'OK' && [ "$a" = 0 ]; b=$?
+rm -rf "$D57"
+[ "$a$b" = 00 ] || { echo "--57 a=$a b=$b--"; echo "$ui57"; }
+ok "v019 placing.ui_need 口径：FAC_UI=off/false/0/NO 判无界面、YES 判界面、路径带空白也认、maybe 非法值仍不设默认返回 None 拦截；任务书明写“需要：界面验收”覆盖 FAC_UI=off" $?

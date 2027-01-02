@@ -915,7 +915,9 @@ UI_OFF = "无界面"       # 任务书“需要：”行里写它：这件验收
 UI_WORDS = (UI_LABEL, UI_OFF)
 IMG_LABEL = "生图"         # 任务书“需要：”行里写它：工人要能用沙箱外的生图转发（不是构建工具）
 UI_ON_WHY = "任务书写了 " + UI_LABEL
-UI_CFG = "FAC_UI"         # 被验项目 .factory/config：FAC_UI=yes 要界面验收，FAC_UI=no 不要（纯命令行项目写一次就好）
+UI_CFG = "FAC_UI"         # 被验项目 .factory/config：FAC_UI=yes 要界面验收，FAC_UI=no/off/false/0 不要（纯命令行项目写一次就好）
+UI_OFF_VALUES = ("no", "off", "false", "0")   # FAC_UI 写成这些都说“无界面”（大小写不敏感）
+UI_ON_VALUES = ("yes", "on", "true", "1")      # FAC_UI 写成这些都要界面验收（大小写不敏感）
 UI_ASK = "验收任务书必须写“需要：界面验收”或“需要：无界面”其中之一；项目 .factory/config 写了 FAC_UI=yes 或 no 的可以不写（任务书写了以任务书为准）"
 UI_FIX = "；这件验收确实不用点网页：单件的在任务书写“需要：无界面”，纯命令行项目在 .factory/config 写 FAC_UI=no"
 # 需要行：行首的空白（含全角空格）去掉再认，只认行首，正文转述不算；词到句号为止
@@ -1468,7 +1470,7 @@ def brief_needs(brief):
 
 def ui_need(root, brief, role):
     """这件活要不要“界面验收”（要在网页上真点）。验收活（fac accept、复验的角色都是验收）二选一，别的活一律不要。
-    验收任务书必须写“需要：界面验收”或“需要：无界面”其中之一；被验项目的 .factory/config 写了 FAC_UI=yes|no 的可以不写，任务书写了以任务书为准。
+    验收任务书必须写“需要：界面验收”或“需要：无界面”其中之一；被验项目的 .factory/config 写了 FAC_UI=yes/on/true/1|no/off/false/0（大小写不敏感）的可以不写，任务书写了以任务书为准。
     不设默认（方案审：默认全要界面过保守，纯命令行项目会被无故卡住）：两样都没有返回 (None, 原因)，fac accept 不派、fac plan 提示写哪一行。
     不按依赖、index.html、功能地图的文字猜。“需要：”行里的构建工具照这一行硬过滤（brief_needs），和界面这一项互不影响。
     返回 (要不要, 依据)；依据给 fac plan 说清为什么这么判。规则写在 scripts/places/README.md「这件活要什么」。"""
@@ -1479,9 +1481,11 @@ def ui_need(root, brief, role):
         return True, UI_ON_WHY
     if UI_OFF in words:
         return False, "任务书写了 " + UI_OFF
-    cfg = read_project_config(root).get(UI_CFG, "").lower()
-    if cfg in ("yes", "no"):
-        return cfg == "yes", "项目 .factory/config 写了 " + UI_CFG + "=" + cfg
+    cfg = read_project_config(root).get(UI_CFG, "").strip().lower()
+    if cfg in UI_OFF_VALUES:
+        return False, "项目 .factory/config 写了 " + UI_CFG + "=" + cfg
+    if cfg in UI_ON_VALUES:
+        return True, "项目 .factory/config 写了 " + UI_CFG + "=" + cfg
     return None, "任务书没写 界面验收 还是 无界面，项目 .factory/config 也没写 " + UI_CFG
 
 

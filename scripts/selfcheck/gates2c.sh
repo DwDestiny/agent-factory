@@ -2107,7 +2107,7 @@ has "$b4qout" "ALL_OK" && b4qok=0 || b4qok=1
 [ "$b4qok" = 0 ]; ok "b4q fac 注入段对没有 should_auto_init 的最小替身 codegraph 模块（flow.sh fCG3/fCG4 那类）不抛 AttributeError 静默吞掉，照显式开关回落并走完 provider==none 分支；改回直调 codegraph.should_auto_init 的修前对照 stderr 空、必红" $b4qok
 
 # 25. v018 发版前体验 T11–T14/F5 回归（独立切片，只验 fulltest 口径）
-# 25a T11：FAC_UI=off/false/0 与 resolve_ui、LINE_BENIGN_SUBS、cmd_generate 实值展示对齐
+# 25a T11：FAC_UI=off/false/0 与大写 NO/OFF 经 resolve_ui、LINE_BENIGN_SUBS、cmd_generate、check 对齐
 FTUI="$T/ft-t11-ui"; mkdir -p "$FTUI/.agents/skills/verify-ui/features" "$FTUI/.factory"
 git -C "$FTUI" init -q
 printf '_tmp/\n.factory/\n' > "$FTUI/.gitignore"; echo x > "$FTUI/a"
@@ -2116,7 +2116,7 @@ printf '# 功能地图\n- [流程](flow.md)\n' > "$FTUI/.agents/skills/verify-ui
 printf '## 子功能\nx\n## 怎么到这里\nx\n## 怎么操作\nx\n## 容易看错的地方\nx\n' > "$FTUI/.agents/skills/verify-ui/features/flow.md"
 git -C "$FTUI" add -A; git -C "$FTUI" -c user.name=x -c user.email=x@example.invalid commit -qm init
 t11_bad=""
-for ui_v in off false 0; do
+for ui_v in off false 0 NO OFF; do
   printf 'FAC_UI=%s\n' "$ui_v" > "$FTUI/.factory/config"
   python3 - "$H" "$FTUI" "$ui_v" <<'PYT11' || t11_bad="$t11_bad [$ui_v resolve_ui]"
 import sys
@@ -2124,16 +2124,21 @@ sys.path.insert(0, sys.argv[1] + "/scripts")
 import fulltest
 root, val = sys.argv[2], sys.argv[3]
 assert fulltest.resolve_ui(root) == (False, True), fulltest.resolve_ui(root)
-for v in (val, val.upper()):
+for v in (val, val.upper(), val.lower()):
     assert fulltest.line_proves_pass("FAC_UI=%s 退出 0" % v), v
 PYT11
   o="$(ftfx "$FTUI" --dry-run --ver 1.0.0 2>&1)"; rc=$?
   bf="$(cat "$FTUI/_tmp/factory/fulltest/brief.md" 2>/dev/null)"
   [ "$rc" = 0 ] && has "$bf" '需要：无界面' && has "$bf" "FAC_UI=$ui_v" && has "$o" "FAC_UI=$ui_v" && has "$bf" '本地临时夹具' || t11_bad="$t11_bad [$ui_v rc=$rc]"
+  ev="$T/ft-t11-ev-$ui_v"; rm -rf "$ev"; mkdir -p "$ev"
+  printf '证据\n' > "$ev/1.txt"
+  printf 'VERIFIED\n轮次：tok-t11-%s\n体检：0\n能通：过\n能用：过\n好用：过\n好看：过\n' "$ui_v" > "$ev/verdict"
+  co="$(ftfx "$FTUI" check "$ev" --round "tok-t11-$ui_v" --ver 1.0.0 2>&1)"; crc=$?
+  has "$co" '完整测试核验：VERIFIED' && [ "$crc" = 0 ] || t11_bad="$t11_bad [$ui_v check rc=$crc]"
 done
 [ -z "$t11_bad" ]; r=$?
-[ $r = 0 ] || { echo "--T11 bad=$t11_bad--"; printf '%s\n' "$o"; cat "$FTUI/_tmp/factory/fulltest/brief.md" 2>/dev/null | grep -n '无界面\|FAC_UI' | head; }
-ok "v018 T11 FAC_UI 关闭开关口径：FAC_UI=off/false/0 经 resolve_ui 按无界面、LINE_BENIGN_SUBS 放行大小写开关值，cmd_generate 任务书与提示展示实际生效的 FAC_UI=<值>" $r
+[ $r = 0 ] || { echo "--T11 bad=$t11_bad--"; printf '%s\n' "$o" "$co"; cat "$FTUI/_tmp/factory/fulltest/brief.md" 2>/dev/null | grep -n '无界面\|FAC_UI' | head; }
+ok "v018 T11 FAC_UI 关闭开关口径：FAC_UI=off/false/0/NO/OFF 经 resolve_ui 按无界面、LINE_BENIGN_SUBS 放行大小写开关值，cmd_generate 任务书与提示展示实际生效的 FAC_UI=<值>，check 无账户无 ux-review 仍 VERIFIED" $r
 
 # 25b T12 + F5：同名多份证据全量 fail-closed，冲突失败禁被 verdict 救回；单独 PASS 或兄弟「这不是执行记录」照常 VERIFIED
 FT12="$T/ft-t12"; FT12EV="$T/ft-t12-ev"; mkdir -p "$FT12/.factory" "$FT12EV"
