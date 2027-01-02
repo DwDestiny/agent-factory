@@ -38,8 +38,7 @@ bash "$FACTORY_ROOT/fac" adopt --json > "$VF_EV/adopt.json"
 - `measure_wt_diff("")` 空串路径必须失败关闭返回 `None`（`git -C ""` 会回落当前进程目录，不能把仓根目录当工作树记假样本）；自动巡园 `prod-evidence.txt` 须按项目下是否存在 `.factory/evidence.sh` 区分文案（存在写「本次自动巡园未执行 .factory/evidence.sh，无自动线上证据」/ 不存在写「该项目未配置 .factory/evidence.sh，无自动线上证据」）。
 
 
-## v0.18.0 新增（体验标准只读体检与体验分展示）
+## v0.18.0 新增（体验标准只读体检）
 
-- `scripts/adopt_deep_audit.py`：`inspect_ux_standard` 只读核查设计包 `goal-trace.json`、`ux-review.json` 覆盖率与过期摘要。
-- `scripts/adopt.py`：`audit_project` 中的 `ux_standard` 只读体检项（含 `fac adopt --json` 输出）。
-- `scripts/report.py` 与 `scripts/board.py` / `scripts/board_ui.py`：复盘/看板体验分展示（`design_invalid` 坏 JSON 不计入 `0.0` 均分，`fulltest.tsv` 第 12 列优先、缺失时回退读 `evidence_dir/ux-review.json`）。
+- `scripts/adopt_deep_audit.py`：`inspect_ux_standard` 只读核查设计包 `goal-trace.json`、`ux-review.json` 覆盖率与过期摘要；对 `.factory/design` 或 `.factory/design/<模块>` 目录本身为软链接的逃逸按 fail-closed 报 `symlink_escape` 只读拦截（T02），全程只读不写盘；占位 `goal-trace.json`（`init-trace` 默认模板）会由 `validate_goal_trace` 标 `has_placeholder` 并由 `fac ui gate freeze` 拒绝冻结（T05），修复建议统一给业务仓可直跑的 `fac ui ux ...`。
+- `scripts/adopt.py`：`audit_project` 中的 `ux_standard` 只读体检项（含 `fac adopt --json` 输出）；`FAC_UI=no` 或无 `.factory/design/<模块>` 时记 `skip`。

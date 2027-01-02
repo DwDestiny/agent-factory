@@ -32,7 +32,7 @@ fi
 
 再按需操作（各子命令都没有 `--module` 选项，模块名/路径直接作为位置参数）：
 
-- 初始化目标追踪：`python3 "$UX_PY" init-trace <模块名> --out .factory/design/<模块名>/goal-trace.json --source map.md --root .`
+- 初始化目标追踪：`python3 "$UX_PY" init-trace <模块名> --out .factory/design/<模块名>/goal-trace.json --source map.md --root .`（目标文件已存在默认拒绝覆盖退 2，需显式加 `--force` 才覆盖）
 - 校验目标追踪：`python3 "$UX_PY" validate-trace .factory/design/<模块名>/goal-trace.json --root .`
 - 计算设计冻结包摘要：`python3 "$UX_PY" digest .factory/design/<模块名> --root . --json`（或 `python3 "$UX_PY" digest --mod-dir .factory/design/<模块名> --root . --json`）——计算 `.factory/design/<模块>` 设计冻结包的防篡改 SHA256 摘要：覆盖整模块目录普通文件与内部软链（含 `tokens.json`/`tokens.css`/`states.md`/`goal-trace.json`/`host.json`、`golden/**` 与参考样板等），仅排除顶层 `ux-review.json`、`.git`、`__pycache__`、`.DS_Store`（软链断链或指向模块外判失败），填入 `ux-review.json` 的 `target_digest`
 - 设计期体验检查：`python3 "$UX_PY" check .factory/design/<模块名>/ux-review.json --stage design --mod-dir .factory/design/<模块名> --root . --json`
