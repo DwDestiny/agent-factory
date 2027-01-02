@@ -447,7 +447,7 @@ def audit_project(root, fac_home=None):
         else:
             mods = ", ".join(f.get("module", "") for f in findings if f.get("module"))
             missing("ux_standard", "体验标准 .factory/design/<模块>/goal-trace.json 与 ux-review.json",
-                    "模块 {} 缺体验标准；照 assets/ux-standard/README.md 补齐 goal-trace.json 并跑 /factory-ux 落盘 ux-review.json，再用 fac ui gate freeze <模块> 核验".format(mods))
+                    "模块 {} 缺体验标准；运行 fac ui ux init-trace <模块> 填写真实泳道目标，跑 /factory-ux 后用 fac ui ux check 核验 ux-review.json，再用 fac ui gate freeze <模块> 冻结".format(mods))
 
     try:
         import hook
