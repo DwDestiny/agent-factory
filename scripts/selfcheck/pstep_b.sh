@@ -2725,3 +2725,137 @@ has "$pfn" "nearcool pick 'za' True False" && has "$pfn" "nearcool alt 'za'" && 
 [ $a = 0 ] && [ $b = 0 ]; r=$?; [ $r = 0 ] || { echo "--ps-pfn py=$a 逐条=$b--"; echo "$pfn" | tail -12; }
 ok "泵一步·prefer 同家兜底：作者家只剩 near 软提醒时照样 0 秒退回并带 PREFER_FALLBACK_NOTE（异族冷却、并发满、被 exclude_engines 排除完都一样），85–94.9% 警示线照旧走 clean 路径退回；干净的同家优先；cooling/quota95/capped 硬阻塞绝不放行、照常空引擎等恢复，near 后面压着 capped / solo 的同样空引擎带 until、fac next 预览退 2 给等待行；strict 与点名审验 no_single_fallback 照旧不回落；has_alternative 同口径不弹回同家 near、底下压着硬阻塞的照样弹回" $r
 rm -rf "$Dpn"
+
+# ps-new18. fac stop <活>-ci 同步清理远端 CI：读 _tmp/factory/<活>-ci/ci.json，纯数字 run_id 尽力 gh run cancel（限时 20 秒、
+#           GIT_TERMINAL_PROMPT=0），安全 prefix 下的临时 ci/* 分支尽力 git push --no-verify origin --delete（同限时同环境），
+#           成功记 remote_run_cancelled / remote_branch_deleted 与说明并并入 notes、data["remote_ci"]；失败/缺命令/超时只温和提示，
+#           不改停活退出码、不把 warnings 变失败。危险 run_id、主线保护名、不匹配 prefix、带 .. 或 - 开头的分支、空 prefix、
+#           坏 JSON、软链接一律不调 gh/git 且停活照常退 0；没有 ci.json 静默返回空结果。
+#           （负向核对：cleanup_remote_ci 不核 run_id 纯数字，假 gh 收到 --evil，红；不核 prefix/branch 安全约束，假 git 收到 main 或
+#             ../ 或 --force，红；读软链接 ci.json，假 gh/git 被调，红；远端失败写进 warnings 或改退出码，停活非 0，红；
+#             stop_inflight_ci 不写 data["remote_ci"] 或没把清理说明并入 message，红）
+PS18BIN="$T/ps18bin"; PS18REALGIT="$(command -v git)"
+mkdir -p "$PS18BIN"
+cat > "$PS18BIN/gh" <<'E'
+#!/usr/bin/env bash
+{ printf 'gh'; for a in "$@"; do printf ' [%s]' "$a"; done; printf ' prompt=%s\n' "${GIT_TERMINAL_PROMPT-}"; } >> "${FAKE_GH_LOG:?}"
+exit "${FAKE_GH_RC:-0}"
+E
+cat > "$PS18BIN/git" <<'E'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-C" ] && [ "${3:-}" = "push" ]; then
+  { printf 'git'; for a in "$@"; do printf ' [%s]' "$a"; done; printf ' prompt=%s\n' "${GIT_TERMINAL_PROMPT-}"; } >> "${FAKE_GIT_LOG:?}"
+  exit "${FAKE_GIT_RC:-0}"
+fi
+exec "${FAKE_REAL_GIT:?}" "$@"
+E
+chmod +x "$PS18BIN/gh" "$PS18BIN/git"
+ps18_run() {
+  PATH="$PS18BIN:$PATH" FAKE_REAL_GIT="$PS18REALGIT" FAKE_GH_LOG="$T/ps18gh.log" FAKE_GIT_LOG="$T/ps18git.log" \
+    FAKE_GH_RC="${1:-0}" FAKE_GIT_RC="${2:-0}" bash "$F" stop demo-ci --drop --json
+}
+ps18_clean() {
+  kill "$(cat "$T/ps18.pid" 2>/dev/null)" 2>/dev/null
+  rm -f "$T/ps18.pid" "$T/ps18gh.log" "$T/ps18git.log" "$T/ps18.out" "$T/ps18.err"
+  rm -rf _tmp/factory/demo-ci
+}
+ps18_spawn() { ( python3 -c "import os,time; os.setsid(); time.sleep(300)" >/dev/null 2>&1 & echo $! > "$T/ps18.pid" ); sleep 0.3; PS18PID="$(cat "$T/ps18.pid")"; }
+ps18_alive() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1] + "/scripts"); import stop_job; sys.exit(0 if stop_job.pid_alive(int(sys.argv[2])) else 1)' "$H" "$1"; }
+ps18_state() {
+python3 - "$H" "$PWD" "$PS18PID" <<'PY18S'
+import sys, time
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import placing, pump
+root, pid = sys.argv[2], int(sys.argv[3])
+st = pump.load_state(root)
+st["inflight"] = {"demo-ci": {"pid": pid, "proc_start": str(placing.process_start(pid)), "ci": True, "thing": "demo", "engine": "", "role": "CI",
+                              "started": time.time() - 10, "planned": 1, "worktree": "", "log_offset": 0, "brief_hash": ""}}
+st["checks"] = {"demo": {"planned": 1, "said": False, "steps": {"审查": {"job": "demo-审查", "status": "PASS"}, "CI": {"job": "demo-ci", "status": "", "tries": 0}}}}
+pump.save_state(root, st)
+PY18S
+}
+ps18_ci() { mkdir -p _tmp/factory/demo-ci; printf '%s\n' "$1" > _tmp/factory/demo-ci/ci.json; }
+# 正向：合法 ci.json -> 假 gh 收到 run cancel 998877，假 git 收到删 ci/demo-12345678，退出 0，JSON 含 remote_ci 记录
+cln; ps18_clean; ps18_spawn; ps18_state
+ps18_ci '{"run_id":"998877","prefix":"ci/","branch":"ci/demo-12345678"}'
+ps18_run 0 0 > "$T/ps18.out" 2> "$T/ps18.err"; p_rc=$?
+ps18_alive "$PS18PID"; p_dead=$(( 1 - $? ))
+[ -f _tmp/factory/demo-ci/stopped_by_user ] && [ -f _tmp/factory/demo-ci/dropped_by_user ]; p_mark=$?
+python3 - "$T/ps18.out" <<'PY18P'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+r = d.get("remote_ci") or {}
+assert d.get("ok") is True and d.get("warnings") == [], d
+assert r.get("remote_run_cancelled") == "998877", d
+assert r.get("remote_branch_deleted") == "ci/demo-12345678", d
+assert "已取消远端 CI run 998877" in d.get("message", ""), d
+assert "已删远端临时 CI 分支 ci/demo-12345678" in d.get("message", ""), d
+PY18P
+p_json=$?
+grep -qF 'gh [run] [cancel] [998877] prompt=0' "$T/ps18gh.log"; p_gh=$?
+grep -qF '[push] [--no-verify] [origin] [--delete] [ci/demo-12345678] prompt=0' "$T/ps18git.log"; p_git=$?
+[ "$p_rc$p_dead$p_mark$p_json$p_gh$p_git" = 000000 ]; p_all=$?
+[ $p_all = 0 ] || { echo "--ps-new18 正向 rc=$p_rc 停=$p_dead 标记=$p_mark json=$p_json gh=$p_gh git=$p_git--"; cat "$T/ps18.out" "$T/ps18.err" "$T/ps18gh.log" "$T/ps18git.log" 2>/dev/null | tail -10; }
+# 安全负向：畸形/危险 ci.json（含软链接、坏 JSON、无 ci.json）不调 gh 也不调 git push --delete，停活照常退出 0
+ps18_neg() {   # $1=名字 $2=ci.json 内容（空串不建文件） $3=link 时用软链接指向这份合法 JSON
+  cln; ps18_clean; ps18_spawn; ps18_state
+  if [ "${3:-}" = link ]; then
+    mkdir -p _tmp/factory/demo-ci "$T/ps18link"
+    printf '%s\n' "$2" > "$T/ps18link/real.json"
+    ln -s "$T/ps18link/real.json" _tmp/factory/demo-ci/ci.json
+  elif [ -n "$2" ]; then
+    ps18_ci "$2"
+  fi
+  ps18_run 0 0 > "$T/ps18.out" 2> "$T/ps18.err"; local rc=$?
+  ps18_alive "$PS18PID"; local dead=$(( 1 - $? ))
+  local mark=1; [ -f _tmp/factory/demo-ci/stopped_by_user ] && mark=0
+  local ngh=1; if [ ! -s "$T/ps18gh.log" ]; then ngh=0; fi
+  local ngit=1; if [ ! -s "$T/ps18git.log" ]; then ngit=0; fi
+  python3 - "$T/ps18.out" <<'PY18N'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+assert d.get("ok") is True, d
+r = d.get("remote_ci") or {}
+assert r.get("remote_run_cancelled") in ("", None), d
+assert r.get("remote_branch_deleted") in ("", None), d
+PY18N
+  local jr=$?
+  local all="$rc$dead$mark$ngh$ngit$jr"
+  if [ "$all" != 000000 ]; then echo "--ps-new18 负向 $1 rc=$rc 停=$dead 标记=$mark 未调gh=$ngh 未调git=$ngit json=$jr--"; cat "$T/ps18.out" "$T/ps18.err" 2>/dev/null | tail -5; fi
+  [ "$all" = 000000 ]
+}
+neg_all=0
+ps18_neg 'run_id=--evil' '{"run_id":"--evil","prefix":"ci/","branch":""}' || neg_all=1
+ps18_neg 'branch=main' '{"run_id":"","prefix":"ci/","branch":"main"}' || neg_all=1
+ps18_neg 'branch=feature/x' '{"run_id":"","prefix":"ci/","branch":"feature/x"}' || neg_all=1
+ps18_neg 'branch=ci/../main' '{"run_id":"","prefix":"ci/","branch":"ci/../main"}' || neg_all=1
+ps18_neg 'branch=--force' '{"run_id":"","prefix":"ci/","branch":"--force"}' || neg_all=1
+ps18_neg 'prefix empty' '{"run_id":"","prefix":"","branch":"ci/x"}' || neg_all=1
+ps18_neg 'corrupt json' '{not-json' || neg_all=1
+ps18_neg 'no ci.json' '' || neg_all=1
+ps18_neg 'ci.json 是软链接' '{"run_id":"998877","prefix":"ci/","branch":"ci/demo-12345678"}' link || neg_all=1
+# 离线容错：gh/git 返回非 0 时，停活本机进程与写 stopped_by_user 标记仍成功退出 0，不误报错阻塞
+cln; ps18_clean; ps18_spawn; ps18_state
+ps18_ci '{"run_id":"998877","prefix":"ci/","branch":"ci/demo-12345678"}'
+ps18_run 1 1 > "$T/ps18.out" 2> "$T/ps18.err"; t_rc=$?
+ps18_alive "$PS18PID"; t_dead=$(( 1 - $? ))
+[ -f _tmp/factory/demo-ci/stopped_by_user ] && [ -f _tmp/factory/demo-ci/dropped_by_user ]; t_mark=$?
+python3 - "$T/ps18.out" <<'PY18T'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+r = d.get("remote_ci") or {}
+assert d.get("ok") is True and d.get("warnings") == [], d
+assert r.get("remote_run_cancelled") in ("", None), d
+assert r.get("remote_branch_deleted") in ("", None), d
+assert "未取消远端 CI run 998877" in d.get("message", ""), d
+assert "未删远端临时 CI 分支 ci/demo-12345678" in d.get("message", ""), d
+PY18T
+t_json=$?
+[ -s "$T/ps18gh.log" ] && [ -s "$T/ps18git.log" ]; t_calls=$?
+grep -qF 'prompt=0' "$T/ps18gh.log" && grep -qF 'prompt=0' "$T/ps18git.log"; t_env=$?
+[ "$t_rc$t_dead$t_mark$t_json$t_calls$t_env" = 000000 ]; t_all=$?
+[ $t_all = 0 ] || { echo "--ps-new18 离线容错 rc=$t_rc 停=$t_dead 标记=$t_mark json=$t_json 调过=$t_calls 环境=$t_env--"; cat "$T/ps18.out" "$T/ps18.err" "$T/ps18gh.log" "$T/ps18git.log" 2>/dev/null | tail -10; }
+ps18_clean; cln; rm -rf "$PS18BIN" "$T/ps18link"
+[ "$p_all$neg_all$t_all" = 000 ]; r18=$?
+[ $r18 = 0 ] || echo "--ps-new18 正向=$p_all 负向=$neg_all 容错=$t_all--"
+ok "fac stop <活>-ci 同步清理远端 CI：合法 ci.json 下尽力 gh run cancel 纯数字 run_id 并安全删临时 ci/* 分支，说明入 message、结果入 remote_ci；畸形/危险 ci.json 与软链接不调 gh/git 且照常停活退 0；gh/git 非 0 只温和提示，停活与 stopped_by_user 照常成功" $r18

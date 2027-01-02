@@ -152,6 +152,8 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
 ## 过程打分抓到的
 | 怎样能避免 | 出现记录 | 当前拦法 | 状态 |
 |---|---|---|---|
+| 过程差评·要求：把“ctl setup && ctl check → checks.rc”列成任务书判据或由 form/fac 收尾机核 checks.rc，缺记录降 INCONCLUSIVE；相邻回归提示写成可核对的判据或注明可跳过 | v019-w2-weeds-waterline-验收（pi-beam）2027-01-02：判据 A1/A2 已用 form check 机器记录（A1 gates2b 83/83 335.6s、A2 0.03s）并 form submit PASS，但 verdict 手写“体检：0”——raw.ndjson 30 次工具调用里没有 verify-factory/ctl setup 或 ctl check（只有 check-skip），也没有跑任务书“相邻回归路径提示”的 codegraph 那 1 条；报告未说明跳过体检和相邻回归 | 无 | 待拔根 |
+| 过程差评·规矩：验收任务书或 form 在收 verdict 前强核体检实跑记录；SKILL.md 的“交什么”把“体检：没跑”列为必写项并在 raw 无 ctl check 时由 collect 打回 | v019-w2-weeds-waterline-验收（pi-beam）2027-01-02：验收守则第 2 条要求“先体检”，SKILL.md 也写明体检须先 ctl setup/source env/ctl check；该验收读了 SKILL.md 但跳过，仍写“体检：0”“跳过的地图行：无”，跳过的检查没有照实说 | 无 | 待拔根 |
 | 过程差评·要求：把新增正反例抽成单跑证据并作为 A2 前置；整节只交给 form check A2 跑 1 次；报告按 raw 实际次数写 | v015b2-ref-exclude-验收（pi-beam）2026-12-27：A2 要求先单跑新增临时仓 _ref 正反核对再跑 1 遍 --only text；raw 31 调用无单跑新用例，--only text 实跑 6 遍（call13 手跑、call14 form check、call17×2、call21、call23），A1 也手跑 call11+form check call12 共 2 遍，stdout 却称“--only text 1 遍全绿”；result source=form A1-A3 PASS 但过程不符且报告失实。 | 无 | 待拔根 |
 | 过程差评·效率：先按 brief/ctl 确认作者树不在沙箱直接用当前树；新增用例单跑 + 整节 form check 各 1 遍 | v015b2-ref-exclude-验收（pi-beam）2026-12-27：同一 --only text（约 17–20s）跑 6 遍约 100s，A1（12s）跑 2 遍；另有 3 次全盘 find / 找未挂载作者工作树（call4、5、7）；总 288s/31 调用虽未超 45 分钟，但重复整套明显。 | 无 | 待拔根 |
 | 过程差评·规矩：每步跑完调 note.sh 记实际命令次数与耗时，收尾用 raw 核对报告数字；用子集单跑替代整节重复 | v015b2-ref-exclude-验收（pi-beam）2026-12-27：违反“不重复整套重跑”且报告称 1 遍实跑 6 遍；brief 边查边记要求每完成一项记一条，raw 仅 call12 记“A1 通过 exit0”一条，A2/A3/收尾未记；未发现禁命令、改版本或改验收测试，check-skip 退 0 且跳过分如实。 | 无 | 待拔根 |
@@ -1056,3 +1058,14 @@ main 上没有 `.agents/skills/verify-*`，功能地图是 beta 上 12-13 才建
    - 第 62 次台账口径偏差（提交数 8 非 6、矛盾措辞与 `b5d09589` 归属）已于本条目上方当场更正。
    - `assets/ux-standard/README.md:35` CLI 模式 `--trace` 口径已在 `v019-w1-ux-help-adopt` 修好待随 Wave 1 合批。
    - 剩余 3 处地图轻项（`fulltest.md:11` 分层判法、`prose-gates.md:80/91/92/104` 边界与 `GIT_CONFIG*`、`ui-gate.md:17` 与 `factory-ux.md` 口径）及 `common.sh` 估时校准、`split-factory`/`verify-factory` 规则补充，全部排入 `0.19` Wave 2 一次性收口。
+
+## 第六十四次巡园 2027-01-02（garden-sweep-0102-1537，pi-rp，只读）
+
+窗口自 `2027-01-02 13:59:07` 至 `15:37`，覆盖 `beta` 落入 PR `#282` 的 5 提交（`52c58a8e`/`e1416dfc`/`650ac298`/`26fdf1e2`/`8006cdca`）；读完窗口内 11 份 `stdout.txt` 与 `prod-evidence.txt`；3 件 9 行过程打分 7 过 2 不过（`v017-garden-briefcheck-maps`、`v015b2-garden-hardening` 全过；`v019-w2-weeds-waterline-验收` 未跑 `ctl setup/check` 却手写体检 0，要求/规矩 2 项不过，`fac swept` 入账）。
+
+1. **新提 `新128` 与核实说明**：
+   - **`新128`（自检用例把 `common.sh` 分片表估时写死，校准估时必红；与 `新97` 联动，拦法失效）**：`scripts/selfcheck/projloop.sh:1173` 的 `n97r2` 断言写死 `343 秒`（`gates2a 117 + gates2b 226`），导致 `v019-w2-maps-and-timing` 将 `gates2b` 估时校准为 `320` 后审查阻断、验收 `NOT_VERIFIED`；待 Batch 2 合入 `brief-buckets` 后连同 `projloop.sh` 现算求和一并收口。
+   - **已核实两项非异常说明**：`stop-ci-cancel`（`650ac298`）的离线条件已在合批前实测 `fac hold --done ... 做到` 解除，真实 GitHub 取消 run 条件经 `fac hold --done ... 没做到 转去发版前` 正式转入 `release-0.19.tsv`（PR `#282` 已落记录），无绕闸；`v019-w2-weeds-waterline-ci` `rc=3 ENV` 为合批前主动 `fac stop --drop` 停冗余单件 CI 撞上 `ci_stuck_closing()` 抢跑（已在途由 `v019-w2-adopt-help-and-prose-blocker` 根治）。
+2. **`新21` 新增两处地图补齐（随 Wave 2 收口）**：
+   - `verify-factory/features/dispatch-room.md` 补 `650ac298`（`stop_job.py` `cleanup_remote_ci` / `remote_ci`）。
+   - `verify-factory/features/fulltest.md` 补 `.factory/weeds.md` + `.factory/versions.md` 水位线直推豁免（`v019-w2-weeds-waterline`）及 `line_proves_pass` / `_classify_line_for_evidence` 分层口径；同时保持 `split-factory/SKILL.md` 严格 `< 4,000 B`。

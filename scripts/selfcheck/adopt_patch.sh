@@ -674,6 +674,8 @@ ux_adopt "$UXA/skip_none" "$AP_BASE/ux_skip_none.json"; ux_rc2=$?
 ap_mkrepo "$UXA/missing"
 printf 'FAC_UI=yes\n' > "$UXA/missing/.factory/config"
 ux_adopt "$UXA/missing" "$AP_BASE/ux_missing.json"; ux_rc3=$?
+FAC_HOME="$HUX" FAC_AGY_HOOKS_FILE="$AP_BASE/no-agy.json" FAC_CLAUDE_SETTINGS_FILE="$AP_BASE/claude-ok.json" \
+  bash "$F" adopt --root "$UXA/missing" > "$AP_BASE/ux_missing.txt" 2> "$AP_BASE/ux_missing_txt.err"; ux_rc3t=$?
 
 ap_mkrepo "$UXA/valid"
 printf 'FAC_UI=yes\n' > "$UXA/valid/.factory/config"
@@ -741,8 +743,15 @@ for fn, status in want.items():
 for fn in ("ux_missing.json", "ux_stale.json"):
     d, a = load(fn)
     assert "goal-trace.json" in a["ux_standard"]["title"], (fn, a["ux_standard"])
-    assert "home" in a["ux_standard"]["fix"], (fn, a["ux_standard"])
+    fix = a["ux_standard"]["fix"]
+    assert "home" in fix, (fn, a["ux_standard"])
+    assert "fac ui ux init-trace" in fix and "fac ui ux check" in fix and "fac ui gate freeze" in fix, (fn, fix)
+    assert "python3 scripts/ui/ux.py" not in fix, (fn, fix)
     assert any(x["id"] == "ux_standard" for x in d.get("missing") or []), (fn, d.get("missing"))
+txt_missing = open(os.path.join(base, "ux_missing.txt"), encoding="utf-8").read()
+for want_cmd in ("fac ui ux init-trace", "fac ui ux check", "fac ui gate freeze"):
+    assert want_cmd in txt_missing, (want_cmd, txt_missing)
+assert "python3 scripts/ui/ux.py" not in txt_missing, txt_missing
 
 sys.path.insert(0, os.path.join(H, "scripts"))
 import adopt_deep_audit
@@ -757,9 +766,9 @@ assert len(f_stale) == 1 and f_stale[0]["missing_or_failed"] == ["ux-review.json
 print("AP10OK")
 PYUXCHK
 r10_py=$?
-[ "$ux_rc1" = 0 ] && [ "$ux_rc2" = 0 ] && [ "$ux_rc3" = 0 ] && [ "$ux_rc4" = 0 ] && [ "$ux_rc5" = 0 ] && [ "$r10_py" = 0 ]; r10=$?
-[ "$r10" = 0 ] || { echo "--ap10 failed: rc=$ux_rc1/$ux_rc2/$ux_rc3/$ux_rc4/$ux_rc5 py=$r10_py--"; for f in "$AP_BASE"/ux_*.err; do [ -s "$f" ] && { echo "== $f"; cat "$f"; }; done; }
-ok "体验标准体检正反回归：FAC_UI=no 与无 design 模块跳过；缺 goal-trace/ux-review 报 missing；补齐合法 goal-trace 与新鲜摘要 ux-review 报 ok；改坏 tokens.css 摘要过期复现 missing（负向：任一步状态不符就红）" "$r10"
+[ "$ux_rc1" = 0 ] && [ "$ux_rc2" = 0 ] && [ "$ux_rc3" = 0 ] && [ "$ux_rc3t" = 0 ] && [ "$ux_rc4" = 0 ] && [ "$ux_rc5" = 0 ] && [ "$r10_py" = 0 ]; r10=$?
+[ "$r10" = 0 ] || { echo "--ap10 failed: rc=$ux_rc1/$ux_rc2/$ux_rc3/$ux_rc3t/$ux_rc4/$ux_rc5 py=$r10_py--"; for f in "$AP_BASE"/ux_*.err; do [ -s "$f" ] && { echo "== $f"; cat "$f"; }; done; }
+ok "体验标准体检正反回归：FAC_UI=no 与无 design 模块跳过；缺 goal-trace/ux-review 报 missing 且可见指引含 fac ui ux init-trace/check 与 fac ui gate freeze（不含 python3 scripts/ui/ux.py）；补齐合法 goal-trace 与新鲜摘要 ux-review 报 ok；改坏 tokens.css 摘要过期复现 missing（负向：任一步状态不符就红）" "$r10"
 
 # 10b. T02：模块目录本身是软链 .factory/design/escape 检出 symlink_escape 告警，建议含 fac ui ux
 UXSL="$AP_BASE/ux-symlink"; mkdir -p "$UXSL/.factory/design" "$AP_BASE/ux-escape-outside"

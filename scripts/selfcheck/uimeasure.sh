@@ -577,7 +577,22 @@ img.px{width:1px;height:1px;display:block}.off-left{position:absolute;left:-9999
 <script src="measure.js"></script>
 <script>
 (function () {
-  var found = uiMeasure({ page: "test", state: "", width: window.innerWidth }), hit = {};
+  function imagesReady() {
+    var imgs = document.querySelectorAll("img");
+    for (var i = 0; i < imgs.length; i++) {
+      var img = imgs[i];
+      if (String(img.getAttribute("loading") || "").toLowerCase() === "lazy") continue;
+      var src = String(img.getAttribute("src") || "").trim();
+      if (!src || /^data:/i.test(src)) continue;
+      if (!img.complete) return false;
+    }
+    return true;
+  }
+  var startedAt = Date.now(), ran = false;
+  function run() {
+    if (ran) return;
+    ran = true;
+    var found = uiMeasure({ page: "test", state: "", width: window.innerWidth }), hit = {};
   found.forEach(function (f) {
     var el = null, c = f.kind === "overflow-x" ? "d9" : "";
     try { el = document.querySelector(f.selector); } catch (e) {}
@@ -604,6 +619,17 @@ img.px{width:1px;height:1px;display:block}.off-left{position:absolute;left:-9999
   var s = "UMBEGIN" + JSON.stringify({ width: window.innerWidth, caught: caught, defects: d.length, false: fp.length, normals: n.length, miss: miss, wrong: wrong, fp: fp, hit: hit }) + "UMEND";
   document.getElementById("out").textContent = s;
   if (window.parent !== window) parent.postMessage(s, "*");   // 套在 iframe 里量（窄屏）：结果交给外层
+  }
+  function waitAndRun() {
+    if (ran) return;
+    if (imagesReady() || Date.now() - startedAt >= 1500) { run(); return; }
+    setTimeout(waitAndRun, 50);
+  }
+  if (document.readyState === "complete") waitAndRun();
+  else {
+    window.addEventListener("load", waitAndRun);   // 等 load 事件和图片加载（404 也是 complete=true）落地后再量，避免同步解析阶段读到未稳定状态
+    setTimeout(waitAndRun, Math.max(0, 1500 - (Date.now() - startedAt)));   // 超时兜底，绝不挂死
+  }
 })();
 </script>
 HTM

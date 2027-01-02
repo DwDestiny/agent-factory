@@ -775,3 +775,41 @@ bash "$F" ui ux check "$NT/ux-review.json" --stage design --json > "$T/no-trace.
 r=$?
 [ "$r" = 2 ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("reasons", [None])[0] == "设计期必须提供有效的 goal-trace.json", d.get("reasons"); assert "STALE_DIGEST" not in " ".join(d.get("reasons", [])); assert d.get("stale_digest") is False, d.get("stale_digest")' "$T/no-trace.out" || { echo "missing goal-trace should rank first without STALE_DIGEST got $r"; cat "$T/no-trace.out"; exit 1; }
 ok "漏答 Q10 报错点名 Q10；设计期缺 goal-trace 排最前且不误报 STALE_DIGEST" $?
+
+# 21. .factory/ui.tsv 结构底线：合法 3 列与完整多列定稿记录通过 freeze；2 列或空路由被拦并给清晰中文列格式提示
+FZ="$T/freeze_tsv"; FZM="$FZ/.factory/design/home"
+mkdir -p "$FZM"
+printf '{"color":"red"}\n' > "$FZM/tokens.json"
+printf '正常\n空态\n加载\n出错\n超长或大数据\n移动或窄屏\n' > "$FZM/states.md"
+printf '<!doctype html><title>ref</title>\n' > "$FZM/reference.html"
+python3 - "$FZM/goal-trace.json" <<'PYFZTRACE'
+import json, sys
+trace = {"v": 1, "module": "home", "source": "map.md",
+         "goals": [{"id": "G1", "system": "web", "role": "主管", "action": "看首页",
+                    "handoff": "看板交回主管", "in_scope": True,
+                    "entry_pages": ["/home"], "feature_maps": ["/home 概览"]}],
+         "glossary": {}}
+json.dump(trace, open(sys.argv[1], "w", encoding="utf-8"), ensure_ascii=False)
+PYFZTRACE
+FZD=$(bash "$F" ui ux digest "$FZM" --json | python3 -c 'import sys,json;print(json.load(sys.stdin)["digest"])')
+w_design "$FZM/ux-review.json" "$FZD"
+printf 'home\t/home\t定稿\n' > "$FZ/.factory/ui.tsv"
+bash "$F" ui gate freeze home --root "$FZ" > "$T/fz_3col.out" 2>&1; frc=$?
+[ "$frc" = 0 ] && has "$(cat "$T/fz_3col.out")" '通过'; fzr=$?
+ok "freeze .factory/ui.tsv 合法 3 列（模块\\t路由\\t阶段）放行退 0" $fzr
+printf 'home\t/home\t定稿\t张三\t2026-12-20\t.factory/design/home/tokens.json\n' > "$FZ/.factory/ui.tsv"
+bash "$F" ui gate freeze home --root "$FZ" > "$T/fz_multicol.out" 2>&1; frc=$?
+[ "$frc" = 0 ] && has "$(cat "$T/fz_multicol.out")" '通过'; fzr=$?
+ok "freeze .factory/ui.tsv 完整多列定稿记录放行退 0" $fzr
+printf '模块\t路由\t阶段\nhome\t/home\t定稿\n' > "$FZ/.factory/ui.tsv"
+bash "$F" ui gate freeze home --root "$FZ" > "$T/fz_header.out" 2>&1; frc=$?
+[ "$frc" = 0 ] && has "$(cat "$T/fz_header.out")" '通过'; fzr=$?
+ok "freeze .factory/ui.tsv 跳过表头行（模块/路由/阶段）" $fzr
+printf 'home\t定稿\n' > "$FZ/.factory/ui.tsv"
+bash "$F" ui gate freeze home --root "$FZ" > "$T/fz_2col.out" 2>&1; frc=$?
+[ "$frc" = 2 ] && has "$(cat "$T/fz_2col.out")" '模块、路由、定稿状态' && has "$(cat "$T/fz_2col.out")" '三列'; fzr=$?
+ok "freeze .factory/ui.tsv 2 列（home\\t定稿）退 2 并给清晰中文列格式提示" $fzr
+printf 'home\t\t定稿\n' > "$FZ/.factory/ui.tsv"
+bash "$F" ui gate freeze home --root "$FZ" > "$T/fz_emptyroute.out" 2>&1; frc=$?
+[ "$frc" = 2 ] && has "$(cat "$T/fz_emptyroute.out")" '模块、路由、定稿状态' && has "$(cat "$T/fz_emptyroute.out")" '三列'; fzr=$?
+ok "freeze .factory/ui.tsv 空路由（home\\t\\t定稿）退 2 并给清晰中文列格式提示" $fzr

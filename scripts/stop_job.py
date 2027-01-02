@@ -8,6 +8,7 @@ Pos:    新 #76 停活命令的独立模块，入口 scripts/fac 的 stop 分支
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -703,6 +704,95 @@ def close_ci_inflight(root, job, state_data, info, drop):
     return said
 
 
+REMOTE_CI_PROTECTED_BRANCHES = {"main", "master", "beta", "hotfix", "stable"}
+REMOTE_CI_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+
+
+def _empty_remote_ci():
+    return {"remote_run_cancelled": "", "remote_branch_deleted": "", "notes": []}
+
+
+def _remote_ci_env():
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def cleanup_remote_ci(root, job):
+    """停 CI 时尽力取消 ci.json 记下的远端 run、删临时 ci/* 分支：纯标准库、安全受限、失败只记温和提示、绝不抛异常。
+    拒绝软链接、坏 JSON、危险分支名或前缀（防误删真分支和参数注入）；没有/读不到 ci.json 时静默返回空结果。"""
+    res = _empty_remote_ci()
+    notes = res["notes"]
+    ok_job, _why = valid_job(str(job or ""))
+    if not ok_job:
+        return res
+    path = root
+    for part in ("_tmp", "factory", str(job), "ci.json"):
+        path = os.path.join(path, part)
+        if os.path.islink(path):
+            notes.append("跳过远端 CI 清理：ci.json 是软链接（拒绝读取）")
+            return res
+    try:
+        with open(path, encoding="utf-8") as f:
+            ci_state = json.load(f)
+    except (OSError, ValueError):
+        return _empty_remote_ci()
+    if not isinstance(ci_state, dict):
+        return _empty_remote_ci()
+    res = _empty_remote_ci()
+    notes = res["notes"]
+    env = _remote_ci_env()
+
+    run_id = str(ci_state.get("run_id") or "").strip()
+    if run_id:
+        if re.fullmatch(r"[0-9]+", run_id):
+            try:
+                p = subprocess.run(["gh", "run", "cancel", run_id], cwd=root, env=env, capture_output=True,
+                                   text=True, timeout=20, stdin=subprocess.DEVNULL)
+                rc = p.returncode
+            except (OSError, subprocess.TimeoutExpired) as e:
+                notes.append("未取消远端 CI run %s：%s（跳过，不阻断停活）" % (run_id, e.__class__.__name__))
+            else:
+                if rc == 0:
+                    res["remote_run_cancelled"] = run_id
+                    notes.append("已取消远端 CI run %s" % run_id)
+                else:
+                    notes.append("未取消远端 CI run %s：gh 退出 %s（跳过，不阻断停活）" % (run_id, rc))
+        else:
+            notes.append("未取消远端 CI run：run_id 不是纯数字，拒绝执行（%s）" % run_id[:80])
+
+    branch = str(ci_state.get("branch") or "")
+    prefix = str(ci_state.get("prefix") or "").strip()
+    if branch:
+        reason = ""
+        if not prefix:
+            reason = "prefix 为空"
+        elif prefix.startswith("-") or ".." in prefix:
+            reason = "prefix 不安全"
+        elif branch == prefix or not branch.startswith(prefix):
+            reason = "branch 不在 prefix 下（或就是前缀本身）"
+        elif ".." in branch or not REMOTE_CI_BRANCH_RE.fullmatch(branch):
+            reason = "branch 名字不符合安全约束"
+        elif branch in REMOTE_CI_PROTECTED_BRANCHES:
+            reason = "branch 是主线保护名"
+        if reason:
+            notes.append("未删远端分支 %s：%s，拒绝执行" % (branch[:120], reason))
+        else:
+            try:
+                p = subprocess.run(["git", "-C", root, "push", "--no-verify", "origin", "--delete", branch], cwd=root,
+                                   env=env, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+                rc = p.returncode
+            except (OSError, subprocess.TimeoutExpired) as e:
+                notes.append("未删远端临时 CI 分支 %s：%s（跳过，不阻断停活）" % (branch, e.__class__.__name__))
+            else:
+                if rc == 0:
+                    res["remote_branch_deleted"] = branch
+                    notes.append("已删远端临时 CI 分支 %s" % branch)
+                else:
+                    notes.append("未删远端临时 CI 分支 %s：git push 退出 %s（可能已删或离线，跳过）" % (branch, rc))
+    return res
+
+
 def stop_inflight_ci(root, job, state_path, state_data, info, reason, drop):
     """停活泵起的 CI（pump.py --ci，挂在 state.json["inflight"]）。先按进程号 + 启动时间核对再动手杀；
     标记落在 _tmp/factory/<job>/，泵收尾（pump.finalize_ci）见了标记记 DROPPED/BLOCKED、不重跑——
@@ -741,12 +831,20 @@ def stop_inflight_ci(root, job, state_path, state_data, info, reason, drop):
         notes.append("泵收尾时按标记把 CI 这道记为 %s，不重跑" % status)
     if marker:
         notes.append("已写标记：%s" % marker)
+    try:
+        remote_ci = cleanup_remote_ci(root, job)
+    except Exception as e:
+        remote_ci = _empty_remote_ci()
+        remote_ci["notes"].append("远端 CI 清理异常（忽略，不阻断停活）：%s" % e)
+    for n in remote_ci.get("notes") or []:
+        if n:
+            notes.append(str(n))
     data = {"ok": not warnings, "job": job,
             "stopped": [{"kind": "ci", "job": job, "engine": "CI", "pid": pid, "proc_start": start, "active": bool(killed),
                          "killed": killed, "pid_reused": reused, "already_exited": exited, "marker": marker}],
             "inflight_stopped": True, "pid": pid, "not_found": False, "pid_reused": reused,
             "dropped": bool(drop), "reason": reason, "warnings": warnings,
-            "message": "；".join(notes)}
+            "remote_ci": remote_ci, "message": "；".join(notes)}
     return (0 if not warnings else 1), "；".join(notes), data
 
 
