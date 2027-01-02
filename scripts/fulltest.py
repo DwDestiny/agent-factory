@@ -8,7 +8,7 @@ Output: 任务书写到 _tmp/factory/fulltest/brief.md（默认走 fac add 入�
         必走清单原子写到 _tmp/factory/fulltest/must-walk.json，并在安全时同步一份到工作树 _ref/fulltest/must-walk.json 给远程打工机兜底
         （写以前先把 /_ref/ 写进这棵工作树的 info/exclude，不让 git status 变脏；没有 _tmp/factory 的远端沙箱：要求了清单就回退读它，
         按模板原命令自检、没带 --must-walk 时副本记的提交号对得上要核的提交也自动按它核；主检出和本地夹具绝不回退）；
-        核验结果写 _tmp/factory/fulltest.tsv（旧 8 列兼容；分级/带链路元数据的新记录 11 列）。
+        核验结果写 _tmp/factory/fulltest.tsv（8/11/12 列兼容（第 12 列为可选 ux_score）：旧 8 列、分级/带链路元数据 11 列、带体验分的 12 列）。
 Pos:     scripts/fac 的 fulltest 分支调用；任务书模板在 assets/examples/brief-fulltest.md。
 """
 import argparse
@@ -183,9 +183,12 @@ def find_maps(root, skills):
     return uniq
 
 
+UI_OFF_VALUES = ("no", "off", "false", "0")
+
+
 def resolve_ui(root):
-    v = config_value(root, "FAC_UI").lower()
-    if v == "no":
+    v = config_value(root, "FAC_UI").strip().lower()
+    if v in UI_OFF_VALUES:
         return False, True
     if v == "yes":
         return True, True
@@ -905,7 +908,7 @@ _CN_BAD_NOUN = (
     r"|副作用|污染|噪音|噪声|缺陷|漏洞|风险|隐患|违例|违规|票?否决|一票否决)"
 )
 _CN_DOUBLE_NEG_PHRASE = (
-    r"(?:(?:没有|没|无|零|未见|未发现|未出现|未发生|未|不会|不再|并未|绝不|从不|不|毫无)" + _CN_BAD_NOUN
+    r"(?:(?:无任何|没有任何|没有|没|无|零|未见|未发现|未出现|未发生|未|不会|不再|并未|绝不|从不|不|毫无)" + _CN_BAD_NOUN
     + r"|无误|无损|不错|不慢|不会错|不崩)(?![\u4e00-\u9fff])"
 )
 _EN_CAP_AFTER_ERR = (
@@ -986,7 +989,7 @@ LINE_BENIGN_SUBS = [
     (re.compile(r"(?<![A-Za-z0-9_-])no-(?:cache|store|transform|referrer|wrap)(?![A-Za-z0-9_-])", re.IGNORECASE), " "),
     (re.compile(r"(?<![A-Za-z0-9_-])non-(?:zero|empty|blank|null|blocking|interactive|tty)(?![A-Za-z0-9_-])", re.IGNORECASE), " "),
     (re.compile(r"(?:(?<=/)(?:not-found|no-cache)(?=[/.\s,;:)\]}]|$)|(?<![A-Za-z0-9_-])not-found(?=(?:\.[A-Za-z0-9]+|\s*(?:页|页面|路由|组件|分支|场景|用例|状态))))", re.IGNORECASE), " "),
-    (re.compile(r"(?<![A-Za-z0-9_])(?:FAC_UI=no|NO_COLOR(?:=[01A-Za-z]+)?)(?![A-Za-z0-9_])"), " "),
+    (re.compile(r"(?<![A-Za-z0-9_])(?:FAC_UI=(?:no|off|false|0)|NO_COLOR(?:=[01A-Za-z]+)?)(?![A-Za-z0-9_])", re.IGNORECASE), " "),
     # 3. 英文零错误率、零坏状态计数与无错误短语（防 0/0%/no/without error handling 复合能力名词被误剥）
     (re.compile(r"(?<![A-Za-z_])(?:error|failure|crash|drop|loss|fail|defect|bug|miss|skip)\s+rate\s*(?:(?:is|of)\s+|[:=]\s*)?0+(?:\.0+)?(?:\s*(?:%|(?:percent|pct)(?![A-Za-z_])))?(?![0-9A-Za-z_.])", re.IGNORECASE), " "),
     (re.compile(r"(?<![0-9A-Za-z_.:])0+(?:\.0+)?\s*(?:%|(?:percent|pct)(?![A-Za-z_]))\s*(?:(?:error|failure|crash|drop|loss|fail|defect|bug|miss|skip)\s+rate|(?:failed|errored|skipped|ignored|blocked|failures?|errors?|warnings?|issues?|blockers?|regressions?|crashes?|bugs?|defects?|leaks?|conflicts?|timeouts?|exceptions?|panics?)(?!\s+" + _EN_CAP_AFTER_ERR + r"\b))(?![A-Za-z_])", re.IGNORECASE), " "),
@@ -1067,7 +1070,7 @@ _UNPAREN_ANCHOR_RE = re.compile(
     r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN,
     re.IGNORECASE)
 _UNPAREN_PREFIX_RE = re.compile(
-    r"^[ \t]*[+＋，,；;、][ \t]*(?:(?:含|覆盖|包括|涵盖)[ \t]*)?"
+    r"^[ \t]*[+＋，,；;、：:][ \t]*(?:(?:含|覆盖|包括|涵盖)[ \t]*)?"
     r"(?:" + _UX269_DOMAIN_NOUN + r"){0,2}$"
 )
 _UNPAREN_POS_PRED_RE = re.compile(
@@ -1120,7 +1123,7 @@ PAREN_POS_TAIL_ITEM = (
     + r"|" + _WP + r"rc\s*[=:：]?\s*0(?!\d)"
     + r"|" + _WP + r"exit(?:\s+|\s*[:=：]\s*)0(?!\d)"
     + r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN
-    + r"|(?:单测|测试|实测|实跑|验证|核验|检查)?(?:通过|全过|均过|已实拍|已截图|已留证|已验证|已核验|已通过|截图留证|主流程走完)"
+    + r"|(?:单测|测试|实测|实跑|验证|核验|检查)?(?:过|通过|全过|均过|已实拍|已截图|已留证|已验证|已核验|已通过|截图留证|主流程走完)"
     + r"|(?<![\d.])0\s*(?:个|条|处|项|次)?\s*" + _CN_BAD_NOUN + r"(?![\u4e00-\u9fff])"
     + r"|" + _CN_DOUBLE_NEG_PHRASE
     + r")"
@@ -1226,12 +1229,36 @@ def _strip_unparen_benign_cap(line):
     return "".join(out)
 
 
+_LEADING_BENIGN_CAP_RE = re.compile(
+    r"^[ \t]*(?:" + _UX269_DOMAIN_NOUN + r"){0,2}" + _UX269_CAP_NON_ERR
+)
+_LEADING_COLON_RE = re.compile(r"^[ \t]*[：:]")
+_LEADING_TESTED_RE = re.compile(r"^[ \t]*已测")
+
+
+def _strip_leading_benign_cap(line):
+    """只剥行首闭合安全能力短语：能力短语 + 冒号正态，或能力短语 + 已测 + 闭合正向尾部；
+    尾部必须严格全匹配 PAREN_POS_TAIL_RE，否则一字不剥，交否定检测拦截。"""
+    m = _LEADING_BENIGN_CAP_RE.match(line)
+    if not m:
+        return line
+    rest = line[m.end():]
+    if _LEADING_COLON_RE.match(rest):
+        return rest if PAREN_POS_TAIL_RE.fullmatch(rest) else line
+    t = _LEADING_TESTED_RE.match(rest)
+    if t:
+        tail = rest[t.end():]
+        return tail if PAREN_POS_TAIL_RE.fullmatch(tail) else line
+    return line
+
+
 def _clean_line_for_verdict(line):
     """line_proves_pass 的待判副本：先剥终端颜色转义与 BOM，再按 Issue #269 规则剥括号/并列正态子句里的负向用例功能描述短语，
-    然后去掉零宽字符（在未去零宽的原文上先做剥离，使（\u200b失败提示）拒剥），最后剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
+    再剥行首闭合安全能力短语，然后去掉零宽字符（在未去零宽的原文上先做剥离，使（\u200b失败提示）拒剥），最后剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
     line = ANSI_RE.sub("", line).lstrip("\ufeff")
     line = _strip_issue269_paren_desc(line)
     line = _strip_unparen_benign_cap(line)
+    line = _strip_leading_benign_cap(line)
     line = ZERO_WIDTH_RE.sub("", line)
     for pat, repl in LINE_BENIGN_SUBS:
         line = pat.sub(repl, line)
@@ -1398,9 +1425,35 @@ def evidence_file_proves(path):
     return seen_pass
 
 
+_NON_EXEC_NOTE_RE = re.compile(r"^[ \t]*(?:这)?不是(?:执行|实跑|测试)记录[ \t。！!]*$")
+
+
+def _evidence_file_has_explicit_fail(path):
+    """证据文件正文里有没有显式失败/未执行行：二进制/媒体文件跳过，单行非执行元说明句跳过，任一行 fail 即 True。"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(16)
+    except OSError:
+        return False
+    if path.lower().endswith(MEDIA_EXTS):
+        return False
+    if b"\x00" in head:
+        return False
+    for line in read_text(path).splitlines():
+        if _NON_EXEC_NOTE_RE.match(line):
+            continue
+        if _classify_line_for_verdict(line) == "fail":
+            return True
+    return False
+
+
 def assertion_evidence_file(files, key, detail):
-    """能证明断言真跑过的证据文件：文件名对得上，正文也核过；只改文件名、正文是假文本或失败记录的不认。"""
-    for path in assertion_file_named(files, key, detail):
+    """能证明断言真跑过的证据文件：文件名对得上，正文也核过；同名多份全量 fail-closed，任一份带显式失败即不认。"""
+    named = assertion_file_named(files, key, detail)
+    for path in named:
+        if _evidence_file_has_explicit_fail(path):
+            return ""
+    for path in named:
         if evidence_file_proves(path):
             return path
     return ""
@@ -1463,10 +1516,17 @@ def verify_must_walk(evdir, must_walk_path, *, verdict_text="", root="", require
             key, detail, label = assertion_parts(item)
             if not label:
                 continue
+            named_paths = assertion_file_named(files, key, detail)
+            conflict_paths = [p for p in named_paths if _evidence_file_has_explicit_fail(p)]
+            if conflict_paths:
+                missing_assertions.append(label)
+                weak.append("%s 的证据文件 %s 正文没有实跑/通过信号或带着显式失败/未执行记录（冲突，不认）"
+                            % (label, "、".join(os.path.basename(p) for p in conflict_paths)))
+                continue
             if assertion_evidence_file(files, key, detail) or assertion_in_verdict(verdict_text, key, detail):
                 continue
             missing_assertions.append(label)
-            named = [os.path.basename(p) for p in assertion_file_named(files, key, detail)]
+            named = [os.path.basename(p) for p in named_paths]
             if named:
                 weak.append("%s 的证据文件 %s 正文没有实跑/通过信号或带着失败/否定词，不认" % (label, "、".join(named)))
         if missing_assertions:
@@ -1498,10 +1558,12 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
             [", ".join(os.path.relpath(s, root) for s in skills) + " 下 features/ 没有地图文件",
              "先跑 fac verifier <引擎> 把功能地图补齐，再跑 fac fulltest"]), 2)
     ui, ui_declared = resolve_ui(root)
+    _ui_raw = (os.environ.get("FAC_UI") or config_value(root, "FAC_UI") or "no").strip()
+    ui_label = _ui_raw if _ui_raw.lower() in UI_OFF_VALUES else "no"
     acc = resolve_account(root, account)
     if not acc and not ui:
         acc = "本地临时夹具"
-        print("提示：纯命令行项目（FAC_UI=no）没写测试账户，本次按“本地临时夹具”记；建议在 .factory/config 写 FAC_TEST_ACCOUNT=<测试账号或夹具说明>", file=sys.stderr)
+        print("提示：纯命令行项目（FAC_UI=%s）没写测试账户，本次按“本地临时夹具”记；建议在 .factory/config 写 FAC_TEST_ACCOUNT=<测试账号或夹具说明>" % ui_label, file=sys.stderr)
     if not valid_account(acc):
         if not acc:
             return die(fail_text(
@@ -1546,7 +1608,7 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
     if ui:
         ui_note = "界面：有界面（FAC_UI=yes）；「好看」按真实页面核布局、文字、空态/错态，截图留证。"
     else:
-        ui_note = "界面：无界面（FAC_UI=no，纯命令行项目）；「好看」核终端排版可读性（对齐、长行、乱码、报错和提示是否清楚），不按网页截图验。"
+        ui_note = "界面：无界面（FAC_UI=%s，纯命令行项目）；「好看」核终端排版可读性（对齐、长行、乱码、报错和提示是否清楚），不按网页截图验。" % ui_label
     tier_now = payload["tier"]
     if tier_now == "L3":
         tier_note = "L3 全量成品验：功能地图全部走到；FAC_INCR_ACCEPT=off，不按增量验收裁剪。定档原因：%s" % (payload["reason"] or "未写明")
@@ -1593,7 +1655,7 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
         )
     elif not ui:
         ux_acceptance_note = (
-            "成品体验对抗验收（环节 3，CLI 轻量口径）：纯命令行项目（FAC_UI=no）可按 `--cli-mode` 3 维轻量口径"
+            "成品体验对抗验收（环节 3，CLI 轻量口径）：纯命令行项目（FAC_UI=" + ui_label + "）可按 `--cli-mode` 3 维轻量口径"
             "（D1_goal:35 / D2_flow:35 / D3_copy:30 + Q1/Q2/Q3/Q8/Q9 + V1–V10）自查，并可选落盘 `_tmp/evidence/ux-review.json`（`--cli-mode`）。\n"
             "体验标准与 JSON schema 查法：`fac ui ux schema`。\n"
             "自检命令：`" + _ux_cmd + " --cli-mode`"
@@ -1847,7 +1909,8 @@ def check_verdict(ev, round_tok, explicit_account="", fallback_account="", requi
 
 
 def read_tsv(root):
-    """读 fulltest.tsv：只有精确 8 列的旧记录按默认 tier=L3 照收；11 列及以上且档位列合法才认该档位。
+    """读 fulltest.tsv：8/11/12 列兼容（第 12 列为可选 ux_score）：精确 8 列的旧记录按默认 tier=L3 照收；
+    11 列及以上且档位列合法才认该档位，12 列再读可选 ux_score。
     列数 <8（如 7 列缺证据目录）、9/10 列残缺、或档位列写坏（l1、带空格、空串）一律置空串 tier，
     下游 cmd_gate / waterline_data 按无效记录 fail-closed 拦下，绝不默认升成 L3。"""
     rows = []
@@ -1895,13 +1958,14 @@ def sha_matches(a, b):
 
 
 def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
-              must_walk=None, tier=None, chains=None, peer_shas=None, require_ux=False):
+              must_walk=None, tier=None, chains=None, peer_shas=None, require_ux=False, cli_mode=False):
     root = os.path.abspath(root)
     ev = evdir
     if not os.path.isabs(ev) and not os.path.isdir(ev) and os.path.isdir(os.path.join(root, ev)):
         ev = os.path.join(root, ev)
     ev = os.path.abspath(ev)
     ui, _ui_declared = resolve_ui(root)
+    cli_mode = bool(cli_mode) or (not ui)
     res = check_verdict(ev, round_tok, account or "", config_value(root, "FAC_TEST_ACCOUNT"), ui)
     sha = (sha or "").strip() or git_head(root)
     ver = (ver or "").strip() or current_version(root)
@@ -1964,7 +2028,7 @@ def cmd_check(root, evdir, round_tok, sha, ver, account, engine, record,
             if _uxmod is not None:
                 ux_res = _uxmod.evaluate_review(review_path=ux_path, root=root, stage="product",
                                                 expected_sha=sha, expected_round=round_tok,
-                                                cli_mode=(not ui), respect_bypass=False)
+                                                cli_mode=cli_mode, respect_bypass=False)
                 if not ux_res.get("ok"):
                     msg = "成品体验对抗审查未通过（总分=%s，弱维度=%s，veto=%s，阻断/中 finding=%d，缺题=%s）：%s" % (
                         ux_res.get("total_score"), ",".join(ux_res.get("weak_dims") or []) or "无",
@@ -2519,6 +2583,7 @@ def main(argv):
     c.add_argument("--peer-shas", default=None)
     c.add_argument("--record", action="store_true")
     c.add_argument("--require-ux", action="store_true")
+    c.add_argument("--cli-mode", action="store_true")
     s = sub.add_parser("status")
     s.add_argument("--sha", default=None)
     s.add_argument("--ver", default=None)
@@ -2541,7 +2606,7 @@ def main(argv):
         return cmd_generate(root, args.ver, args.account, args.engine, args.dry_run, args.tier, args.base)
     if args.cmd == "check":
         return cmd_check(root, args.evdir, args.round, args.sha, args.ver, args.account, args.engine, args.record,
-                         args.must_walk, args.tier, args.chains, args.peer_shas, args.require_ux)
+                         args.must_walk, args.tier, args.chains, args.peer_shas, args.require_ux, args.cli_mode)
     if args.cmd == "status":
         return cmd_status(root, args.sha, args.ver, args.json)
     if args.cmd == "gate":
