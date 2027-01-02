@@ -1,7 +1,7 @@
 # 派工
 主控:目标/拆活/标准/合发;工厂:选人/机器/排队/收活
 ## 五步拆活
-1. 切原子件:20~50分/≤400行,单测可验
+1. 切原子件:20~50分/≤400行,可单测
 2. 真依赖/最小地盘:仅B直导/实测A接口写 `依赖：A`;改路径列 `地盘：`
 3. `fac split --graph`:分真假依赖/热冲突
 4. 拆假冲突:契约前置 Wave-0/拆模块/公共入口薄接线,同波地盘零交集
@@ -17,5 +17,5 @@
 ## 主控
 不指定人/思考档(例外 `引擎：<名> <理由>`;无理由无效 `fac add` 警告;同族非 `单账号`/`只用这个账号`/`仅此账号` 改派宽裕兄弟);步数涨就等,卡死拆小,跑时勿动工作树
 ## 机器工人
-工人/机器/驱动:`scripts/engines/README.md`/`scripts/places/README.md`/`scripts/drivers/`;远程不放凭据;他仓/凭据:`scripts/box/devin` 包住,前后 `scripts/box/repos-check` 核
-- `fac stop <活名> --drop`:取消不回队;不带则回队
+工人/机器/驱动:`scripts/engines/README.md`/`scripts/places/README.md`/`scripts/drivers/`;远程不放凭据;他仓凭据:`scripts/box/devin` 包住,前后 `scripts/box/repos-check` 核
+- `fac stop <活名> --drop`:取消不回队;不带回队
