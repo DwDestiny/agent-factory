@@ -908,7 +908,7 @@ _CN_BAD_NOUN = (
     r"|副作用|污染|噪音|噪声|缺陷|漏洞|风险|隐患|违例|违规|票?否决|一票否决)"
 )
 _CN_DOUBLE_NEG_PHRASE = (
-    r"(?:(?:没有|没|无|零|未见|未发现|未出现|未发生|未|不会|不再|并未|绝不|从不|不|毫无)" + _CN_BAD_NOUN
+    r"(?:(?:无任何|没有任何|没有|没|无|零|未见|未发现|未出现|未发生|未|不会|不再|并未|绝不|从不|不|毫无)" + _CN_BAD_NOUN
     + r"|无误|无损|不错|不慢|不会错|不崩)(?![\u4e00-\u9fff])"
 )
 _EN_CAP_AFTER_ERR = (
@@ -1070,7 +1070,7 @@ _UNPAREN_ANCHOR_RE = re.compile(
     r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN,
     re.IGNORECASE)
 _UNPAREN_PREFIX_RE = re.compile(
-    r"^[ \t]*[+＋，,；;、][ \t]*(?:(?:含|覆盖|包括|涵盖)[ \t]*)?"
+    r"^[ \t]*[+＋，,；;、：:][ \t]*(?:(?:含|覆盖|包括|涵盖)[ \t]*)?"
     r"(?:" + _UX269_DOMAIN_NOUN + r"){0,2}$"
 )
 _UNPAREN_POS_PRED_RE = re.compile(
@@ -1123,7 +1123,7 @@ PAREN_POS_TAIL_ITEM = (
     + r"|" + _WP + r"rc\s*[=:：]?\s*0(?!\d)"
     + r"|" + _WP + r"exit(?:\s+|\s*[:=：]\s*)0(?!\d)"
     + r"|" + _WP + r"(?:PASS(?:ED)?|OK|SUCCESS(?:FUL)?|VERIFIED)" + _WN
-    + r"|(?:单测|测试|实测|实跑|验证|核验|检查)?(?:通过|全过|均过|已实拍|已截图|已留证|已验证|已核验|已通过|截图留证|主流程走完)"
+    + r"|(?:单测|测试|实测|实跑|验证|核验|检查)?(?:过|通过|全过|均过|已实拍|已截图|已留证|已验证|已核验|已通过|截图留证|主流程走完)"
     + r"|(?<![\d.])0\s*(?:个|条|处|项|次)?\s*" + _CN_BAD_NOUN + r"(?![\u4e00-\u9fff])"
     + r"|" + _CN_DOUBLE_NEG_PHRASE
     + r")"
@@ -1229,12 +1229,36 @@ def _strip_unparen_benign_cap(line):
     return "".join(out)
 
 
+_LEADING_BENIGN_CAP_RE = re.compile(
+    r"^[ \t]*(?:" + _UX269_DOMAIN_NOUN + r"){0,2}" + _UX269_CAP_NON_ERR
+)
+_LEADING_COLON_RE = re.compile(r"^[ \t]*[：:]")
+_LEADING_TESTED_RE = re.compile(r"^[ \t]*已测")
+
+
+def _strip_leading_benign_cap(line):
+    """只剥行首闭合安全能力短语：能力短语 + 冒号正态，或能力短语 + 已测 + 闭合正向尾部；
+    尾部必须严格全匹配 PAREN_POS_TAIL_RE，否则一字不剥，交否定检测拦截。"""
+    m = _LEADING_BENIGN_CAP_RE.match(line)
+    if not m:
+        return line
+    rest = line[m.end():]
+    if _LEADING_COLON_RE.match(rest):
+        return rest if PAREN_POS_TAIL_RE.fullmatch(rest) else line
+    t = _LEADING_TESTED_RE.match(rest)
+    if t:
+        tail = rest[t.end():]
+        return tail if PAREN_POS_TAIL_RE.fullmatch(tail) else line
+    return line
+
+
 def _clean_line_for_verdict(line):
     """line_proves_pass 的待判副本：先剥终端颜色转义与 BOM，再按 Issue #269 规则剥括号/并列正态子句里的负向用例功能描述短语，
-    然后去掉零宽字符（在未去零宽的原文上先做剥离，使（\u200b失败提示）拒剥），最后剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
+    再剥行首闭合安全能力短语，然后去掉零宽字符（在未去零宽的原文上先做剥离，使（\u200b失败提示）拒剥），最后剔掉明确无错/非结论片段，避免把合法通过日志误判为失败。"""
     line = ANSI_RE.sub("", line).lstrip("\ufeff")
     line = _strip_issue269_paren_desc(line)
     line = _strip_unparen_benign_cap(line)
+    line = _strip_leading_benign_cap(line)
     line = ZERO_WIDTH_RE.sub("", line)
     for pat, repl in LINE_BENIGN_SUBS:
         line = pat.sub(repl, line)
