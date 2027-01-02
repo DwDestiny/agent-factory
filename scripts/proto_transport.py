@@ -259,6 +259,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if status >= 400: self.send_header("Connection", "close"); self.close_connection = True   # 正文没读完就拒的，连接别再复用
         self.end_headers()
         if body: self.wfile.write(body)
+        self.wfile.flush()
     def _error(self, status, message, **extra):
         self._send(status, json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": CODES.get(status, -32600), "message": message,
                                                                                "data": dict({"code": message}, **extra)}}).encode("utf-8"))
@@ -295,12 +296,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except (OSError, ValueError): return
         c = self.server.cfg
         frames, close = c["rpc"](c["server"], raw, session=c["session"], inflight=c["inflight"], lock=c["lock"])
-        if close: c["stop"].set()
-        try: notify = "id" not in json.loads(raw)   # 通知帧（没带 id）没有应答：204
-        except (ValueError, TypeError): notify = False
-        if notify or not frames: self._send(204, origin=acao); return
-        body = b"".join((json.dumps(f, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8") for f in frames)
-        self._send(200, body, "application/json" if len(frames) == 1 else "application/x-ndjson", acao)
+        try:
+            try: notify = "id" not in json.loads(raw)   # 通知帧（没带 id）没有应答：204
+            except (ValueError, TypeError): notify = False
+            if notify or not frames: self._send(204, origin=acao); return
+            body = b"".join((json.dumps(f, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8") for f in frames)
+            self._send(200, body, "application/json" if len(frames) == 1 else "application/x-ndjson", acao)
+        finally:
+            if close: c["stop"].set()   # 响应写完并 flush 后才发停机信号，别让主线程提前收掉进程
+
     def do_GET(self):
         acao = self._gate()
         if acao is False: return
