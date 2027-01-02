@@ -252,7 +252,7 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "2	gates.sh	153" \
     "3	+goal.sh plan.sh	17" \
     "4	gates2a.sh	117" \
-    "5	gates2b.sh	226" \
+    "5	gates2b.sh	320" \
     "6	gates2c.sh	420" \
     "7	batch.sh	90" \
     "8	+batch.sh +goal.sh +cipre.sh ci.sh	178" \
@@ -279,7 +279,7 @@ sc_shards() {   # 分片表：编号、这一片按顺序 source 的节、估计
     "29	cli_health.sh	86" \
     "30	wakehook.sh	87" \
     "31	gates_hard.sh	36" \
-    "32	projloop.sh	58" \
+    "32	projloop.sh	130" \
     "33	autocheck.sh	22" \
     "34	+places.sh eff_cache.sh	85" \
     "35	metrics.sh	2" \
