@@ -2847,3 +2847,124 @@ PYCONC106
 case "$conc_out" in *CONC106OK*) b=0;; (*) b=1;; esac
 [ "$a$b" = 00 ] || { echo "--61 conclude/decide 多轮失败累计历史--"; printf '%s\n' "$conc_out" | tail -50; }
 ok "pump.conclude 真实主路径累计历史回归与 decide 一致：连续/非连续多轮失败（sigA→sigB→sigA 即使轮次已满被拦也落 history 并持久化，主控重派 rounds 归零后 sigC 再 sigA）触发真实护栏③（新106）硬停返工且事件含换层；decide 被轮次已满/新106拦下同样落盘 last_fail_sig 与 fail_sig_history $a$b" $(( a | b ))
+
+# 62. 旧散文审查报告采集：PROBLEM_RE/显式严重度标签覆盖 [阻断]/[严重]/[高]/[中]/[中危]/[blocker]/[critical]/[high]/[major]/[medium]/【阻断】
+#     与 阻断/失效/越界/应改；不误采 无阻断/非阻断/0 阻断/无新增问题/未见失效 等否定句；[阻断] 行直通护栏②硬停自动返工
+prose_out="$(python3 - "$H" "$T" <<'PYPROSE' 2>&1
+import os, shutil, sys, tempfile
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump, pump_rework
+root = tempfile.mkdtemp(dir=os.path.abspath(T))
+try:
+    out = os.path.join(root, "_tmp", "factory", "p1-审查", "out-zcode")
+    os.makedirs(out)
+    report = "\n".join([
+        "轮次：r1",
+        "[阻断] scripts/pump.py:4234 累计闸失效。应改：切检查",
+        "[低] scripts/a.py:1 文案建议对齐",
+        "- [blocker] a.py:2 broken",
+        "[critical] a.py:3 broken",
+        "[high] a.py:4 broken",
+        "[major] a.py:5 broken",
+        "[medium] a.py:6 broken",
+        "[严重] a.py:7 broken",
+        "[高] a.py:8 broken",
+        "[中] a.py:9 broken",
+        "[中危] a.py:10 broken",
+        "【阻断】a.py:11 broken",
+        "[Blocker] a.py:12 broken",
+        "纯关键词行：累计闸失效",
+        "纯关键词行：路径越界",
+        "纯关键词行：应改这里",
+        "检查结果：无阻断，未见任何失效，无新增问题",
+        "- 非阻断说明",
+        "- 0 阻断",
+        "结论：NO",
+    ]) + "\n"
+    open(os.path.join(out, "stdout.txt"), "w", encoding="utf-8").write(report)
+    probs = pump.prose_problems(out)
+    assert probs and probs[0].startswith("[阻断] scripts/pump.py:4234"), probs
+    assert any("[低]" in x for x in probs), probs
+    for tag in ("[blocker]", "[critical]", "[high]", "[major]", "[medium]", "[严重]", "[高]", "[中]", "[中危]", "【阻断】", "[Blocker]"):
+        assert any(tag in x for x in probs), (tag, probs)
+    for kw in ("累计闸失效", "路径越界", "应改这里"):
+        assert any(kw in x for x in probs), (kw, probs)
+    for neg in ("检查结果", "非阻断说明", "0 阻断"):
+        assert not any(x.startswith(neg) or x == neg for x in probs), (neg, probs)
+    ok, why = pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=probs, audit=False)
+    assert not ok and "护栏②" in why and "阻断" in why and "主控" in why, (ok, why)
+    ok2, why2 = pump_rework.check_auto_rework(max_rounds=2, rounds=0, statuses=["FAIL"], findings=[probs[0]], audit=False)
+    assert not ok2 and "护栏②" in why2 and "阻断" in why2, (ok2, why2)
+    print("PROSEOK")
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+PYPROSE
+)"
+prose_rc=$?
+case "$prose_out" in *PROSEOK*) prose_ok=0;; (*) prose_ok=1;; esac
+[ "$prose_rc$prose_ok" = 00 ] || { echo "--62 prose_problems 护栏②--"; printf '%s\n' "$prose_out" | tail -40; }
+ok "旧散文审查报告 [阻断]/[blocker]/[critical]/[high]/[major]/[medium]/[严重]/[高]/[中]/[中危]/【阻断】与 阻断/失效/越界/应改 均被 prose_problems 采入，否定结论句不误采；[阻断] 行直通 check_auto_rework 护栏②硬停并含阻断理由 $prose_rc$prose_ok" $(( prose_rc | prose_ok ))
+
+# 63. ci_stuck_closing 尊重用户停止标记：本地 -ci 进程已退、仅占位 stdout.txt 且落盘 stopped_by_user/dropped_by_user 时
+#     不补写假 ENV result.json/rc，finalize_ci 按标记记 DROPPED（--drop）/ BLOCKED（普通人工停止）；撤掉标记同场景照旧补写 ENV（防退化）
+cistuck_out="$(python3 - "$H" "$T" <<'PYCISTUCK' 2>&1
+import json, os, shutil, sys, tempfile, time
+H, T = sys.argv[1], sys.argv[2]
+sys.path.insert(0, os.path.join(H, "scripts"))
+import pump, forms
+base = tempfile.mkdtemp(dir=os.path.abspath(T))
+try:
+    def build(name, marker_name="", marker_text=""):
+        root = os.path.join(base, name)
+        os.makedirs(os.path.join(root, ".factory", "pump"), exist_ok=True)
+        thing, job = name, name + "-ci"
+        fd = os.path.join(root, "_tmp", "factory", job)
+        out = os.path.join(fd, "out-ci")
+        os.makedirs(out, exist_ok=True)
+        forms.atomic_write(os.path.join(out, "stdout.txt"), pump.CI_PLACEHOLDER + "\n")
+        started = time.time() - 10
+        if marker_name:
+            forms.atomic_write(os.path.join(fd, marker_name), marker_text.format(epoch="%.6f" % time.time()))
+        info = {"pid": 0, "proc_start": "", "engine": "", "role": "CI", "ci": True, "thing": thing,
+                "started": started, "round": "", "brief_hash": "", "planned": None, "launching": False}
+        st = {"checks": {thing: {"author_job": thing, "files": [], "said": False, "auto": True,
+                                 "steps": {"CI": {"job": job, "status": "", "tries": 0, "out": out}}}},
+              "inflight": {job: dict(info)}, "rounds": {}}
+        return root, thing, job, out, st
+    for name, mname, mtext in (
+        ("dropm", "dropped_by_user", "状态：dropped_by_user\n动作：drop\nepoch：{epoch}\n"),
+        ("stopdrop", "stopped_by_user", "状态：stopped_by_user\n动作：drop\nepoch：{epoch}\n"),
+    ):
+        root, thing, job, out, st = build(name, mname, mtext)
+        why = pump.ci_stuck_closing(root, st, job, st["inflight"][job], {})
+        assert why == "", (name, why)
+        assert not os.path.exists(os.path.join(out, "result.json")) and not os.path.exists(os.path.join(out, "rc")), name
+        pump.finalize_finished(root, st, {}, step_mode=True)
+        saved = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+        x = saved["checks"][thing]["steps"]["CI"]
+        assert x["status"] == "DROPPED" and "取消" in x["why"], (name, x)
+        assert not os.path.exists(os.path.join(out, "result.json")), name
+    root, thing, job, out, st = build("stopkeep", "stopped_by_user", "状态：stopped_by_user\nepoch：{epoch}\n")
+    why = pump.ci_stuck_closing(root, st, job, st["inflight"][job], {})
+    assert why == "" and not os.path.exists(os.path.join(out, "result.json")), why
+    pump.finalize_finished(root, st, {}, step_mode=True)
+    saved = json.load(open(os.path.join(root, ".factory", "pump", "state.json"), encoding="utf-8"))
+    x = saved["checks"][thing]["steps"]["CI"]
+    assert x["status"] == "BLOCKED" and "人工停止" in x["why"], x
+    assert not os.path.exists(os.path.join(out, "result.json"))
+    root, thing, job, out, st = build("nomark")
+    why = pump.ci_stuck_closing(root, st, job, st["inflight"][job], {})
+    assert why and "异常中断" in why, why
+    res = json.load(open(os.path.join(out, "result.json"), encoding="utf-8"))
+    assert res["status"] == "ENV" and res["source"] == "factory", res
+    assert open(os.path.join(out, "rc"), encoding="utf-8").read().strip() == "3"
+    print("CISTUCKOK")
+finally:
+    shutil.rmtree(base, ignore_errors=True)
+PYCISTUCK
+)"
+cistuck_rc=$?
+case "$cistuck_out" in *CISTUCKOK*) cistuck_ok=0;; (*) cistuck_ok=1;; esac
+[ "$cistuck_rc$cistuck_ok" = 00 ] || { echo "--63 ci_stuck_closing 停止标记--"; printf '%s\n' "$cistuck_out" | tail -40; }
+ok "ci_stuck_closing 最先尊重 stopped_by_user/dropped_by_user：本地 CI 已退仅占位时返回空、不写假 ENV，finalize_finished 记 DROPPED/BLOCKED；撤掉标记同场景仍补写 ENV 防退化 $cistuck_rc$cistuck_ok" $(( cistuck_rc | cistuck_ok ))

@@ -800,3 +800,37 @@ PYUXDL
 r10c=$?
 [ "$r10b" = 0 ] && [ "$r10c" = 0 ]
 ok "体验标准体检·软链逃逸（模块目录与 .factory/design 本身）检出 symlink_escape 安全告警，建议含 fac ui ux" $?
+
+# 11. fac adopt --help / -h：输出中文用法与全部选项到 stdout、零写盘零副作用退 0；未知参数仍向 stderr 报错退 2
+APH="$AP_BASE/help_home"; APEMPTY="$AP_BASE/help_empty"; APNOPE="$AP_BASE/help_nope"
+rm -rf "$APH" "$APEMPTY" "$APNOPE"; mkdir -p "$APEMPTY"
+(cd "$APEMPTY" && FAC_HOME="$APH" bash "$F" adopt --help > "$AP_BASE/help_long.out" 2> "$AP_BASE/help_long.err"); h_long=$?
+(cd "$APEMPTY" && FAC_HOME="$APH" bash "$F" adopt -h > "$AP_BASE/help_short.out" 2> "$AP_BASE/help_short.err"); h_short=$?
+FAC_HOME="$APH" bash "$F" adopt --root "$APNOPE" --help > "$AP_BASE/help_root.out" 2> "$AP_BASE/help_root.err"; h_root=$?
+FAC_HOME="$APH" bash "$F" adopt --no-such-opt > "$AP_BASE/help_bad.out" 2> "$AP_BASE/help_bad.err"; h_bad=$?
+python3 - "$AP_BASE" "$APH" "$APEMPTY" "$APNOPE" <<'PYHELP'
+import os, sys
+base, hhome, empty, nope = sys.argv[1:5]
+long_txt = open(os.path.join(base, "help_long.out"), encoding="utf-8").read()
+short_txt = open(os.path.join(base, "help_short.out"), encoding="utf-8").read()
+root_txt = open(os.path.join(base, "help_root.out"), encoding="utf-8").read()
+bad_err = open(os.path.join(base, "help_bad.err"), encoding="utf-8").read()
+for txt in (long_txt, short_txt, root_txt):
+    assert "用法：fac adopt" in txt, txt
+    for opt in ("--root", "--patch", "--dry-run", "--done", "--force", "--reason", "--summary-all", "--json", "-h, --help"):
+        assert opt in txt, (opt, txt)
+    assert "迁移" in txt and "确认" in txt and "汇总" in txt, txt
+assert long_txt == short_txt == root_txt, "help output should be stable"
+for name in ("help_long.err", "help_short.err", "help_root.err"):
+    assert not open(os.path.join(base, name), encoding="utf-8").read(), name
+assert "不认识的参数：--no-such-opt" in bad_err, bad_err
+assert not open(os.path.join(base, "help_bad.out"), encoding="utf-8").read()
+assert os.path.isdir(empty) and not os.listdir(empty), os.listdir(empty)
+assert not os.path.exists(hhome), "help must not create FAC_HOME"
+assert not os.path.exists(nope), "help must not create --root"
+print("APHELPOK")
+PYHELP
+h_py=$?
+[ "$h_long" = 0 ] && [ "$h_short" = 0 ] && [ "$h_root" = 0 ] && [ "$h_bad" = 2 ] && [ "$h_py" = 0 ]; r=$?
+[ "$r" = 0 ] || echo "--ap11 h=$h_long/$h_short/$h_root/$h_bad py=$h_py--"
+ok "fac adopt --help/-h 中文用法与全部选项零副作用退 0（空目录/不存在 root 不写盘），未知参数仍报错退 2" $r

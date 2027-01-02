@@ -34,6 +34,27 @@ except ImportError:
     adopt_deep_audit = None
 
 USAGE = "用法：fac adopt [--root <项目根>] [--patch [--dry-run] | --done [--force --reason <理由>] | --summary-all] [--json]"
+HELP = """用法：fac adopt [选项]
+
+工厂升级增量对齐：体检项目规范缺口、记录已对齐版本，或执行版本化安全迁移补丁。
+
+选项：
+  --root <项目根>      指定项目根目录（默认当前目录）
+  --patch              执行版本化幂等迁移补丁，补齐项目规范
+  --dry-run            配合 --patch 使用：只预览迁移计划，不写盘
+  --done               确认已补齐规范缺口并记录已对齐版本
+  --force              配合 --done 使用：强制确认对齐（有缺口时需 --reason）
+  --reason <理由>      配合 --done --force 使用：写明强制绕过的理由
+  --summary-all        只读汇总所有已登记项目的对齐状态
+  --json               以 JSON 格式输出结果
+  -h, --help           显示这份中文帮助并退出
+
+示例：
+  fac adopt --root <项目根>
+  fac adopt --patch --dry-run
+  fac adopt --done
+  fac adopt --summary-all --json
+"""
 REREAD = ("SKILL.md、references/principles.md 及对应变更章节")
 _WAKE_OFF = ("off", "0", "false", "no", "关")
 
@@ -848,6 +869,9 @@ def cmd_adopt(argv=None):
     i = 0
     while i < len(argv):
         a = argv[i]
+        if a in ("-h", "--help"):
+            print(HELP, end="")
+            return 0
         if a == "--root":
             if i + 1 >= len(argv):
                 print("缺少 --root 的路径。" + USAGE, file=sys.stderr)
