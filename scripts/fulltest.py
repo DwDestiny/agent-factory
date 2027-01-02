@@ -183,9 +183,12 @@ def find_maps(root, skills):
     return uniq
 
 
+UI_OFF_VALUES = ("no", "off", "false", "0")
+
+
 def resolve_ui(root):
-    v = config_value(root, "FAC_UI").lower()
-    if v == "no":
+    v = config_value(root, "FAC_UI").strip().lower()
+    if v in UI_OFF_VALUES:
         return False, True
     if v == "yes":
         return True, True
@@ -986,7 +989,7 @@ LINE_BENIGN_SUBS = [
     (re.compile(r"(?<![A-Za-z0-9_-])no-(?:cache|store|transform|referrer|wrap)(?![A-Za-z0-9_-])", re.IGNORECASE), " "),
     (re.compile(r"(?<![A-Za-z0-9_-])non-(?:zero|empty|blank|null|blocking|interactive|tty)(?![A-Za-z0-9_-])", re.IGNORECASE), " "),
     (re.compile(r"(?:(?<=/)(?:not-found|no-cache)(?=[/.\s,;:)\]}]|$)|(?<![A-Za-z0-9_-])not-found(?=(?:\.[A-Za-z0-9]+|\s*(?:页|页面|路由|组件|分支|场景|用例|状态))))", re.IGNORECASE), " "),
-    (re.compile(r"(?<![A-Za-z0-9_])(?:FAC_UI=no|NO_COLOR(?:=[01A-Za-z]+)?)(?![A-Za-z0-9_])"), " "),
+    (re.compile(r"(?<![A-Za-z0-9_])(?:FAC_UI=(?:no|off|false|0)|NO_COLOR(?:=[01A-Za-z]+)?)(?![A-Za-z0-9_])", re.IGNORECASE), " "),
     # 3. 英文零错误率、零坏状态计数与无错误短语（防 0/0%/no/without error handling 复合能力名词被误剥）
     (re.compile(r"(?<![A-Za-z_])(?:error|failure|crash|drop|loss|fail|defect|bug|miss|skip)\s+rate\s*(?:(?:is|of)\s+|[:=]\s*)?0+(?:\.0+)?(?:\s*(?:%|(?:percent|pct)(?![A-Za-z_])))?(?![0-9A-Za-z_.])", re.IGNORECASE), " "),
     (re.compile(r"(?<![0-9A-Za-z_.:])0+(?:\.0+)?\s*(?:%|(?:percent|pct)(?![A-Za-z_]))\s*(?:(?:error|failure|crash|drop|loss|fail|defect|bug|miss|skip)\s+rate|(?:failed|errored|skipped|ignored|blocked|failures?|errors?|warnings?|issues?|blockers?|regressions?|crashes?|bugs?|defects?|leaks?|conflicts?|timeouts?|exceptions?|panics?)(?!\s+" + _EN_CAP_AFTER_ERR + r"\b))(?![A-Za-z_])", re.IGNORECASE), " "),
@@ -1498,10 +1501,12 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
             [", ".join(os.path.relpath(s, root) for s in skills) + " 下 features/ 没有地图文件",
              "先跑 fac verifier <引擎> 把功能地图补齐，再跑 fac fulltest"]), 2)
     ui, ui_declared = resolve_ui(root)
+    _ui_raw = (os.environ.get("FAC_UI") or config_value(root, "FAC_UI") or "no").strip()
+    ui_label = _ui_raw if _ui_raw.lower() in UI_OFF_VALUES else "no"
     acc = resolve_account(root, account)
     if not acc and not ui:
         acc = "本地临时夹具"
-        print("提示：纯命令行项目（FAC_UI=no）没写测试账户，本次按“本地临时夹具”记；建议在 .factory/config 写 FAC_TEST_ACCOUNT=<测试账号或夹具说明>", file=sys.stderr)
+        print("提示：纯命令行项目（FAC_UI=%s）没写测试账户，本次按“本地临时夹具”记；建议在 .factory/config 写 FAC_TEST_ACCOUNT=<测试账号或夹具说明>" % ui_label, file=sys.stderr)
     if not valid_account(acc):
         if not acc:
             return die(fail_text(
@@ -1546,7 +1551,7 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
     if ui:
         ui_note = "界面：有界面（FAC_UI=yes）；「好看」按真实页面核布局、文字、空态/错态，截图留证。"
     else:
-        ui_note = "界面：无界面（FAC_UI=no，纯命令行项目）；「好看」核终端排版可读性（对齐、长行、乱码、报错和提示是否清楚），不按网页截图验。"
+        ui_note = "界面：无界面（FAC_UI=%s，纯命令行项目）；「好看」核终端排版可读性（对齐、长行、乱码、报错和提示是否清楚），不按网页截图验。" % ui_label
     tier_now = payload["tier"]
     if tier_now == "L3":
         tier_note = "L3 全量成品验：功能地图全部走到；FAC_INCR_ACCEPT=off，不按增量验收裁剪。定档原因：%s" % (payload["reason"] or "未写明")
@@ -1593,7 +1598,7 @@ def cmd_generate(root, ver, account, engine, dry_run, tier="auto", base=None):
         )
     elif not ui:
         ux_acceptance_note = (
-            "成品体验对抗验收（环节 3，CLI 轻量口径）：纯命令行项目（FAC_UI=no）可按 `--cli-mode` 3 维轻量口径"
+            "成品体验对抗验收（环节 3，CLI 轻量口径）：纯命令行项目（FAC_UI=" + ui_label + "）可按 `--cli-mode` 3 维轻量口径"
             "（D1_goal:35 / D2_flow:35 / D3_copy:30 + Q1/Q2/Q3/Q8/Q9 + V1–V10）自查，并可选落盘 `_tmp/evidence/ux-review.json`（`--cli-mode`）。\n"
             "体验标准与 JSON schema 查法：`fac ui ux schema`。\n"
             "自检命令：`" + _ux_cmd + " --cli-mode`"
