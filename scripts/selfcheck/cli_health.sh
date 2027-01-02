@@ -1965,4 +1965,44 @@ if [ "$cw_a" = 2 ] && [ "$cw_b" = 1 ] && [ "$cw_c" = 2 ] && [ "$cw_d" = 3 ] && [
 ok "v018 T10 fac ciwait 等待键优先级：FAC_CI_MIN > FAC_CI_WAIT_S > FAC_CI_WAIT，秒向上取整至少 1 分钟，0/非数字退回下一档；places.key_class 把 FAC_CI_WAIT_S/FAC_CI_WAIT 归 project（a=${cw_a} b=${cw_b} c=${cw_c} d=${cw_d} e=${cw_e}）" "$cw_bad"
 
 cd "$T/r" || true
+# v019：fac 帮助出口零副作用——fac ui -h/--help/help 与 fac init -h/--help/help 都退 0，未知参数退 2，不建目录、不写 exclude
+v019_uibad=0
+for v019_flag in --help -h help; do
+  bash "$F" ui "$v019_flag" > "$T/v019_uih" 2> "$T/v019_uihe"; v019_rc=$?
+  v019_ux="$(grep -E '^ux[[:space:]]' "$T/v019_uih" || true)"
+  [ "$v019_rc" = 0 ] && has "$(cat "$T/v019_uih")" '用法：fac ui' && has "$(cat "$T/v019_uih")" 'gate' \
+    && has "$v019_ux" '体验标准硬闸' && ! has "$(cat "$T/v019_uih")" 'Input:' || v019_uibad=1
+done
+bash "$F" ui > "$T/v019_uin.out" 2> "$T/v019_uin.err"; v019_uin_rc=$?
+bash "$F" ui no-such-subcmd > "$T/v019_uib.out" 2> "$T/v019_uib.err"; v019_uib_rc=$?
+[ "$v019_uin_rc" = 2 ] && has "$(cat "$T/v019_uin.err")" '用法：fac ui' && [ ! -s "$T/v019_uin.out" ] && [ "$v019_uib_rc" = 2 ] \
+  && has "$(cat "$T/v019_uib.err")" '没有这个界面子命令：no-such-subcmd' || v019_uibad=1
+ok "v019 fac ui 帮助出口：fac ui -h/--help/help 退 0，stdout 含用法、gate、ux 中文说明（不露 Input:）；无参退 2 且只写 stderr；不存在子命令退 2" "$v019_uibad"
+
+v019_snap() { ( cd "$1" && find . -mindepth 1 -print | sort ); }
+v019_empty="$T/v019_init_empty"; v019_git="$T/v019_init_git"
+rm -rf "$v019_empty" "$v019_git"; mkdir -p "$v019_empty" "$v019_git"; git init -q "$v019_git"
+v019_eb="$(v019_snap "$v019_empty")"; v019_gb="$(v019_snap "$v019_git")"
+v019_xb="$(cat "$v019_git/.git/info/exclude" 2>/dev/null || echo __MISSING__)"
+v019_initbad=0
+for v019_d in "$v019_empty" "$v019_git"; do
+  for v019_flag in --help -h help; do
+    ( cd "$v019_d" && bash "$F" init "$v019_flag" > "$T/v019_inith" 2> "$T/v019_inite" ); v019_rc=$?
+    [ "$v019_rc" = 0 ] && has "$(cat "$T/v019_inith")" '用法：fac init' && has "$(cat "$T/v019_inith")" 'FAC_COMMANDS=off' || v019_initbad=1
+  done
+done
+[ "$(v019_snap "$v019_empty")" = "$v019_eb" ] && [ "$(v019_snap "$v019_git")" = "$v019_gb" ] \
+  && [ "$(cat "$v019_git/.git/info/exclude" 2>/dev/null || echo __MISSING__)" = "$v019_xb" ] \
+  && [ ! -e "$v019_empty/_tmp/factory" ] && [ ! -e "$v019_git/_tmp/factory" ] || v019_initbad=1
+ok "v019 fac init 帮助出口：空目录和空 git 仓内 fac init -h/--help/help 退 0，stdout 含用法与 FAC_COMMANDS=off，零写盘（不建 _tmp/factory、不动 .git/info/exclude）" "$v019_initbad"
+
+v019_bogusbad=0
+for v019_d in "$v019_empty" "$v019_git"; do
+  ( cd "$v019_d" && bash "$F" init --bogus > "$T/v019_bogus.out" 2> "$T/v019_bogus.err" ); v019_rc=$?
+  [ "$v019_rc" = 2 ] && has "$(cat "$T/v019_bogus.err")" '不认识的 init 参数：--bogus' && has "$(cat "$T/v019_bogus.err")" '用法：fac init' || v019_bogusbad=1
+done
+[ "$(v019_snap "$v019_empty")" = "$v019_eb" ] && [ "$(v019_snap "$v019_git")" = "$v019_gb" ] \
+  && [ "$(cat "$v019_git/.git/info/exclude" 2>/dev/null || echo __MISSING__)" = "$v019_xb" ] || v019_bogusbad=1
+ok "v019 fac init 未知参数：空目录和空 git 仓内 fac init --bogus 退 2，stderr 报参数与用法提示，零写盘副作用" "$v019_bogusbad"
+
 rm -rf "$CGP" "$T/cgproj.git" "$CGH" "$CGB" "$CGNCG" "$CGHI" "$CGHD" "$CGDECL" "$CGSB" "$CGSH" "$CGSP" "$CGX" "$CGREL" "$CGEX"
